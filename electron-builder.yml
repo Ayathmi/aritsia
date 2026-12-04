@@ -1,0 +1,33 @@
+appId: com.aritsia.client
+productName: Aritsia
+copyright: Copyright © 2026 Aritsia Art Dev Club
+directories:
+  buildResources: build
+  output: release
+files:
+  - out/**/*
+  - build/icon.png
+  - package.json
+extraResources:
+  - from: resources/python-runtime.zip
+    to: python-runtime.zip
+  - from: python
+    to: python
+    filter:
+      - "**/*.py"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: Aritsia-Setup-${version}-x64.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Aritsia
+  include: build/installer.nsh
+  deleteAppDataOnUninstall: false

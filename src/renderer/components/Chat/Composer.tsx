@@ -1,0 +1,801 @@
+import React, { useRef, useState } from 'react'
+import {
+  Plus,
+  ArrowUp,
+  Sparkles,
+  MessageSquare,
+  Square,
+  X,
+  Layers,
+  Film,
+  Crop,
+  FolderOpen,
+  Upload,
+  ChevronDown,
+  Check
+} from 'lucide-react'
+import type { AttachmentItem, ImageGenerationParams, Session } from '@shared/types'
+import { isSupportedArtFile } from '@shared/models'
+import { t } from '@shared/i18n'
+import { useAppStore } from '../../store/useAppStore'
+import { PsdLayerPopover } from './PsdLayerPopover'
+import { GifFrameModal } from './GifFrameModal'
+import { SelectionEditorModal } from '../Selection/SelectionEditorModal'
+import { WorkspaceFilePicker } from '../Workspace/WorkspaceFilePicker'
+import { ModelSelectorPopover } from './ModelSelectorPopover'
+
+interface ComposerProps {
+  session: Session | null
+  workspaceId: string
+  primaryFolder?: string
+}
+
+const PRESET_SIZES = ['auto', '1024x1024', '1536x1024', '1024x1536'] as const
+
+interface OptionPillProps {
+  label: string
+  options: Array<{ value: string; label: string }>
+  value: string
+  onChange: (val: string) => void
+  onCustomClick?: () => void
+  customOptionLabel?: string
+}
+
+/** Compact Antigravity option pill matching the exact size & style of ModelSelectorPopover */
+const OptionPill: React.FC<OptionPillProps> = ({
+  label,
+  options,
+  value,
+  onChange,
+  onCustomClick,
+  customOptionLabel
+}) => {
+  const [open, setOpen] = useState(false)
+  const isPreset = options.some((o) => o.value === value)
+
+  return (
+    <div className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="h-7 px-2.5 rounded-lg bg-transparent hover:bg-white/[0.07] text-[12px] text-ag-secondary hover:text-white flex items-center gap-1 transition whitespace-nowrap"
+      >
+        <span>{label}</span>
+        <ChevronDown className="w-3 h-3 text-ag-muted" />
+      </button>
+
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div className="absolute bottom-full left-0 mb-2 min-w-[148px] bg-[#16161b] border border-white/[0.11] rounded-[16px] shadow-panel p-1.5 z-50 animate-ag-fade-up">
+            <div className="rounded-[11px] bg-[#0e0e12] border border-white/[0.05] p-1 space-y-0.5 max-h-[240px] overflow-y-auto no-scrollbar">
+              {options.map((opt) => {
+                const active = opt.value === value
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      onChange(opt.value)
+                      setOpen(false)
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] text-left transition ${
+                      active
+                        ? 'bg-white/[0.1] text-white font-medium'
+                        : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
+                    }`}
+                  >
+                    <span className="whitespace-nowrap">{opt.label}</span>
+                    {active && <Check className="w-3 h-3 text-white shrink-0" />}
+                  </button>
+                )
+              })}
+
+              {onCustomClick && customOptionLabel && (
+                <>
+                  <div className="my-1 border-t border-white/[0.07]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false)
+                      onCustomClick()
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] text-left transition ${
+                      !isPreset
+                        ? 'bg-white/[0.1] text-white font-medium'
+                        : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
+                    }`}
+                  >
+                    <span>{customOptionLabel}</span>
+                    {!isPreset && <Check className="w-3 h-3 text-white shrink-0" />}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primaryFolder }) => {
+  const settings = useAppStore((s) => s.settings)!
+  const composerMode = useAppStore((s) => s.composerMode)
+  const composerPrompt = useAppStore((s) => s.composerPrompt)
+  const composerAttachments = useAppStore((s) => s.composerAttachments)
+  const imageSize = useAppStore((s) => s.imageSize)
+  const imageQuality = useAppStore((s) => s.imageQuality)
+  const imageBackground = useAppStore((s) => s.imageBackground)
+  const imageCount = useAppStore((s) => s.imageCount)
+  const activeTextTasks = useAppStore((s) => s.activeTextTasks)
+  const activeImageTasks = useAppStore((s) => s.activeImageTasks)
+
+  const setComposerMode = useAppStore((s) => s.setComposerMode)
+  const setComposerPrompt = useAppStore((s) => s.setComposerPrompt)
+  const addAttachments = useAppStore((s) => s.addAttachments)
+  const updateAttachment = useAppStore((s) => s.updateAttachment)
+  const removeAttachment = useAppStore((s) => s.removeAttachment)
+  const setImageOptions = useAppStore((s) => s.setImageOptions)
+  const setSessionModels = useAppStore((s) => s.setSessionModels)
+  const updateSettings = useAppStore((s) => s.updateSettings)
+  const sendTextMessage = useAppStore((s) => s.sendTextMessage)
+  const sendImageGeneration = useAppStore((s) => s.sendImageGeneration)
+  const abortSessionTasks = useAppStore((s) => s.abortSessionTasks)
+  const showToast = useAppStore((s) => s.showToast)
+
+  const locale = settings.locale
+
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false)
+  const [wsFilePickerOpen, setWsFilePickerOpen] = useState(false)
+  const [hoveredPsdId, setHoveredPsdId] = useState<string | null>(null)
+  const [extractingPsdId, setExtractingPsdId] = useState<string | null>(null)
+  const [gifModalAttachment, setGifModalAttachment] = useState<AttachmentItem | null>(null)
+  const [selectionAttachment, setSelectionAttachment] = useState<AttachmentItem | null>(null)
+  const [customSizeOpen, setCustomSizeOpen] = useState(false)
+  const [customW, setCustomW] = useState('1024')
+  const [customH, setCustomH] = useState('1024')
+  const [dragOver, setDragOver] = useState(false)
+  const [importing, setImporting] = useState(false)
+
+  const hoverCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const isStreamingText = session ? Boolean(activeTextTasks[session.id]) : false
+  const isGeneratingImg = session ? Boolean(activeImageTasks[session.id]) : false
+  const isBusyForCurrentMode = composerMode === 'text' ? isStreamingText : isGeneratingImg
+
+  const textModelList = Array.from(
+    new Set(
+      [
+        session?.selectedTextModel,
+        settings.defaultTextModel,
+        ...(settings.cachedTextModels || []),
+        ...Object.keys(settings.modelProfiles || {})
+      ].filter(Boolean) as string[]
+    )
+  )
+  const imageModelList = Array.from(
+    new Set(
+      [
+        session?.selectedImageModel,
+        settings.defaultImageModel,
+        ...(settings.cachedImageModels || [])
+      ].filter(Boolean) as string[]
+    )
+  )
+
+  const currentModel =
+    composerMode === 'text'
+      ? session?.selectedTextModel || settings.defaultTextModel
+      : session?.selectedImageModel || settings.defaultImageModel
+
+  const currentEffort = session?.selectedReasoningEffort || settings.reasoningEffort || 'medium'
+
+  const importFilePaths = async (paths: string[]) => {
+    const valid = paths.filter((p) => p && isSupportedArtFile(p))
+    if (valid.length === 0) return
+    setImporting(true)
+    try {
+      const inspected: AttachmentItem[] = []
+      for (const p of valid) {
+        const item = await window.aritsia.art.inspectFile(p)
+        inspected.push(item)
+      }
+      addAttachments(inspected)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  const handlePickLocalFiles = async () => {
+    setAttachMenuOpen(false)
+    const files = await window.aritsia.dialog.pickArtFiles(primaryFolder)
+    if (files.length > 0) {
+      await importFilePaths(files)
+    }
+  }
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault()
+    setDragOver(false)
+    const dropped = Array.from(e.dataTransfer.files || [])
+    const paths = dropped.map((f) => window.aritsia.getPathForFile(f)).filter(Boolean)
+    if (paths.length > 0) {
+      await importFilePaths(paths)
+    }
+  }
+
+  const handleModelSelect = async (model: string, reasoningEffort?: string) => {
+    if (session) {
+      await setSessionModels(
+        session.id,
+        composerMode === 'text'
+          ? {
+              selectedTextModel: model,
+              ...(reasoningEffort !== undefined ? { selectedReasoningEffort: reasoningEffort } : {})
+            }
+          : { selectedImageModel: model }
+      )
+      showToast(t(locale, 'modelNextTurnHint'))
+    } else {
+      await updateSettings(
+        composerMode === 'text'
+          ? {
+              defaultTextModel: model,
+              ...(reasoningEffort !== undefined ? { reasoningEffort } : {})
+            }
+          : { defaultImageModel: model }
+      )
+    }
+  }
+
+  const handleSubmit = async () => {
+    if (composerMode === 'text') {
+      await sendTextMessage()
+    } else {
+      await sendImageGeneration()
+    }
+  }
+
+  const openPsdHover = (id: string) => {
+    if (hoverCloseTimer.current) clearTimeout(hoverCloseTimer.current)
+    setHoveredPsdId(id)
+  }
+
+  const scheduleClosePsdHover = (id: string) => {
+    // Item #37: Cannot close PSD popover while extracting layers!
+    if (extractingPsdId === id) return
+    if (hoverCloseTimer.current) clearTimeout(hoverCloseTimer.current)
+    hoverCloseTimer.current = setTimeout(() => {
+      setHoveredPsdId((curr) => (extractingPsdId === curr ? curr : null))
+    }, 260)
+  }
+
+  const openCustomSizeModal = () => {
+    const match = /^(\d+)x(\d+)$/i.exec(imageSize)
+    if (match) {
+      setCustomW(match[1])
+      setCustomH(match[2])
+    } else {
+      setCustomW('1024')
+      setCustomH('1024')
+    }
+    setCustomSizeOpen(true)
+  }
+
+  const applyCustomSize = () => {
+    const w = Math.max(256, Math.min(4096, Math.round(Number(customW) || 1024)))
+    const h = Math.max(256, Math.min(4096, Math.round(Number(customH) || 1024)))
+    setImageOptions({ size: `${w}x${h}` })
+    setCustomSizeOpen(false)
+  }
+
+  const sizeLabel =
+    imageSize === 'auto'
+      ? t(locale, 'sizeAuto')
+      : imageSize.replace('x', '×')
+
+  const qualityOptions = [
+    { value: 'auto', label: t(locale, 'qualityAuto') },
+    { value: 'low', label: t(locale, 'qualityLow') },
+    { value: 'medium', label: t(locale, 'qualityMedium') },
+    { value: 'high', label: t(locale, 'qualityHigh') }
+  ]
+  const qualityLabel =
+    qualityOptions.find((o) => o.value === imageQuality)?.label || t(locale, 'qualityAuto')
+
+  const bgOptions = [
+    { value: 'auto', label: t(locale, 'bgAuto') },
+    { value: 'transparent', label: t(locale, 'bgTransparent') },
+    { value: 'opaque', label: t(locale, 'bgOpaque') }
+  ]
+  const bgLabel = bgOptions.find((o) => o.value === imageBackground)?.label || t(locale, 'bgAuto')
+
+  // Item #29: Up to 10 images; Chinese uses "1张".."10张", English uses "×1".."×10"
+  const countOptions = Array.from({ length: 10 }, (_, idx) => {
+    const n = idx + 1
+    return {
+      value: String(n),
+      label: locale === 'zh_CN' ? `${n}${t(locale, 'countSuffix')}` : `×${n}`
+    }
+  })
+  const countLabel =
+    locale === 'zh_CN' ? `${imageCount}${t(locale, 'countSuffix')}` : `×${imageCount}`
+
+  const sizeOptions = PRESET_SIZES.map((s) => ({
+    value: s,
+    label: s === 'auto' ? t(locale, 'sizeAuto') : s.replace('x', '×')
+  }))
+
+  // Resolve latest version of the active selection attachment from composerAttachments
+  const liveSelectionAttachment = selectionAttachment
+    ? composerAttachments.find((a) => a.id === selectionAttachment.id) || selectionAttachment
+    : null
+
+  return (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault()
+        setDragOver(true)
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node)) return
+        setDragOver(false)
+      }}
+      onDrop={handleDrop}
+      className="px-6 pb-5 pt-2 shrink-0 relative"
+    >
+      {/* Concentric Nested Antigravity Composer: large outer rounded tray -> inner rounded card -> small rounded pills */}
+      <div
+        className={`max-w-[820px] mx-auto rounded-[22px] p-1.5 bg-[#131317] border transition-all shadow-composer ${
+          dragOver
+            ? 'border-white/40 ring-1 ring-white/25'
+            : 'border-white/[0.09]'
+        }`}
+      >
+        <div className="rounded-[16px] bg-[#18181d] border border-white/[0.06]">
+        {dragOver && (
+          <div className="px-4 py-2 text-[12px] text-white/90 border-b border-ag-border flex items-center gap-2">
+            <Upload className="w-3.5 h-3.5" />
+            <span>{t(locale, 'dropFilesHint')}</span>
+          </div>
+        )}
+
+        {/* Attachment Chips Strip */}
+        {(composerAttachments.length > 0 || importing) && (
+          <div className="px-3.5 pt-3 pb-1 flex flex-wrap gap-2">
+            {composerAttachments.map((att) => {
+              const isPsd = att.kind === 'psd'
+              const isAnimatedGif = att.kind === 'image' && att.isAnimatedGif
+              const previewSrc = window.aritsia.toFileUrl(
+                att.selection?.extractedPath || att.path
+              )
+
+              return (
+                <div
+                  key={att.id}
+                  onMouseEnter={() => isPsd && openPsdHover(att.id)}
+                  onMouseLeave={() => isPsd && scheduleClosePsdHover(att.id)}
+                  className="relative group flex items-center gap-2.5 pl-2 pr-2.5 py-1.5 rounded-xl bg-ag-elevated border border-ag-border hover:border-ag-borderStrong max-w-[300px] transition"
+                >
+                  <div className="w-10 h-10 rounded-lg bg-checkerboard border border-white/10 overflow-hidden flex items-center justify-center shrink-0">
+                    {previewSrc ? (
+                      <img
+                        src={previewSrc}
+                        alt={att.name}
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <Layers className="w-4 h-4 text-ag-secondary" />
+                    )}
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] text-white font-medium truncate" title={att.name}>
+                      {att.name}
+                    </div>
+                    <div className="flex items-center flex-wrap gap-1 mt-0.5">
+                      {att.width && att.height && (
+                        <span className="text-[10px] text-ag-muted">
+                          {att.width}×{att.height}
+                        </span>
+                      )}
+                      {att.is8BitPng && (
+                        <span className="px-1 py-0.2 rounded bg-amber-400/15 text-amber-300 text-[9.5px]">
+                          {t(locale, 'badge8BitPng')}
+                        </span>
+                      )}
+                      {att.hasAlpha && !att.is8BitPng && (
+                        <span className="px-1 py-0.2 rounded bg-emerald-400/15 text-emerald-300 text-[9.5px]">
+                          {t(locale, 'badgeAlpha')}
+                        </span>
+                      )}
+                      {isAnimatedGif && (
+                        <span className="px-1 py-0.2 rounded bg-purple-400/15 text-purple-300 text-[9.5px]">
+                          {t(locale, 'badgeAnimatedGif', { count: att.frameCount || 1 })}
+                        </span>
+                      )}
+                      {att.kind === 'psd_layer' && (
+                        <span className="px-1 py-0.2 rounded bg-white/10 text-ag-text text-[9.5px]">
+                          {att.psdApplyStyles ? 'PSD·FX' : 'PSD·Raw'}
+                        </span>
+                      )}
+                      {(att.selection || att.selectionMaskDataUrl) && (
+                        <span className="px-1 py-0.2 rounded bg-ag-accent/20 text-ag-accent text-[9.5px]">
+                          {att.selection?.submissionMode === 'inpaint_mask'
+                            ? t(locale, 'selectionInpaintBadge')
+                            : t(locale, 'selectionReadyBadge')}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 mt-1">
+                      {isPsd && (
+                        <button
+                          type="button"
+                          onClick={() => setHoveredPsdId(att.id)}
+                          className="text-[10.5px] text-ag-accent hover:underline flex items-center gap-0.5"
+                        >
+                          <Layers className="w-3 h-3" />
+                          <span>{t(locale, 'psdHoverHint')}</span>
+                        </button>
+                      )}
+                      {isAnimatedGif && (
+                        <button
+                          type="button"
+                          onClick={() => setGifModalAttachment(att)}
+                          className="text-[10.5px] text-purple-300 hover:underline flex items-center gap-0.5"
+                        >
+                          <Film className="w-3 h-3" />
+                          <span>{t(locale, 'gifDisassembleBtn')}</span>
+                        </button>
+                      )}
+                      {!isPsd && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectionAttachment(att)}
+                          className="text-[10.5px] text-ag-secondary hover:text-white flex items-center gap-0.5"
+                        >
+                          <Crop className="w-3 h-3" />
+                          <span>{t(locale, 'editSelectionBtn')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={extractingPsdId === att.id}
+                    onClick={() => removeAttachment(att.id)}
+                    className="self-start p-0.5 rounded text-ag-muted hover:text-white hover:bg-white/10 disabled:opacity-30"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+
+                  {isPsd && hoveredPsdId === att.id && (
+                    <div
+                      onMouseEnter={() => openPsdHover(att.id)}
+                      onMouseLeave={() => scheduleClosePsdHover(att.id)}
+                      className="absolute bottom-full left-0 pb-2 z-50"
+                    >
+                      <PsdLayerPopover
+                        attachment={att}
+                        workspaceId={workspaceId}
+                        sessionId={session?.id || 'draft'}
+                        onExtractingChange={(busy) =>
+                          setExtractingPsdId(busy ? att.id : null)
+                        }
+                        onExtracted={(extractedLayers) => {
+                          addAttachments(extractedLayers)
+                        }}
+                        onClose={() => {
+                          if (extractingPsdId !== att.id) setHoveredPsdId(null)
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+
+            {importing && (
+              <div className="px-3 py-2 rounded-xl bg-ag-elevated border border-ag-border text-[12px] text-ag-secondary flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                <span>Parsing...</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Textarea Prompt Input — Item #24: "从这里开始" */}
+        <div className="px-4 pt-3 pb-1.5">
+          <textarea
+            rows={2}
+            value={composerPrompt}
+            onChange={(e) => setComposerPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                if (!isBusyForCurrentMode) void handleSubmit()
+              }
+            }}
+            placeholder={
+              composerMode === 'text'
+                ? t(locale, 'composerPlaceholderText')
+                : t(locale, 'composerPlaceholderImage')
+            }
+            className="w-full resize-none bg-transparent text-[13.5px] leading-relaxed text-white placeholder:text-ag-muted focus:outline-none max-h-[180px]"
+          />
+        </div>
+
+        {/* Bottom Single-Row Control Bar (Item #25: strictly flex-nowrap, Send/Generate ALWAYS pinned bottom-right!) */}
+        <div className="px-3 pb-2.5 pt-1 flex items-center justify-between gap-2 flex-nowrap">
+          {/* Left Controls: `+`, Mode toggle, Model selector, Image options (all h-7 aligned!) */}
+          <div className="flex items-center gap-1 min-w-0 flex-1 flex-nowrap">
+            {/* + Attach Button */}
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setAttachMenuOpen((v) => !v)}
+                className="w-7 h-7 rounded-lg hover:bg-white/[0.07] text-ag-secondary hover:text-white flex items-center justify-center transition"
+                title={t(locale, 'attachFile')}
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+
+              {attachMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setAttachMenuOpen(false)}
+                  />
+                  <div className="absolute bottom-full left-0 mb-2 w-[200px] bg-ag-elevated border border-ag-borderStrong rounded-xl shadow-panel py-1.5 z-50">
+                    <button
+                      type="button"
+                      onClick={handlePickLocalFiles}
+                      className="w-full px-3 py-2 text-left text-[12.5px] text-ag-text hover:bg-white/[0.06] flex items-center gap-2"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-ag-secondary" />
+                      <span>{t(locale, 'attachFile')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuOpen(false)
+                        setWsFilePickerOpen(true)
+                      }}
+                      className="w-full px-3 py-2 text-left text-[12.5px] text-ag-text hover:bg-white/[0.06] flex items-center gap-2"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-ag-secondary" />
+                      <span>{t(locale, 'browseWorkspaceFiles')}</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Text / Image Mode Compact Switch */}
+            <div className="h-7 flex items-center p-0.5 rounded-lg bg-ag-bg border border-white/[0.07] shrink-0">
+              <button
+                type="button"
+                onClick={() => setComposerMode('text')}
+                className={`h-6 px-2 rounded-md text-[12px] flex items-center gap-1 transition whitespace-nowrap ${
+                  composerMode === 'text'
+                    ? 'bg-white/[0.12] text-white font-medium'
+                    : 'text-ag-muted hover:text-ag-text'
+                }`}
+              >
+                <MessageSquare className="w-3 h-3" />
+                <span>{t(locale, 'modeText')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setComposerMode('image')}
+                className={`h-6 px-2 rounded-md text-[12px] flex items-center gap-1 transition whitespace-nowrap ${
+                  composerMode === 'image'
+                    ? 'bg-white/[0.12] text-white font-medium'
+                    : 'text-ag-muted hover:text-ag-text'
+                }`}
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>{t(locale, 'modeImage')}</span>
+              </button>
+            </div>
+
+            {/* Model Selector Popover (with vendor icons, feathered scroll & rightward reasoning flyout!) */}
+            <ModelSelectorPopover
+              mode={composerMode}
+              models={composerMode === 'text' ? textModelList : imageModelList}
+              selectedModel={currentModel}
+              selectedReasoningEffort={currentEffort}
+              modelProfiles={settings.modelProfiles || {}}
+              onSelect={handleModelSelect}
+            />
+
+            {/* Image Generation Controls — identical h-7 size & styling aligned with model picker */}
+            {composerMode === 'image' && (
+              <div className="flex items-center gap-0.5 shrink-0">
+                <OptionPill
+                  label={sizeLabel}
+                  value={imageSize}
+                  options={sizeOptions}
+                  onChange={(val) => setImageOptions({ size: val })}
+                  onCustomClick={openCustomSizeModal}
+                  customOptionLabel={t(locale, 'sizeCustom')}
+                />
+
+                <OptionPill
+                  label={qualityLabel}
+                  value={imageQuality}
+                  options={qualityOptions}
+                  onChange={(val) =>
+                    setImageOptions({ quality: val as ImageGenerationParams['quality'] })
+                  }
+                />
+
+                <OptionPill
+                  label={bgLabel}
+                  value={imageBackground}
+                  options={bgOptions}
+                  onChange={(val) =>
+                    setImageOptions({ background: val as ImageGenerationParams['background'] })
+                  }
+                />
+
+                <OptionPill
+                  label={countLabel}
+                  value={String(imageCount)}
+                  options={countOptions}
+                  onChange={(val) => setImageOptions({ n: Number(val) })}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Right Action Button: ALWAYS pinned at bottom-right, never wraps */}
+          <div className="shrink-0 flex items-center">
+            {isBusyForCurrentMode && session ? (
+              <button
+                type="button"
+                onClick={() => abortSessionTasks(session.id)}
+                className="h-8 px-3 rounded-full bg-red-500/20 hover:bg-red-500/30 border border-red-400/35 text-red-200 text-[12px] flex items-center gap-1.5 transition whitespace-nowrap"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>{t(locale, 'stopBtn')}</span>
+              </button>
+            ) : composerMode === 'image' ? (
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={!composerPrompt.trim() && composerAttachments.length === 0}
+                className="h-8 px-3.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90 disabled:opacity-30 flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{t(locale, 'generateBtn')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={!composerPrompt.trim() && composerAttachments.length === 0}
+                aria-label={t(locale, 'sendBtn')}
+                className="w-8 h-8 rounded-full bg-white text-[#09090b] hover:bg-white/90 disabled:opacity-30 flex items-center justify-center transition shrink-0"
+              >
+                <ArrowUp className="w-4 h-4 stroke-[2.2]" />
+              </button>
+            )}
+          </div>
+        </div>
+        </div>
+      </div>
+
+      {/* Custom Size Dialog (Concentric nested card) */}
+      {customSizeOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-[376px] p-2 rounded-[24px] bg-[#15151a] border border-white/[0.11] shadow-panel animate-ag-fade-up">
+            <div className="rounded-[16px] bg-[#0e0e12] border border-white/[0.06] p-5">
+              <div className="flex items-center justify-between mb-4">
+                <h4 className="text-[15px] font-medium text-white">
+                  {t(locale, 'customSizeTitle')}
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setCustomSizeOpen(false)}
+                  className="p-1 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-3 mb-5">
+                <div>
+                  <label className="block text-[12px] text-ag-secondary mb-1.5">
+                    {t(locale, 'customWidthLabel')}
+                  </label>
+                  <input
+                    type="number"
+                    min={256}
+                    max={4096}
+                    step={64}
+                    value={customW}
+                    onChange={(e) => setCustomW(e.target.value)}
+                    className="w-full px-3 py-2 rounded-[10px] bg-[#16161b] border border-white/[0.08] text-[13px] text-white focus:outline-none focus:border-white/30"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] text-ag-secondary mb-1.5">
+                    {t(locale, 'customHeightLabel')}
+                  </label>
+                  <input
+                    type="number"
+                    min={256}
+                    max={4096}
+                    step={64}
+                    value={customH}
+                    onChange={(e) => setCustomH(e.target.value)}
+                    className="w-full px-3 py-2 rounded-[10px] bg-[#16161b] border border-white/[0.08] text-[13px] text-white focus:outline-none focus:border-white/30"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCustomSizeOpen(false)}
+                  className="px-3.5 py-1.5 rounded-[10px] text-[12.5px] text-ag-secondary hover:text-white hover:bg-white/[0.06]"
+                >
+                  {t(locale, 'cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={applyCustomSize}
+                  className="px-4 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90"
+                >
+                  {t(locale, 'confirm')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Sub-modals */}
+      <WorkspaceFilePicker
+        open={wsFilePickerOpen}
+        workspaceId={workspaceId}
+        onClose={() => setWsFilePickerOpen(false)}
+        onSelectPaths={importFilePaths}
+      />
+
+      <GifFrameModal
+        open={Boolean(gifModalAttachment)}
+        attachment={gifModalAttachment}
+        workspaceId={workspaceId}
+        sessionId={session?.id || 'draft'}
+        onClose={() => setGifModalAttachment(null)}
+        onAttachFrames={(frames) => addAttachments(frames)}
+      />
+
+      <SelectionEditorModal
+        open={Boolean(liveSelectionAttachment)}
+        attachment={liveSelectionAttachment}
+        workspaceId={workspaceId}
+        sessionId={session?.id || 'draft'}
+        onClose={() => setSelectionAttachment(null)}
+        onSaveMaskDraft={(attId, maskDataUrl, draftOptions) => {
+          updateAttachment(attId, {
+            selectionMaskDataUrl: maskDataUrl,
+            selectionDraftOptions: draftOptions
+          })
+        }}
+        onApplied={(attId, selInfo, maskDataUrl, draftOptions) => {
+          updateAttachment(attId, {
+            selection: selInfo,
+            selectionMaskDataUrl: maskDataUrl,
+            selectionDraftOptions: draftOptions
+          })
+        }}
+      />
+    </div>
+  )
+}

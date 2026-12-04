@@ -1,0 +1,241 @@
+import React, { useEffect, useState } from 'react'
+import { Film, Play, Pause, X, Download, Loader2, Check } from 'lucide-react'
+import type { AttachmentItem, GifDisassembleResult } from '@shared/types'
+import { t } from '@shared/i18n'
+import { useAppStore } from '../../store/useAppStore'
+
+interface GifFrameModalProps {
+  open: boolean
+  attachment: AttachmentItem | null
+  workspaceId: string
+  sessionId: string
+  onClose: () => void
+  onAttachFrames: (frames: AttachmentItem[]) => void
+}
+
+export const GifFrameModal: React.FC<GifFrameModalProps> = ({
+  open,
+  attachment,
+  workspaceId,
+  sessionId,
+  onClose,
+  onAttachFrames
+}) => {
+  const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
+  const showToast = useAppStore((s) => s.showToast)
+
+  const [loading, setLoading] = useState(false)
+  const [data, setData] = useState<GifDisassembleResult | null>(null)
+  const [selectedIdx, setSelectedIdx] = useState<Record<number, boolean>>({})
+  const [playing, setPlaying] = useState(true)
+  const [previewFrame, setPreviewFrame] = useState(0)
+
+  useEffect(() => {
+    if (!open || !attachment) return
+    setLoading(true)
+    setData(null)
+    setSelectedIdx({})
+    setPreviewFrame(0)
+    window.aritsia.art
+      .disassembleGif({
+        workspaceId,
+        sessionId,
+        gifPath: attachment.sourcePath
+      })
+      .then((res) => {
+        setData(res)
+        if (res.frames.length > 0) {
+          setSelectedIdx({ 0: true })
+        }
+      })
+      .catch((err) => showToast(err instanceof Error ? err.message : String(err)))
+      .finally(() => setLoading(false))
+  }, [open, attachment, workspaceId, sessionId, showToast])
+
+  useEffect(() => {
+    if (!open || !playing || !data || data.frames.length <= 1) return
+    const dur = Math.max(30, data.frames[previewFrame]?.duration || 100)
+    const timer = setTimeout(() => {
+      setPreviewFrame((i) => (i + 1) % data.frames.length)
+    }, dur)
+    return () => clearTimeout(timer)
+  }, [open, playing, data, previewFrame])
+
+  if (!open || !attachment) return null
+
+  const chosenFrames = (data?.frames || []).filter((f) => selectedIdx[f.index])
+
+  const handleAttach = () => {
+    if (!data || chosenFrames.length === 0) return
+    const items: AttachmentItem[] = chosenFrames.map((f) => ({
+      id: `att_gif_${Date.now()}_${f.index}_${Math.random().toString(36).slice(2, 5)}`,
+      kind: 'gif_frame',
+      name: `${attachment.name} [F${f.index + 1}].png`,
+      path: f.path,
+      sourcePath: attachment.sourcePath,
+      mimeType: 'image/png',
+      width: f.width,
+      height: f.height,
+      hasAlpha: true,
+      gifFrameIndex: f.index
+    }))
+    onAttachFrames(items)
+    onClose()
+  }
+
+  const handleReassemble = async () => {
+    if (!data || chosenFrames.length === 0) return
+    const res = await window.aritsia.art.reassembleGif({
+      workspaceId,
+      framePaths: chosenFrames.map((f) => f.path),
+      durations: chosenFrames.map((f) => f.duration),
+      loop: data.loop
+    })
+    if (res) {
+      showToast(t(locale, 'mergeSuccess', { path: res.outputPath }))
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/72 backdrop-blur-sm flex items-center justify-center p-5">
+      <div className="w-full max-w-[840px] max-h-[86vh] p-2 rounded-[24px] bg-[#141418] border border-white/[0.11] shadow-panel flex flex-col gap-2 overflow-hidden animate-ag-fade-up">
+        <div className="px-4 py-2.5 rounded-[14px] bg-[#0e0e12] border border-white/[0.06] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2 text-white">
+            <Film className="w-4 h-4 text-ag-secondary" />
+            <h3 className="text-[15.5px] font-medium">{t(locale, 'gifModalTitle')}</h3>
+            <span className="text-[12px] text-ag-muted">· {attachment.name}</span>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1.5 rounded-[10px] text-ag-muted hover:text-white hover:bg-white/[0.06]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto rounded-[16px] bg-[#0d0d10] border border-white/[0.06] p-5">
+          {loading ? (
+            <div className="py-20 flex flex-col items-center gap-3 text-ag-secondary">
+              <Loader2 className="w-6 h-6 animate-spin text-ag-accent" />
+              <span className="text-[13px]">Disassembling GIF frames...</span>
+            </div>
+          ) : data ? (
+            <div className="space-y-5">
+              {/* Animated Preview Bar */}
+              <div className="flex items-center gap-5 p-4 rounded-xl bg-ag-bg border border-ag-border">
+                <div className="w-28 h-28 rounded-xl bg-checkerboard border border-ag-border overflow-hidden flex items-center justify-center shrink-0">
+                  {data.frames[previewFrame] && (
+                    <img
+                      src={window.aritsia.toFileUrl(data.frames[previewFrame].path)}
+                      alt={`Frame ${previewFrame + 1}`}
+                      className="max-w-full max-h-full object-contain"
+                    />
+                  )}
+                </div>
+                <div className="flex-1 space-y-2">
+                  <div className="text-[13.5px] font-medium text-white">
+                    {data.width}×{data.height} · {data.frameCount} frames
+                  </div>
+                  <div className="text-[12px] text-ag-secondary">
+                    Frame #{previewFrame + 1} ({data.frames[previewFrame]?.duration ?? 100} ms)
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      onClick={() => setPlaying((p) => !p)}
+                      className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-white flex items-center gap-1.5 transition"
+                    >
+                      {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                      <span>{playing ? 'Pause' : 'Play'}</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        const all: Record<number, boolean> = {}
+                        data.frames.forEach((f) => (all[f.index] = true))
+                        setSelectedIdx(all)
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-[12px] text-ag-secondary hover:text-white transition"
+                    >
+                      Select All
+                    </button>
+                    <button
+                      onClick={() => setSelectedIdx({})}
+                      className="px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-[12px] text-ag-secondary hover:text-white transition"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Frames Grid */}
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3">
+                {data.frames.map((frame) => {
+                  const checked = Boolean(selectedIdx[frame.index])
+                  return (
+                    <button
+                      key={frame.index}
+                      type="button"
+                      onClick={() => {
+                        setSelectedIdx((prev) => ({ ...prev, [frame.index]: !prev[frame.index] }))
+                        setPreviewFrame(frame.index)
+                      }}
+                      className={`group relative rounded-xl p-2 border text-left transition ${
+                        checked
+                          ? 'bg-ag-accent/12 border-ag-accent/55'
+                          : 'bg-ag-bg/70 border-ag-border hover:border-ag-borderStrong'
+                      }`}
+                    >
+                      <div className="aspect-square rounded-lg bg-checkerboard overflow-hidden flex items-center justify-center mb-1.5">
+                        <img
+                          src={window.aritsia.toFileUrl(frame.path)}
+                          alt={`Frame ${frame.index + 1}`}
+                          className="max-w-full max-h-full object-contain"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-ag-text font-medium">#{frame.index + 1}</span>
+                        <span className="text-ag-muted">{frame.duration}ms</span>
+                      </div>
+                      {checked && (
+                        <div className="absolute top-2.5 right-2.5 w-5 h-5 rounded-full bg-ag-accent text-[#0c0d10] flex items-center justify-center">
+                          <Check className="w-3 h-3 stroke-[2.8]" />
+                        </div>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="px-3 py-1.5 flex items-center justify-between shrink-0">
+          <button
+            onClick={handleReassemble}
+            disabled={chosenFrames.length === 0}
+            className="px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[12.5px] text-ag-text disabled:opacity-40 flex items-center gap-1.5 transition"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{t(locale, 'gifReassembleBtn')}</span>
+          </button>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={onClose}
+              className="px-4 py-1.5 rounded-lg text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.06]"
+            >
+              {t(locale, 'cancel')}
+            </button>
+            <button
+              onClick={handleAttach}
+              disabled={chosenFrames.length === 0}
+              className="px-5 py-1.5 rounded-full bg-white text-[#0c0d10] font-medium text-[13px] hover:bg-white/90 disabled:opacity-40 transition"
+            >
+              {t(locale, 'gifExtractFrames', { count: chosenFrames.length })}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

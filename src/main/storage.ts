@@ -1,0 +1,626 @@
+import { app } from 'electron'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import type { AppSettings, Session, Workspace, WorkspaceFileEntry } from '@shared/types'
+import { isSupportedArtFile } from '@shared/models'
+
+interface BootstrapConfig {
+  storageRoot: string
+}
+
+export function sanitizeFsName(name: string, fallback = 'untitled'): string {
+  const cleaned = (name || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/\.+$/g, '')
+    .trim()
+  return (cleaned.slice(0, 64) || fallback).trim()
+}
+
+export function getDefaultStorageRoot(): string {
+  // Windows LocalLow\aritsia per spec, with graceful fallback to Roaming/userData
+  const localLow = path.join(os.homedir(), 'AppData', 'LocalLow')
+  if (fs.existsSync(localLow)) {
+    return path.join(localLow, 'aritsia')
+  }
+  return path.join(app.getPath('appData'), 'aritsia')
+}
+
+export function createDefaultSettings(storageRoot: string): AppSettings {
+  return {
+    locale: 'zh_CN',
+    onboardingCompleted: false,
+    useSameApiKey: true,
+    textApi: {
+      apiKey: '',
+      apiType: 'responses',
+      useCustomBaseUrl: false,
+      customBaseUrl: ''
+    },
+    imageApi: {
+      apiKey: '',
+      apiType: 'images',
+      useCustomBaseUrl: false,
+      customBaseUrl: ''
+    },
+    defaultTextModel: '',
+    defaultImageModel: '',
+    storageRoot,
+    stabilizer: {
+      enabled: true,
+      strength: 55
+    },
+    applyPsdStylesByDefault: true,
+    reasoningEffort: 'medium',
+    cachedTextModels: [],
+    cachedImageModels: [],
+    modelProfiles: {}
+  }
+}
+
+function copyDirRecursiveSync(src: string, dest: string): void {
+  if (!fs.existsSync(src)) return
+  fs.mkdirSync(dest, { recursive: true })
+  const entries = fs.readdirSync(src, { withFileTypes: true })
+  for (const entry of entries) {
+    const srcPath = path.join(src, entry.name)
+    const dstPath = path.join(dest, entry.name)
+    if (entry.isDirectory()) {
+      copyDirRecursiveSync(srcPath, dstPath)
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, dstPath)
+    }
+  }
+}
+
+function rewritePathStringsDeep<T>(obj: T, oldRoot: string, newRoot: string): T {
+  const oldNorm = path.resolve(oldRoot)
+  const newNorm = path.resolve(newRoot)
+  const oldNormLower = oldNorm.toLowerCase()
+
+  const walk = (val: unknown): unknown => {
+    if (typeof val === 'string') {
+      const candidate = val.replace(/\//g, '\\')
+      if (candidate.toLowerCase().startsWith(oldNormLower)) {
+        const suffix = candidate.slice(oldNorm.length)
+        if (suffix === '' || suffix.startsWith('\\')) {
+          return newNorm + suffix
+        }
+      }
+      return val
+    }
+    if (Array.isArray(val)) {
+      return val.map(walk)
+    }
+    if (val && typeof val === 'object') {
+      const out: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        out[k] = walk(v)
+      }
+      return out
+    }
+    return val
+  }
+  return walk(obj) as T
+}
+
+export class StorageManager {
+  private bootstrapPath: string
+  private storageRoot: string
+  private settings: AppSettings
+  private workspaces: Workspace[] = []
+  private sessions = new Map<string, Session>()
+
+  constructor() {
+    const userDataDir = app.getPath('userData')
+    fs.mkdirSync(userDataDir, { recursive: true })
+    this.bootstrapPath = path.join(userDataDir, 'bootstrap.json')
+
+    let root = getDefaultStorageRoot()
+    if (fs.existsSync(this.bootstrapPath)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(this.bootstrapPath, 'utf-8')) as BootstrapConfig
+        if (raw.storageRoot && typeof raw.storageRoot === 'string') {
+          root = raw.storageRoot
+        }
+      } catch {
+        // fallback to default
+      }
+    }
+
+    this.storageRoot = path.resolve(root)
+    this.ensureDirectories()
+    this.saveBootstrap()
+
+    this.settings = this.loadSettingsFromDisk()
+    this.workspaces = this.loadWorkspacesFromDisk()
+    this.loadAllSessionsFromDisk()
+  }
+
+  private ensureDirectories(): void {
+    fs.mkdirSync(this.storageRoot, { recursive: true })
+    fs.mkdirSync(path.join(this.storageRoot, 'chat'), { recursive: true })
+    fs.mkdirSync(path.join(this.storageRoot, 'generated'), { recursive: true })
+    fs.mkdirSync(path.join(this.storageRoot, 'cache'), { recursive: true })
+  }
+
+  private saveBootstrap(): void {
+    fs.writeFileSync(
+      this.bootstrapPath,
+      JSON.stringify({ storageRoot: this.storageRoot }, null, 2),
+      'utf-8'
+    )
+  }
+
+  public getStorageRoot(): string {
+    return this.storageRoot
+  }
+
+  public getCacheDir(): string {
+    const dir = path.join(this.storageRoot, 'cache')
+    fs.mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  public getUsageFilePath(): string {
+    return path.join(this.storageRoot, 'usage.jsonl')
+  }
+
+  public getWorkspaceChatDir(workspace: Workspace): string {
+    const dir = path.join(this.storageRoot, 'chat', sanitizeFsName(workspace.name, workspace.id))
+    fs.mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  public getWorkspaceGeneratedDir(workspace: Workspace): string {
+    const dir = path.join(this.storageRoot, 'generated', sanitizeFsName(workspace.name, workspace.id))
+    fs.mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  public getSessionDir(workspace: Workspace, session: Session): string {
+    const dir = path.join(this.getWorkspaceChatDir(workspace), sanitizeFsName(session.folderName, session.id))
+    fs.mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  public getSessionAssetsDir(workspace: Workspace, session: Session): string {
+    const dir = path.join(this.getSessionDir(workspace, session), 'assets')
+    fs.mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  // --- Settings ---
+  private loadSettingsFromDisk(): AppSettings {
+    const cfgPath = path.join(this.storageRoot, 'config.json')
+    const defaults = createDefaultSettings(this.storageRoot)
+    if (!fs.existsSync(cfgPath)) {
+      this.writeJsonAtomic(cfgPath, defaults)
+      return defaults
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as Partial<AppSettings>
+      return {
+        ...defaults,
+        ...parsed,
+        textApi: { ...defaults.textApi, ...(parsed.textApi || {}) },
+        imageApi: { ...defaults.imageApi, ...(parsed.imageApi || {}) },
+        stabilizer: { ...defaults.stabilizer, ...(parsed.stabilizer || {}) },
+        modelProfiles: { ...(parsed.modelProfiles || {}) },
+        storageRoot: this.storageRoot
+      }
+    } catch {
+      return defaults
+    }
+  }
+
+  public getSettings(): AppSettings {
+    return structuredClone(this.settings)
+  }
+
+  public updateSettings(patch: Partial<AppSettings>): AppSettings {
+    this.settings = {
+      ...this.settings,
+      ...patch,
+      textApi: { ...this.settings.textApi, ...(patch.textApi || {}) },
+      imageApi: { ...this.settings.imageApi, ...(patch.imageApi || {}) },
+      stabilizer: { ...this.settings.stabilizer, ...(patch.stabilizer || {}) },
+      modelProfiles:
+        patch.modelProfiles !== undefined
+          ? patch.modelProfiles
+          : this.settings.modelProfiles,
+      storageRoot: this.storageRoot
+    }
+    this.writeJsonAtomic(path.join(this.storageRoot, 'config.json'), this.settings)
+    return this.getSettings()
+  }
+
+  /**
+   * Forced migration of all stored chat/, generated/, config, workspaces, usage logs
+   * when the user changes the storage directory in Settings.
+   */
+  public migrateStorageRoot(newRootInput: string): AppSettings {
+    const oldRoot = path.resolve(this.storageRoot)
+    const newRoot = path.resolve(newRootInput)
+
+    if (oldRoot.toLowerCase() === newRoot.toLowerCase()) {
+      return this.getSettings()
+    }
+    if (newRoot.toLowerCase().startsWith(oldRoot.toLowerCase() + path.sep)) {
+      throw new Error('New storage location cannot be inside the current storage directory.')
+    }
+    if (oldRoot.toLowerCase().startsWith(newRoot.toLowerCase() + path.sep)) {
+      throw new Error('New storage location cannot be a parent of the current storage directory.')
+    }
+
+    fs.mkdirSync(newRoot, { recursive: true })
+
+    // Copy all managed items from oldRoot -> newRoot
+    const managedItems = ['chat', 'generated', 'cache', 'config.json', 'workspaces.json', 'usage.jsonl']
+    for (const item of managedItems) {
+      const src = path.join(oldRoot, item)
+      const dst = path.join(newRoot, item)
+      if (!fs.existsSync(src)) continue
+      const stat = fs.statSync(src)
+      if (stat.isDirectory()) {
+        copyDirRecursiveSync(src, dst)
+      } else {
+        fs.copyFileSync(src, dst)
+      }
+    }
+
+    // Rewrite absolute stored paths inside all sessions in memory and persist to newRoot
+    this.storageRoot = newRoot
+    this.ensureDirectories()
+    this.settings.storageRoot = newRoot
+    this.writeJsonAtomic(path.join(newRoot, 'config.json'), this.settings)
+    this.saveBootstrap()
+
+    for (const [sid, session] of this.sessions.entries()) {
+      const rewritten = rewritePathStringsDeep(session, oldRoot, newRoot)
+      this.sessions.set(sid, rewritten)
+      const ws = this.workspaces.find((w) => w.id === rewritten.workspaceId)
+      if (ws) {
+        this.saveSessionToDisk(ws, rewritten)
+      }
+    }
+
+    // Remove migrated files from oldRoot after successful copy & pointer switch
+    for (const item of managedItems) {
+      const oldPath = path.join(oldRoot, item)
+      try {
+        if (fs.existsSync(oldPath)) {
+          fs.rmSync(oldPath, { recursive: true, force: true })
+        }
+      } catch {
+        // Non-fatal if an Explorer handle locks old folder
+      }
+    }
+    try {
+      if (fs.existsSync(oldRoot) && fs.readdirSync(oldRoot).length === 0) {
+        fs.rmdirSync(oldRoot)
+      }
+    } catch {
+      // ignore
+    }
+
+    return this.getSettings()
+  }
+
+  // --- Workspaces ---
+  private loadWorkspacesFromDisk(): Workspace[] {
+    const p = path.join(this.storageRoot, 'workspaces.json')
+    if (!fs.existsSync(p)) return []
+    try {
+      const data = JSON.parse(fs.readFileSync(p, 'utf-8'))
+      return Array.isArray(data) ? data : []
+    } catch {
+      return []
+    }
+  }
+
+  private saveWorkspacesToDisk(): void {
+    this.writeJsonAtomic(path.join(this.storageRoot, 'workspaces.json'), this.workspaces)
+  }
+
+  public listWorkspaces(): Workspace[] {
+    return structuredClone(this.workspaces)
+  }
+
+  public getWorkspace(id: string): Workspace | undefined {
+    return this.workspaces.find((w) => w.id === id)
+  }
+
+  public createWorkspace(input: {
+    name?: string
+    folders: string[]
+    primaryFolder: string
+  }): Workspace {
+    const folders = Array.from(new Set(input.folders.map((f) => path.resolve(f))))
+    const primaryFolder = path.resolve(input.primaryFolder || folders[0])
+    if (!folders.includes(primaryFolder)) {
+      folders.unshift(primaryFolder)
+    }
+
+    const baseName = input.name?.trim() || path.basename(primaryFolder) || 'Workspace'
+    // Ensure unique folder-friendly workspace name
+    let finalName = baseName
+    let suffix = 2
+    while (this.workspaces.some((w) => w.name.toLowerCase() === finalName.toLowerCase())) {
+      finalName = `${baseName} (${suffix++})`
+    }
+
+    const now = Date.now()
+    const ws: Workspace = {
+      id: `ws_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      name: finalName,
+      folders,
+      primaryFolder,
+      createdAt: now,
+      updatedAt: now
+    }
+    this.workspaces.push(ws)
+    this.getWorkspaceChatDir(ws)
+    this.getWorkspaceGeneratedDir(ws)
+    this.saveWorkspacesToDisk()
+    return structuredClone(ws)
+  }
+
+  public updateWorkspace(
+    id: string,
+    patch: { name?: string; folders?: string[]; primaryFolder?: string }
+  ): Workspace {
+    const ws = this.workspaces.find((w) => w.id === id)
+    if (!ws) throw new Error(`Workspace not found: ${id}`)
+
+    const oldSafeName = sanitizeFsName(ws.name, ws.id)
+    if (patch.folders && patch.folders.length > 0) {
+      ws.folders = Array.from(new Set(patch.folders.map((f) => path.resolve(f))))
+    }
+    if (patch.primaryFolder) {
+      ws.primaryFolder = path.resolve(patch.primaryFolder)
+      if (!ws.folders.includes(ws.primaryFolder)) {
+        ws.folders.unshift(ws.primaryFolder)
+      }
+    }
+    if (patch.name && patch.name.trim() && patch.name.trim() !== ws.name) {
+      const newName = patch.name.trim()
+      const newSafeName = sanitizeFsName(newName, ws.id)
+      const oldChat = path.join(this.storageRoot, 'chat', oldSafeName)
+      const newChat = path.join(this.storageRoot, 'chat', newSafeName)
+      const oldGen = path.join(this.storageRoot, 'generated', oldSafeName)
+      const newGen = path.join(this.storageRoot, 'generated', newSafeName)
+      if (oldChat !== newChat && fs.existsSync(oldChat) && !fs.existsSync(newChat)) {
+        fs.renameSync(oldChat, newChat)
+        for (const [sid, s] of this.sessions.entries()) {
+          if (s.workspaceId === ws.id) {
+            this.sessions.set(sid, rewritePathStringsDeep(s, oldChat, newChat))
+          }
+        }
+      }
+      if (oldGen !== newGen && fs.existsSync(oldGen) && !fs.existsSync(newGen)) {
+        fs.renameSync(oldGen, newGen)
+        for (const [sid, s] of this.sessions.entries()) {
+          if (s.workspaceId === ws.id) {
+            this.sessions.set(sid, rewritePathStringsDeep(s, oldGen, newGen))
+          }
+        }
+      }
+      ws.name = newName
+      for (const s of this.sessions.values()) {
+        if (s.workspaceId === ws.id) {
+          this.saveSessionToDisk(ws, s)
+        }
+      }
+    }
+    ws.updatedAt = Date.now()
+    this.saveWorkspacesToDisk()
+    return structuredClone(ws)
+  }
+
+  public deleteWorkspace(id: string): void {
+    const ws = this.workspaces.find((w) => w.id === id)
+    if (!ws) return
+    this.workspaces = this.workspaces.filter((w) => w.id !== id)
+    for (const [sid, s] of this.sessions.entries()) {
+      if (s.workspaceId === id) {
+        this.sessions.delete(sid)
+      }
+    }
+    this.saveWorkspacesToDisk()
+  }
+
+  // --- Sessions (Flows & Chats) ---
+  private loadAllSessionsFromDisk(): void {
+    this.sessions.clear()
+    const chatRoot = path.join(this.storageRoot, 'chat')
+    if (!fs.existsSync(chatRoot)) return
+
+    for (const wsEntry of fs.readdirSync(chatRoot, { withFileTypes: true })) {
+      if (!wsEntry.isDirectory()) continue
+      const wsDir = path.join(chatRoot, wsEntry.name)
+      for (const sessEntry of fs.readdirSync(wsDir, { withFileTypes: true })) {
+        if (!sessEntry.isDirectory()) continue
+        const sessFile = path.join(wsDir, sessEntry.name, 'session.json')
+        if (!fs.existsSync(sessFile)) continue
+        try {
+          const parsed = JSON.parse(fs.readFileSync(sessFile, 'utf-8')) as Session
+          // Clear any dangling streaming flags from prior abrupt exit
+          for (const item of parsed.items || []) {
+            item.isStreaming = false
+            item.isReasoningActive = false
+          }
+          this.sessions.set(parsed.id, parsed)
+        } catch {
+          // skip corrupted session file
+        }
+      }
+    }
+  }
+
+  private saveSessionToDisk(workspace: Workspace, session: Session): void {
+    const dir = this.getSessionDir(workspace, session)
+    this.writeJsonAtomic(path.join(dir, 'session.json'), session)
+  }
+
+  public listSessions(): Session[] {
+    return Array.from(this.sessions.values())
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((s) => structuredClone(s))
+  }
+
+  public getSession(id: string): Session | undefined {
+    const s = this.sessions.get(id)
+    return s ? structuredClone(s) : undefined
+  }
+
+  public createSession(input: {
+    workspaceId: string
+    kind: 'flow' | 'chat'
+    title?: string
+  }): Session {
+    const ws = this.getWorkspace(input.workspaceId)
+    if (!ws) throw new Error(`Workspace not found: ${input.workspaceId}`)
+
+    const now = Date.now()
+    const id = `${input.kind}_${now}_${Math.random().toString(36).slice(2, 7)}`
+    const defaultTitle =
+      input.title?.trim() ||
+      (input.kind === 'flow'
+        ? this.settings.locale === 'zh_CN'
+          ? '新绘图流'
+          : 'New Art Flow'
+        : this.settings.locale === 'zh_CN'
+          ? '新会话'
+          : 'New Chat')
+
+    const folderName = `${sanitizeFsName(defaultTitle, input.kind)}_${now.toString(36)}`
+    const session: Session = {
+      id,
+      workspaceId: ws.id,
+      kind: input.kind,
+      title: defaultTitle,
+      folderName,
+      status: 'active',
+      stage: 'b',
+      started: false,
+      unreadDone: false,
+      hasError: false,
+      selectedTextModel: this.settings.defaultTextModel,
+      selectedImageModel: this.settings.defaultImageModel,
+      contextUsedTokens: 0,
+      createdAt: now,
+      updatedAt: now,
+      items: []
+    }
+
+    this.sessions.set(id, session)
+    this.saveSessionToDisk(ws, session)
+    return structuredClone(session)
+  }
+
+  public saveSession(session: Session): Session {
+    const existing = this.sessions.get(session.id)
+    // Workspace binding rule: once started, session is permanently bound to its workspace
+    if (existing && existing.started && existing.workspaceId !== session.workspaceId) {
+      session.workspaceId = existing.workspaceId
+    }
+
+    // If unstarted session switched workspace, move its folder cleanly
+    if (existing && !existing.started && existing.workspaceId !== session.workspaceId) {
+      const oldWs = this.getWorkspace(existing.workspaceId)
+      const newWs = this.getWorkspace(session.workspaceId)
+      if (oldWs && newWs) {
+        const oldDir = path.join(this.getWorkspaceChatDir(oldWs), sanitizeFsName(existing.folderName, existing.id))
+        const newDir = path.join(this.getWorkspaceChatDir(newWs), sanitizeFsName(session.folderName, session.id))
+        if (fs.existsSync(oldDir) && !fs.existsSync(newDir)) {
+          fs.renameSync(oldDir, newDir)
+          session = rewritePathStringsDeep(session, oldDir, newDir)
+        }
+      }
+    }
+
+    const ws = this.getWorkspace(session.workspaceId)
+    if (!ws) throw new Error(`Workspace not found: ${session.workspaceId}`)
+
+    session.updatedAt = Date.now()
+    this.sessions.set(session.id, structuredClone(session))
+    this.saveSessionToDisk(ws, session)
+    return structuredClone(session)
+  }
+
+  public deleteSession(id: string): void {
+    const s = this.sessions.get(id)
+    if (!s) return
+    const ws = this.getWorkspace(s.workspaceId)
+    this.sessions.delete(id)
+    if (ws) {
+      const dir = path.join(this.getWorkspaceChatDir(ws), sanitizeFsName(s.folderName, s.id))
+      try {
+        if (fs.existsSync(dir)) {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /**
+   * Scan all folders linked to a workspace for supported art files (PSD/PNG/JPG/JPEG/BMP/WEBP/GIF).
+   */
+  public scanWorkspaceFiles(workspaceId: string, maxFiles = 500): WorkspaceFileEntry[] {
+    const ws = this.getWorkspace(workspaceId)
+    if (!ws) return []
+    const results: WorkspaceFileEntry[] = []
+
+    const walk = (rootFolder: string, currentDir: string, depth: number) => {
+      if (depth > 6 || results.length >= maxFiles) return
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(currentDir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        if (results.length >= maxFiles) break
+        if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
+        const full = path.join(currentDir, entry.name)
+        if (entry.isDirectory()) {
+          walk(rootFolder, full, depth + 1)
+        } else if (entry.isFile() && isSupportedArtFile(entry.name)) {
+          try {
+            const st = fs.statSync(full)
+            results.push({
+              name: entry.name,
+              path: full,
+              relativePath: path.relative(rootFolder, full),
+              rootFolder,
+              ext: path.extname(entry.name).toLowerCase(),
+              size: st.size,
+              mtimeMs: st.mtimeMs
+            })
+          } catch {
+            // skip unreadable file
+          }
+        }
+      }
+    }
+
+    for (const folder of ws.folders) {
+      if (fs.existsSync(folder)) {
+        walk(folder, folder, 0)
+      }
+    }
+
+    return results.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  }
+
+  private writeJsonAtomic(filePath: string, data: unknown): void {
+    const dir = path.dirname(filePath)
+    fs.mkdirSync(dir, { recursive: true })
+    const tmp = `${filePath}.${Date.now()}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8')
+    fs.renameSync(tmp, filePath)
+  }
+}

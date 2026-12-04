@@ -1,0 +1,234 @@
+import React, { useState } from 'react'
+import {
+  Sparkles,
+  RotateCcw,
+  MessageSquareText,
+  Layers,
+  AlertCircle,
+  Columns2,
+  Wand2,
+  CheckCircle2
+} from 'lucide-react'
+import type { GeneratedImageItem, TimelineItem } from '@shared/types'
+import { t } from '@shared/i18n'
+import { useAppStore } from '../../store/useAppStore'
+
+interface GeneratedImageCardProps {
+  item: TimelineItem
+  onOpenMerge: (item: TimelineItem, image: GeneratedImageItem) => void
+  onOpenLightbox: (path: string) => void
+  onEditGenerated: (image: GeneratedImageItem) => void
+}
+
+export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
+  item,
+  onOpenMerge,
+  onOpenLightbox,
+  onEditGenerated
+}) => {
+  const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
+  const retryImageResult = useAppStore((s) => s.retryImageResult)
+
+  const [selectedIdx, setSelectedIdx] = useState(0)
+  const [compareMode, setCompareMode] = useState(false)
+  const [sliderPos, setSliderPos] = useState(50)
+
+  const images = item.images || []
+  const activeImage = images[selectedIdx] || images[0]
+  const sourceRefAtt = item.imageParams?.attachments?.[0]
+  const sourceRefPath = sourceRefAtt?.selection?.extractedPath || sourceRefAtt?.path
+
+  return (
+    <div className="animate-ag-fade-up rounded-[22px] p-2 bg-[#141418] border border-white/[0.09] space-y-2">
+      <div className="rounded-[15px] bg-[#0e0e12] border border-white/[0.06] overflow-hidden">
+        {/* Header */}
+        <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center justify-between gap-2 bg-white/[0.015]">
+        <div className="flex items-center gap-2 text-[12px]">
+          <Sparkles className="w-3.5 h-3.5 text-ag-accent" />
+          <span className="text-white font-medium">{item.model || 'Image Generation'}</span>
+          {activeImage?.width && activeImage?.height && (
+            <span className="text-ag-muted">
+              · {activeImage.width}×{activeImage.height}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {sourceRefPath && activeImage && (
+            <button
+              type="button"
+              onClick={() => setCompareMode((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg text-[11.5px] flex items-center gap-1 transition ${
+                compareMode
+                  ? 'bg-ag-accent/20 text-ag-accent'
+                  : 'text-ag-secondary hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span>{t(locale, 'compareBtn')}</span>
+            </button>
+          )}
+          {activeImage && (
+            <button
+              type="button"
+              onClick={() => onEditGenerated(activeImage)}
+              className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-white hover:bg-white/[0.06] flex items-center gap-1 transition"
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              <span>{t(locale, 'attachAsRefBtn')}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Prompt summary */}
+      {item.content && (
+        <div className="px-4 py-2 text-[12px] text-ag-secondary border-b border-ag-border/60 line-clamp-2">
+          {item.content}
+        </div>
+      )}
+
+      {/* Body: Error OR Image(s) Preview */}
+      {item.error ? (
+        <div className="p-4 flex items-start gap-2.5 text-[12.5px] text-red-300 bg-red-500/5">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span className="break-all">{item.error}</span>
+        </div>
+      ) : activeImage ? (
+        <div className="p-4 space-y-3">
+          {compareMode && sourceRefPath ? (
+            /* Before / After interactive slider comparison */
+            <div className="relative rounded-xl overflow-hidden bg-checkerboard border border-ag-border max-h-[460px] flex items-center justify-center select-none">
+              <img
+                src={window.aritsia.toFileUrl(activeImage.path)}
+                alt="Generated"
+                className="max-h-[460px] w-auto object-contain block"
+              />
+              <div
+                className="absolute inset-0 overflow-hidden flex items-center justify-center pointer-events-none"
+                style={{ clipPath: `inset(0 ${100 - sliderPos}% 0 0)` }}
+              >
+                <img
+                  src={window.aritsia.toFileUrl(sourceRefPath)}
+                  alt="Original"
+                  className="max-h-[460px] w-auto object-contain block"
+                />
+              </div>
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-white/90 shadow-[0_0_12px_#fff] pointer-events-none"
+                style={{ left: `${sliderPos}%` }}
+              />
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={sliderPos}
+                onChange={(e) => setSliderPos(Number(e.target.value))}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-ew-resize"
+              />
+              <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 text-[10.5px] text-white">
+                Source
+              </div>
+              <div className="absolute top-2 right-2 px-2 py-0.5 rounded bg-black/70 text-[10.5px] text-ag-accent">
+                Generated
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenLightbox(activeImage.path)}
+              className="w-full rounded-xl overflow-hidden bg-checkerboard border border-ag-border hover:border-ag-borderStrong flex items-center justify-center transition"
+            >
+              <img
+                src={window.aritsia.toFileUrl(activeImage.path)}
+                alt="Generated art"
+                className="max-h-[460px] w-auto object-contain"
+              />
+            </button>
+          )}
+
+          {/* Multi-image selector strip if n > 1 */}
+          {images.length > 1 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {images.map((img, idx) => (
+                <button
+                  key={img.id}
+                  type="button"
+                  onClick={() => setSelectedIdx(idx)}
+                  className={`w-16 h-16 rounded-lg bg-checkerboard overflow-hidden border-2 shrink-0 transition ${
+                    idx === selectedIdx
+                      ? 'border-ag-accent'
+                      : 'border-transparent opacity-65 hover:opacity-100'
+                  }`}
+                >
+                  <img
+                    src={window.aritsia.toFileUrl(img.path)}
+                    alt={`Variant ${idx + 1}`}
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Merged history badges */}
+          {item.mergedHistory && item.mergedHistory.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {item.mergedHistory.map((m, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => window.aritsia.shell.revealPath(m.outputPath)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-300 hover:bg-emerald-500/20 transition"
+                >
+                  <CheckCircle2 className="w-3 h-3" />
+                  <span className="truncate max-w-[260px]">
+                    {m.mode === 'export_png' ? 'PNG' : 'PSD'} · {m.outputPath.split(/[\\/]/).pop()}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {/* Action Bar: Merge (Step h), Highlighted Retry Image (Step f), Non-highlighted Re-analyze (Step d) */}
+      <div className="px-4 py-3 border-t border-white/[0.06] bg-white/[0.015] flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2">
+          {/* Highlighted Retry Button -> Step f (default retry target per requests.md!) */}
+          <button
+            type="button"
+            onClick={() => retryImageResult(item, 'f')}
+            className="px-3.5 py-1.5 rounded-full bg-ag-accent/20 hover:bg-ag-accent/30 border border-ag-accent/50 text-ag-accent font-medium text-[12.5px] flex items-center gap-1.5 transition"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>{t(locale, 'retryImageBtn')}</span>
+          </button>
+
+          {/* Non-highlighted Secondary Retry Button -> Step d (Re-analyze request with text AI!) */}
+          <button
+            type="button"
+            onClick={() => retryImageResult(item, 'd')}
+            className="px-3 py-1.5 rounded-full bg-transparent hover:bg-white/[0.06] border border-ag-border text-ag-secondary hover:text-white text-[12.5px] flex items-center gap-1.5 transition"
+          >
+            <MessageSquareText className="w-3.5 h-3.5" />
+            <span>{t(locale, 'reanalyzeBtn')}</span>
+          </button>
+        </div>
+
+        {/* Merge / Export (Step h) */}
+        {activeImage && (
+          <button
+            type="button"
+            onClick={() => onOpenMerge(item, activeImage)}
+            className="px-4 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90 flex items-center gap-1.5 transition"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>{t(locale, 'mergeBtn')}</span>
+          </button>
+        )}
+      </div>
+      </div>
+    </div>
+  )
+}
