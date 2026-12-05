@@ -227,8 +227,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
       {/* Accelerate Mode (Tier 3) Iteration Goal Banner */}
       {session.iterationGoal && (
-        <div className="px-6 pt-3 shrink-0">
-          <div className="max-w-[820px] mx-auto p-1.5 rounded-[18px] bg-[#141418] border border-white/[0.09]">
+        <div className="px-4 pt-2.5 shrink-0">
+          <div className="w-full max-w-[980px] mx-auto p-1.5 rounded-[18px] bg-[#141418] border border-white/[0.09]">
             <div className="rounded-[12px] bg-[#0e0e12] border border-white/[0.06] px-4 py-3 flex items-start justify-between gap-4 flex-wrap">
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -310,8 +310,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       )}
 
       {/* Unified Timeline Stream (Text Chat + Reasoning + Generated Image Results) */}
-      <div className="flex-1 overflow-y-auto px-6 py-6">
-        <div className="max-w-[820px] mx-auto space-y-6">
+      <div className="flex-1 overflow-y-auto px-4 py-5">
+        <div className="w-full max-w-[980px] mx-auto space-y-6">
           {session.items.length === 0 && !activeImageTask && (
             <div className="py-16 text-center space-y-3 animate-ag-fade-up">
               <div className="w-11 h-11 mx-auto rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-center text-white/85">

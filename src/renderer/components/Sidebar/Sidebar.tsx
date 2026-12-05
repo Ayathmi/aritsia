@@ -13,6 +13,7 @@ import {
   Trash2,
   Pencil
 } from 'lucide-react'
+import type { Session } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 
@@ -28,6 +29,7 @@ export const Sidebar: React.FC = () => {
 
   const createSession = useAppStore((s) => s.createSession)
   const selectSession = useAppStore((s) => s.selectSession)
+  const renameSession = useAppStore((s) => s.renameSession)
   const deleteSession = useAppStore((s) => s.deleteSession)
   const openWorkspaceHome = useAppStore((s) => s.openWorkspaceHome)
   const openWorkspaceModal = useAppStore((s) => s.openWorkspaceModal)
@@ -39,6 +41,8 @@ export const Sidebar: React.FC = () => {
   // Flow section expands ACTIVE flows by default and COLLAPSES completed flows by default
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>({})
   const [expandedCompletedFlows, setExpandedCompletedFlows] = useState<Record<string, boolean>>({})
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState<string>('')
 
   const toggleWorkspace = (id: string) => {
     setCollapsedWorkspaces((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -46,6 +50,26 @@ export const Sidebar: React.FC = () => {
 
   const toggleCompletedFlows = (wsId: string) => {
     setExpandedCompletedFlows((prev) => ({ ...prev, [wsId]: !prev[wsId] }))
+  }
+
+  const startRename = (sess: Session) => {
+    setRenamingId(sess.id)
+    setRenameDraft(sess.title)
+  }
+
+  const commitRename = async () => {
+    if (!renamingId) return
+    const targetId = renamingId
+    const nextName = renameDraft.trim()
+    setRenamingId(null)
+    if (nextName) {
+      await renameSession(targetId, nextName)
+    }
+  }
+
+  const cancelRename = () => {
+    setRenamingId(null)
+    setRenameDraft('')
   }
 
   const renderStatusDot = (sessionId: string, unreadDone: boolean, hasError: boolean) => {
@@ -77,11 +101,92 @@ export const Sidebar: React.FC = () => {
     return null
   }
 
+  const renderSessionRow = (sess: Session, muted = false) => {
+    const selected = activeSessionId === sess.id && mainView === 'workspace'
+    const isRenaming = renamingId === sess.id
+
+    return (
+      <div
+        key={sess.id}
+        onClick={() => !isRenaming && selectSession(sess.id)}
+        onDoubleClick={(e) => {
+          e.stopPropagation()
+          startRename(sess)
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          startRename(sess)
+        }}
+        className={`group flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg cursor-pointer transition ${
+          muted ? 'text-[12px]' : 'text-[12.5px]'
+        } ${
+          selected
+            ? 'bg-white/[0.09] text-white'
+            : muted
+              ? 'text-ag-muted hover:bg-white/[0.04] hover:text-ag-secondary'
+              : 'text-ag-secondary hover:bg-white/[0.04] hover:text-ag-text'
+        }`}
+      >
+        {isRenaming ? (
+          <input
+            type="text"
+            autoFocus
+            value={renameDraft}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onBlur={() => void commitRename()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void commitRename()
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                cancelRename()
+              }
+            }}
+            className="flex-1 min-w-0 px-1.5 py-0.5 rounded-md bg-ag-bg border border-white/25 text-[12px] text-white focus:outline-none"
+          />
+        ) : (
+          <span className="truncate flex-1" title={sess.title}>
+            {sess.title}
+          </span>
+        )}
+
+        {!isRenaming && (
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                startRename(sess)
+              }}
+              className="opacity-0 group-hover:opacity-100 p-0.5 text-ag-muted hover:text-white transition"
+              title={t(locale, 'rename')}
+            >
+              <Pencil className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                deleteSession(sess.id)
+              }}
+              className="opacity-0 group-hover:opacity-100 p-0.5 text-ag-muted hover:text-red-400 transition"
+              title={t(locale, 'delete')}
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+            {renderStatusDot(sess.id, sess.unreadDone, sess.hasError)}
+          </div>
+        )}
+      </div>
+    )
+  }
+
   return (
     <aside className="w-[244px] shrink-0 bg-ag-sidebar flex flex-col h-full select-none px-2 pb-2 pt-1">
       {/* Top 4 primary actions nested in crisp rounded cards */}
       <div className="space-y-1 pb-2.5">
-        {/* Primary "+ 新会话" concentric pill matching Antigravity "+ New Conversation" */}
         <button
           onClick={() => createSession('chat')}
           className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[12px] bg-ag-elevated hover:bg-ag-hover border border-white/[0.09] text-[13px] text-white/95 font-normal transition"
@@ -149,7 +254,7 @@ export const Sidebar: React.FC = () => {
                 key={ws.id}
                 className="rounded-[12px] bg-white/[0.02] border border-white/[0.045] p-1 space-y-1"
               >
-                {/* Workspace header row: clicking main title returns to "工作区已就绪", edit icon edits folders */}
+                {/* Workspace header row */}
                 <div
                   onContextMenu={(e) => {
                     e.preventDefault()
@@ -183,7 +288,6 @@ export const Sidebar: React.FC = () => {
                     <span className="text-[13px] font-medium truncate">{ws.name}</span>
                   </button>
 
-                  {/* Always subtly discoverable edit button for managing workspace folders */}
                   <button
                     type="button"
                     onClick={(e) => {
@@ -198,7 +302,7 @@ export const Sidebar: React.FC = () => {
                 </div>
 
                 {!isCollapsed && (
-                  <div className="pl-3 space-y-2 pt-0.5">
+                  <div className="pl-2.5 space-y-2 pt-0.5">
                     {/* Flows Partition */}
                     <div>
                       <div className="flex items-center justify-between px-2 py-0.5 text-[11px] text-ag-muted">
@@ -221,35 +325,7 @@ export const Sidebar: React.FC = () => {
                             {t(locale, 'noActiveFlows')}
                           </div>
                         ) : (
-                          activeFlows.map((flow) => {
-                            const selected = activeSessionId === flow.id && mainView === 'workspace'
-                            return (
-                              <div
-                                key={flow.id}
-                                onClick={() => selectSession(flow.id)}
-                                className={`group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer text-[12.5px] transition ${
-                                  selected
-                                    ? 'bg-white/[0.09] text-white'
-                                    : 'text-ag-secondary hover:bg-white/[0.04] hover:text-ag-text'
-                                }`}
-                              >
-                                <span className="truncate flex-1">{flow.title}</span>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      deleteSession(flow.id)
-                                    }}
-                                    className="opacity-0 group-hover:opacity-100 p-0.5 text-ag-muted hover:text-red-400 transition"
-                                    title={t(locale, 'delete')}
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                  {renderStatusDot(flow.id, flow.unreadDone, flow.hasError)}
-                                </div>
-                              </div>
-                            )
-                          })
+                          activeFlows.map((flow) => renderSessionRow(flow, false))
                         )}
 
                         {completedFlows.length > 0 && (
@@ -264,7 +340,9 @@ export const Sidebar: React.FC = () => {
                                 <ChevronRight className="w-3 h-3" />
                               )}
                               <span>
-                                {t(locale, 'completedFlowsToggle', { count: completedFlows.length })}
+                                {t(locale, 'completedFlowsToggle', {
+                                  count: completedFlows.length
+                                })}
                               </span>
                               {!showCompleted && completedFlows.some((f) => f.unreadDone) && (
                                 <span className="ml-auto w-1.5 h-1.5 rounded-full bg-white" />
@@ -273,35 +351,7 @@ export const Sidebar: React.FC = () => {
 
                             {showCompleted && (
                               <div className="pl-2 space-y-0.5 mt-0.5">
-                                {completedFlows.map((flow) => {
-                                  const selected =
-                                    activeSessionId === flow.id && mainView === 'workspace'
-                                  return (
-                                    <div
-                                      key={flow.id}
-                                      onClick={() => selectSession(flow.id)}
-                                      className={`group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer text-[12px] transition ${
-                                        selected
-                                          ? 'bg-white/[0.09] text-white'
-                                          : 'text-ag-muted hover:bg-white/[0.04] hover:text-ag-secondary'
-                                      }`}
-                                    >
-                                      <span className="truncate flex-1">{flow.title}</span>
-                                      <div className="flex items-center gap-1.5 shrink-0">
-                                        <button
-                                          onClick={(e) => {
-                                            e.stopPropagation()
-                                            deleteSession(flow.id)
-                                          }}
-                                          className="opacity-0 group-hover:opacity-100 p-0.5 text-ag-muted hover:text-red-400 transition"
-                                        >
-                                          <Trash2 className="w-3 h-3" />
-                                        </button>
-                                        {renderStatusDot(flow.id, flow.unreadDone, flow.hasError)}
-                                      </div>
-                                    </div>
-                                  )
-                                })}
+                                {completedFlows.map((flow) => renderSessionRow(flow, true))}
                               </div>
                             )}
                           </div>
@@ -331,34 +381,7 @@ export const Sidebar: React.FC = () => {
                             {t(locale, 'noChats')}
                           </div>
                         ) : (
-                          chats.map((chat) => {
-                            const selected = activeSessionId === chat.id && mainView === 'workspace'
-                            return (
-                              <div
-                                key={chat.id}
-                                onClick={() => selectSession(chat.id)}
-                                className={`group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer text-[12.5px] transition ${
-                                  selected
-                                    ? 'bg-white/[0.09] text-white'
-                                    : 'text-ag-secondary hover:bg-white/[0.04] hover:text-ag-text'
-                                }`}
-                              >
-                                <span className="truncate flex-1">{chat.title}</span>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      deleteSession(chat.id)
-                                    }}
-                                    className="opacity-0 group-hover:opacity-100 p-0.5 text-ag-muted hover:text-red-400 transition"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                  {renderStatusDot(chat.id, chat.unreadDone, chat.hasError)}
-                                </div>
-                              </div>
-                            )
-                          })
+                          chats.map((chat) => renderSessionRow(chat, false))
                         )}
                       </div>
                     </div>
@@ -370,7 +393,7 @@ export const Sidebar: React.FC = () => {
         )}
       </div>
 
-      {/* Bottom: Settings pinned cleanly */}
+      {/* Bottom: Settings */}
       <div className="pt-2">
         <button
           onClick={() => setSettingsModalOpen(true)}

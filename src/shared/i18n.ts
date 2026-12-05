@@ -286,7 +286,8 @@ export const translations = {
     cancel: '取消',
     confirm: '确认',
     close: '关闭',
-    delete: '删除'
+    delete: '删除',
+    rename: '重命名'
   },
   en_US: {
     appName: 'Aritsia',
@@ -559,7 +560,8 @@ export const translations = {
     cancel: 'Cancel',
     confirm: 'Confirm',
     close: 'Close',
-    delete: 'Delete'
+    delete: 'Delete',
+    rename: 'Rename'
   }
 } as const
 

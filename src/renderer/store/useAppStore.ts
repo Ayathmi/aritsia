@@ -102,6 +102,7 @@ interface AppState {
   // Sessions
   createSession: (kind: 'flow' | 'chat', workspaceId?: string) => Promise<Session | null>
   selectSession: (sessionId: string) => void
+  renameSession: (sessionId: string, newTitle: string) => Promise<void>
   deleteSession: (sessionId: string) => Promise<void>
   switchSessionWorkspaceIfUnstarted: (sessionId: string, newWorkspaceId: string) => Promise<void>
   setSessionModels: (
@@ -361,6 +362,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeSessionId: sessionId,
       mainView: 'workspace'
     })
+  },
+
+  renameSession: async (sessionId, newTitle) => {
+    const trimmed = newTitle.trim()
+    if (!trimmed) return
+    const st = get()
+    const sess = st.sessions.find((s) => s.id === sessionId)
+    if (!sess || sess.title === trimmed) return
+    const updated: Session = { ...sess, title: trimmed }
+    const saved = await window.aritsia.session.save(updated)
+    set((prev) => ({
+      sessions: prev.sessions.map((s) => (s.id === sessionId ? saved : s))
+    }))
   },
 
   deleteSession: async (sessionId) => {

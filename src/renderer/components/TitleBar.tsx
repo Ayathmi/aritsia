@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
-import { Minus, Square, Copy, X, Globe, ChevronDown } from 'lucide-react'
+import { Minus, Square, Copy, X, Globe, ChevronDown, Pencil } from 'lucide-react'
+import { t } from '@shared/i18n'
 import { useAppStore } from '../store/useAppStore'
 
 export const TitleBar: React.FC = () => {
@@ -10,10 +11,13 @@ export const TitleBar: React.FC = () => {
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const selectWorkspace = useAppStore((s) => s.selectWorkspace)
   const openWorkspaceHome = useAppStore((s) => s.openWorkspaceHome)
+  const renameSession = useAppStore((s) => s.renameSession)
   const setLocale = useAppStore((s) => s.setLocale)
 
   const [isMaximized, setIsMaximized] = useState(false)
   const [wsDropdownOpen, setWsDropdownOpen] = useState(false)
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState('')
 
   useEffect(() => {
     window.aritsia.window.isMaximized().then(setIsMaximized).catch(() => {})
@@ -69,9 +73,42 @@ export const TitleBar: React.FC = () => {
             {activeSession && (
               <>
                 <span className="text-ag-muted">/</span>
-                <span className="text-ag-text/90 max-w-[260px] truncate">
-                  {activeSession.title}
-                </span>
+                {editingTitle ? (
+                  <input
+                    type="text"
+                    autoFocus
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onBlur={async () => {
+                      const next = titleDraft.trim()
+                      setEditingTitle(false)
+                      if (next) await renameSession(activeSession.id, next)
+                    }}
+                    onKeyDown={async (e) => {
+                      if (e.key === 'Enter') {
+                        const next = titleDraft.trim()
+                        setEditingTitle(false)
+                        if (next) await renameSession(activeSession.id, next)
+                      } else if (e.key === 'Escape') {
+                        setEditingTitle(false)
+                      }
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-ag-bg border border-white/25 text-[12px] text-white focus:outline-none w-[220px]"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTitleDraft(activeSession.title)
+                      setEditingTitle(true)
+                    }}
+                    title={t(locale, 'rename')}
+                    className="group flex items-center gap-1.5 px-1.5 py-0.5 rounded hover:bg-white/[0.06] text-ag-text/90 hover:text-white transition"
+                  >
+                    <span className="max-w-[260px] truncate">{activeSession.title}</span>
+                    <Pencil className="w-2.5 h-2.5 text-ag-muted opacity-0 group-hover:opacity-100 transition" />
+                  </button>
+                )}
               </>
             )}
 

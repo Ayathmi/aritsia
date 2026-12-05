@@ -118,7 +118,9 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
         type="button"
         onClick={() => setOpen((v) => !v)}
         title={t(locale, 'modelNextTurnHint')}
-        className="h-7 px-2.5 rounded-lg bg-transparent hover:bg-white/[0.07] text-[12px] text-ag-text flex items-center gap-1.5 transition max-w-[240px]"
+        className={`h-7 px-2 rounded-lg bg-transparent hover:bg-white/[0.07] text-[12px] text-ag-text flex items-center gap-1.5 transition ${
+          mode === 'image' ? 'max-w-[156px]' : 'max-w-[230px]'
+        }`}
       >
         <VendorIcon modelId={selectedModel} isImage={mode === 'image'} className="w-3.5 h-3.5" />
         <span className="truncate font-normal">{selectedModel || t(locale, 'modelMenuTitle')}</span>

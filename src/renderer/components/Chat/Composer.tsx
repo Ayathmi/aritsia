@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   Plus,
   ArrowUp,
@@ -59,7 +59,7 @@ const OptionPill: React.FC<OptionPillProps> = ({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="h-7 px-2.5 rounded-lg bg-transparent hover:bg-white/[0.07] text-[12px] text-ag-secondary hover:text-white flex items-center gap-1 transition whitespace-nowrap"
+        className="h-7 px-2 rounded-lg bg-transparent hover:bg-white/[0.07] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1 transition whitespace-nowrap"
       >
         <span>{label}</span>
         <ChevronDown className="w-3 h-3 text-ag-muted" />
@@ -161,6 +161,18 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
   const [importing, setImporting] = useState(false)
 
   const hoverCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  // Compact auto-expanding textarea height with smooth vertical scroll above max height
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const maxH = 152
+    const nextH = Math.min(el.scrollHeight, maxH)
+    el.style.height = `${Math.max(24, nextH)}px`
+    el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden'
+  }, [composerPrompt, composerMode])
 
   const isStreamingText = session ? Boolean(activeTextTasks[session.id]) : false
   const isGeneratingImg = session ? Boolean(activeImageTasks[session.id]) : false
@@ -348,17 +360,17 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
         setDragOver(false)
       }}
       onDrop={handleDrop}
-      className="px-6 pb-5 pt-2 shrink-0 relative"
+      className="px-4 pb-3.5 pt-1.5 shrink-0 relative"
     >
-      {/* Concentric Nested Antigravity Composer: large outer rounded tray -> inner rounded card -> small rounded pills */}
+      {/* Wider, sleeker Concentric Nested Antigravity Composer */}
       <div
-        className={`max-w-[820px] mx-auto rounded-[22px] p-1.5 bg-[#131317] border transition-all shadow-composer ${
+        className={`w-full max-w-[980px] mx-auto rounded-[20px] p-1.5 bg-[#131317] border transition-all shadow-composer ${
           dragOver
             ? 'border-white/40 ring-1 ring-white/25'
             : 'border-white/[0.09]'
         }`}
       >
-        <div className="rounded-[16px] bg-[#18181d] border border-white/[0.06]">
+        <div className="rounded-[15px] bg-[#18181d] border border-white/[0.06]">
         {dragOver && (
           <div className="px-4 py-2 text-[12px] text-white/90 border-b border-ag-border flex items-center gap-2">
             <Upload className="w-3.5 h-3.5" />
@@ -512,10 +524,11 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
           </div>
         )}
 
-        {/* Textarea Prompt Input — Item #24: "从这里开始" */}
-        <div className="px-4 pt-3 pb-1.5">
+        {/* Compact Auto-Expanding Scrollable Textarea */}
+        <div className="px-3.5 pt-2 pb-1">
           <textarea
-            rows={2}
+            ref={textareaRef}
+            rows={1}
             value={composerPrompt}
             onChange={(e) => setComposerPrompt(e.target.value)}
             onKeyDown={(e) => {
@@ -529,13 +542,13 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
                 ? t(locale, 'composerPlaceholderText')
                 : t(locale, 'composerPlaceholderImage')
             }
-            className="w-full resize-none bg-transparent text-[13.5px] leading-relaxed text-white placeholder:text-ag-muted focus:outline-none max-h-[180px]"
+            className="w-full resize-none bg-transparent text-[13.5px] leading-[1.55] text-white placeholder:text-ag-muted focus:outline-none min-h-[24px] max-h-[152px]"
           />
         </div>
 
-        {/* Bottom Single-Row Control Bar (Item #25: strictly flex-nowrap, Send/Generate ALWAYS pinned bottom-right!) */}
-        <div className="px-3 pb-2.5 pt-1 flex items-center justify-between gap-2 flex-nowrap">
-          {/* Left Controls: `+`, Mode toggle, Model selector, Image options (all h-7 aligned!) */}
+        {/* Bottom Single-Row Control Bar: generous width + strict non-overlap separation */}
+        <div className="px-2.5 pb-2 pt-0.5 flex items-center justify-between gap-2 flex-nowrap">
+          {/* Left Controls */}
           <div className="flex items-center gap-1 min-w-0 flex-1 flex-nowrap">
             {/* + Attach Button */}
             <div className="relative shrink-0">
@@ -657,8 +670,8 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
             )}
           </div>
 
-          {/* Right Side: Control Mode Pill (like Antigravity's Turbo v) + Send/Generate button pinned bottom-right */}
-          <div className="shrink-0 flex items-center gap-1.5">
+          {/* Right Side: Control Mode Pill + Send/Generate button strictly separated & never overlapping */}
+          <div className="shrink-0 flex items-center gap-1.5 pl-2 bg-[#18181d] relative z-10">
             <ControlModeSelector
               value={currentControlMode}
               onChange={(mode) => void setControlMode(mode)}
