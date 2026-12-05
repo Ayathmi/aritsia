@@ -9,6 +9,9 @@ import {
   Database,
   RefreshCw,
   Clock,
+  Target,
+  Square,
+  ArrowRight,
   X
 } from 'lucide-react'
 import type { FlowStage, GeneratedImageItem, Session, TimelineItem, Workspace } from '@shared/types'
@@ -34,6 +37,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const timelineQueues = useAppStore((s) => s.timelineQueues)
   const extractPromptToComposer = useAppStore((s) => s.extractPromptToComposer)
   const setSessionStatus = useAppStore((s) => s.setSessionStatus)
+  const endIterationGoal = useAppStore((s) => s.endIterationGoal)
+  const sendTextMessage = useAppStore((s) => s.sendTextMessage)
   const addAttachments = useAppStore((s) => s.addAttachments)
   const setComposerMode = useAppStore((s) => s.setComposerMode)
   const showToast = useAppStore((s) => s.showToast)
@@ -219,6 +224,90 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
           )}
         </div>
       </div>
+
+      {/* Accelerate Mode (Tier 3) Iteration Goal Banner */}
+      {session.iterationGoal && (
+        <div className="px-6 pt-3 shrink-0">
+          <div className="max-w-[820px] mx-auto p-1.5 rounded-[18px] bg-[#141418] border border-white/[0.09]">
+            <div className="rounded-[12px] bg-[#0e0e12] border border-white/[0.06] px-4 py-3 flex items-start justify-between gap-4 flex-wrap">
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-200 text-[11px] font-medium">
+                    <Target className="w-3 h-3" />
+                    <span>{t(locale, 'goalBadge')}</span>
+                  </span>
+                  <span className="text-[13.5px] font-medium text-white truncate">
+                    {session.iterationGoal.title}
+                  </span>
+                  {session.iterationGoal.currentRound > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-white/[0.07] text-[11px] text-ag-text">
+                      {t(locale, 'goalRoundLabel', { round: session.iterationGoal.currentRound })}
+                    </span>
+                  )}
+                  <span
+                    className={`text-[11.5px] ${
+                      session.iterationGoal.status === 'ended'
+                        ? 'text-emerald-300'
+                        : session.iterationGoal.status === 'awaiting_review'
+                          ? 'text-amber-200'
+                          : 'text-ag-accent'
+                    }`}
+                  >
+                    {session.iterationGoal.status === 'ended'
+                      ? t(locale, 'goalStatusEnded')
+                      : session.iterationGoal.status === 'awaiting_review'
+                        ? t(locale, 'goalStatusReview')
+                        : t(locale, 'goalStatusActive')}
+                  </span>
+                </div>
+
+                {session.iterationGoal.criteria.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                    {session.iterationGoal.criteria.map((c, idx) => (
+                      <span
+                        key={idx}
+                        className="px-2 py-0.5 rounded-[7px] bg-white/[0.04] border border-white/[0.06] text-[11px] text-ag-secondary"
+                      >
+                        {c}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {session.iterationGoal.status !== 'ended' && (
+                <div className="flex items-center gap-2 shrink-0">
+                  {session.iterationGoal.status === 'awaiting_review' && !activeTextTask && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void sendTextMessage(
+                          locale === 'zh_CN'
+                            ? '请基于上一轮生成的图像进行自我审阅，按照目标标准进一步优化提示词并生成下一轮结果。'
+                            : 'Please review the previous round result against the Goal criteria, refine the prompt, and generate the next round.'
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-full bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 text-[12px] text-white flex items-center gap-1.5 transition"
+                    >
+                      <ArrowRight className="w-3.5 h-3.5" />
+                      <span>{t(locale, 'continueNextRoundBtn')}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void endIterationGoal(session.id)}
+                    className="px-3.5 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1.5 transition"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>{t(locale, 'endIterationBtn')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Unified Timeline Stream (Text Chat + Reasoning + Generated Image Results) */}
       <div className="flex-1 overflow-y-auto px-6 py-6">

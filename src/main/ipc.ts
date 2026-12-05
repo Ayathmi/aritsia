@@ -5,10 +5,12 @@ import type {
   ApiEndpointConfig,
   AppSettings,
   AttachmentItem,
+  ControlMode,
   GifDisassembleResult,
   ImageGenEvent,
   ImageGenerationParams,
   ImageInspectResult,
+  IterationGoal,
   PsdInspectResult,
   Session,
   StatsRange,
@@ -24,6 +26,7 @@ import {
   runImageGenerationWithRetry,
   runTextStreamWithRetry
 } from './openai-service'
+import { executeSafeAgentTool, type AgentToolContext } from './agent-executor'
 import { isAbortError } from './retry'
 
 const activeAbortControllers = new Map<string, AbortController>()
@@ -203,6 +206,15 @@ export function registerIpcHandlers(
         itemId: string
         model: string
         reasoningEffort?: string
+        controlMode?: ControlMode
+        imageModel?: string
+        imageDefaults?: {
+          size: string
+          quality: ImageGenerationParams['quality']
+          background: ImageGenerationParams['background']
+          n: number
+        }
+        activeGoal?: IterationGoal | null
         history: TimelineItem[]
       }
     ) => {
@@ -215,6 +227,32 @@ export function registerIpcHandlers(
 
       const startedAt = Date.now()
       const emit = (ev: TextStreamEvent) => sendToRenderer('openai:textEvent', ev)
+      const controlMode: ControlMode = payload.controlMode || settings.controlMode || 'read_only'
+
+      const toolCtx: AgentToolContext = {
+        requestId: payload.requestId,
+        workspaceId: payload.workspaceId,
+        sessionId: payload.sessionId,
+        itemId: payload.itemId,
+        controlMode,
+        imageModel: payload.imageModel || settings.defaultImageModel,
+        imageDefaults: payload.imageDefaults || {
+          size: 'auto',
+          quality: 'auto',
+          background: 'auto',
+          n: 1
+        },
+        settings,
+        history: payload.history,
+        currentGoal: payload.activeGoal ?? null,
+        generatedDir,
+        signal: controller.signal,
+        storage,
+        usageStore,
+        python,
+        emitText: emit,
+        generatedCountThisTurn: 0
+      }
 
       try {
         const outcome = await runTextStreamWithRetry({
@@ -224,10 +262,16 @@ export function registerIpcHandlers(
           settings,
           model: payload.model,
           reasoningEffort: payload.reasoningEffort,
+          controlMode,
+          activeGoal: payload.activeGoal ?? null,
           history: payload.history,
           generatedDir,
           signal: controller.signal,
-          emit
+          emit,
+          executeTool:
+            controlMode === 'read_only'
+              ? undefined
+              : (callId, name, rawArgs) => executeSafeAgentTool(callId, name, rawArgs, toolCtx)
         })
 
         usageStore.record({

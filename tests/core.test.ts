@@ -15,6 +15,14 @@ import {
   onTextPhaseTransition
 } from '../src/shared/timelineQueue'
 import { buildStatsOverview } from '../src/main/usage-store'
+import {
+  CONTROL_MODE_ORDER,
+  getAllowedToolNames,
+  getChatCompletionsTools,
+  getResponsesApiTools,
+  SAFE_AGENT_TOOL_SPECS
+} from '../src/shared/agent-tools'
+import { isPathInsideAllowedRoots } from '../src/main/agent-executor'
 import type { TimelineItem, UsageRecord } from '../src/shared/types'
 
 describe('OpenAI model filtering & endpoints', () => {
@@ -225,5 +233,51 @@ describe('Usage statistics bucketing & totals', () => {
     expect(h1.totals.imageRequests).toBe(2)
     expect(h1.totals.totalImagesObtained).toBe(2)
     expect(h1.totals.imageSuccessRate).toBe(50)
+  })
+})
+
+describe('4-tier Agent control modes & workspace sandbox security', () => {
+  it('orders control modes ascending from Read-Only to Accelerate', () => {
+    expect(Array.from(CONTROL_MODE_ORDER)).toEqual([
+      'read_only',
+      'fill_prompt',
+      'auto_generate',
+      'accelerate'
+    ])
+  })
+
+  it('strictly gates tool capabilities per control tier with zero shell/delete tools', () => {
+    const allDefinedTools = Object.keys(SAFE_AGENT_TOOL_SPECS)
+    expect(allDefinedTools.some((n) => /exec|shell|cmd|bash|delete|remove|rm/i.test(n))).toBe(false)
+
+    expect(getAllowedToolNames('read_only')).toEqual([])
+    expect(getResponsesApiTools('read_only')).toHaveLength(0)
+    expect(getChatCompletionsTools('read_only')).toHaveLength(0)
+
+    const t1 = getAllowedToolNames('fill_prompt')
+    expect(t1).toContain('prepare_image_prompt')
+    expect(t1).not.toContain('generate_image')
+    expect(t1).not.toContain('set_iteration_goal')
+
+    const t2 = getAllowedToolNames('auto_generate')
+    expect(t2).toContain('generate_image')
+    expect(t2).not.toContain('set_iteration_goal')
+
+    const t3 = getAllowedToolNames('accelerate')
+    expect(t3).toContain('set_iteration_goal')
+    expect(t3).toContain('generate_image')
+    expect(getResponsesApiTools('accelerate')).toHaveLength(t3.length)
+    expect(getChatCompletionsTools('accelerate')).toHaveLength(t3.length)
+  })
+
+  it('prevents path traversal and out-of-workspace file access', () => {
+    const roots = ['D:\\ArtProject\\Characters', 'C:\\Users\\Demo\\AppData\\LocalLow\\aritsia']
+    expect(isPathInsideAllowedRoots('D:\\ArtProject\\Characters\\hero.psd', roots)).toBe(true)
+    expect(isPathInsideAllowedRoots('D:\\ArtProject\\Characters\\sub\\armor.png', roots)).toBe(true)
+    // Directory traversal must be blocked
+    expect(isPathInsideAllowedRoots('D:\\ArtProject\\Characters\\..\\..\\Windows\\win.ini', roots)).toBe(false)
+    // Prefix spoofing (Characters2 starts with Characters) must be blocked
+    expect(isPathInsideAllowedRoots('D:\\ArtProject\\Characters2\\secret.psd', roots)).toBe(false)
+    expect(isPathInsideAllowedRoots('C:\\Windows\\System32\\cmd.exe', roots)).toBe(false)
   })
 })

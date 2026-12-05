@@ -46,6 +46,11 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
         <div className="flex items-center gap-2 text-[12px]">
           <Sparkles className="w-3.5 h-3.5 text-ag-accent" />
           <span className="text-white font-medium">{item.model || 'Image Generation'}</span>
+          {item.iterationRound ? (
+            <span className="px-2 py-0.5 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-200 text-[10.5px] font-medium">
+              {t(locale, 'goalRoundLabel', { round: item.iterationRound })}
+            </span>
+          ) : null}
           {activeImage?.width && activeImage?.height && (
             <span className="text-ag-muted">
               · {activeImage.width}×{activeImage.height}

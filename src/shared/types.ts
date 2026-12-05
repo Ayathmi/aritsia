@@ -1,5 +1,31 @@
 export type Locale = 'zh_CN' | 'en_US'
 
+/**
+ * 4-tier Agent Permission & Control Modes (ascending permissions top -> bottom):
+ * 0: 'read_only'     - 只读: manual prompt extraction only, no tools exposed
+ * 1: 'fill_prompt'   - 帮我填写: model can inspect workspace & prepare prompt in Image Mode without auto-sending
+ * 2: 'auto_generate' - 自动生成: model can directly dispatch image generation without manual sending
+ * 3: 'accelerate'    - 加速模式: model sets Goal, runs multi-round auto image generation with per-round user review until "结束迭代"
+ */
+export type ControlMode = 'read_only' | 'fill_prompt' | 'auto_generate' | 'accelerate'
+
+export interface IterationGoal {
+  title: string
+  criteria: string[]
+  status: 'active' | 'awaiting_review' | 'ended'
+  currentRound: number
+  updatedAt: number
+}
+
+export interface ToolCallRecord {
+  id: string
+  name: string
+  argsSummary: string
+  status: 'running' | 'completed' | 'error'
+  resultSummary?: string
+  error?: string
+}
+
 export type TextApiType = 'responses' | 'chat_completions'
 export type ImageApiType = 'images' | 'responses'
 
@@ -48,6 +74,7 @@ export interface AppSettings {
   stabilizer: BrushStabilizerConfig
   applyPsdStylesByDefault: boolean
   reasoningEffort: string
+  controlMode: ControlMode
   cachedTextModels: string[]
   cachedImageModels: string[]
   modelProfiles: Record<string, ModelProfile>
@@ -224,6 +251,8 @@ export interface TimelineItem {
   attachments?: AttachmentItem[]
   images?: GeneratedImageItem[]
   imageParams?: ImageGenerationParams
+  toolCalls?: ToolCallRecord[]
+  iterationRound?: number
   usage?: TokenUsageInfo
   error?: string
   retryAttempt?: number
@@ -259,6 +288,10 @@ export interface Session {
   selectedImageModel: string
   /** Temporary per-session reasoning effort override (apiValue from model profile) */
   selectedReasoningEffort?: string
+  /** Active permission / control mode for this session */
+  controlMode?: ControlMode
+  /** Active iterative Goal state when in Accelerate Mode (Tier 3) */
+  iterationGoal?: IterationGoal | null
   /** Responses API state continuation */
   lastResponseId?: string
   /** Latest known context usage (input + output of last turn or cumulative prompt context) */
@@ -340,6 +373,11 @@ export interface TextStreamEvent {
     | 'text_delta'
     | 'partial_image'
     | 'inline_image'
+    | 'tool_start'
+    | 'tool_done'
+    | 'fill_image_prompt'
+    | 'agent_image_generated'
+    | 'goal_updated'
     | 'retry'
     | 'usage'
     | 'done'
@@ -353,6 +391,24 @@ export interface TextStreamEvent {
   retryAttempt?: number
   retryDelayMs?: number
   error?: string
+  // Structured agent tool event payloads
+  toolCall?: ToolCallRecord
+  filledPrompt?: {
+    prompt: string
+    size?: string
+    quality?: ImageGenerationParams['quality']
+    background?: ImageGenerationParams['background']
+    n?: number
+    attachmentPaths?: string[]
+  }
+  generatedResult?: {
+    itemId: string
+    model: string
+    images: GeneratedImageItem[]
+    params: ImageGenerationParams
+    iterationRound?: number
+  }
+  goal?: IterationGoal
 }
 
 export interface ImageGenEvent {

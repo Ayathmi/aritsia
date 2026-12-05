@@ -7,10 +7,13 @@ import {
   AlertCircle,
   RefreshCw,
   Layers,
-  Gauge
+  Gauge,
+  Wrench,
+  CheckCircle2,
+  Loader2
 } from 'lucide-react'
 import type { TimelineItem } from '@shared/types'
-import { t } from '@shared/i18n'
+import { t, type TranslationKey } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { VendorIcon } from '../ui/VendorIcon'
 
@@ -166,6 +169,48 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {/* Safe Agent Tool Activity Cards */}
+        {item.toolCalls && item.toolCalls.length > 0 && (
+          <div className="space-y-1.5">
+            {item.toolCalls.map((tc) => {
+              const labelKey = `tool_${tc.name}` as TranslationKey
+              const toolLabel = t(locale, labelKey)
+              return (
+                <div
+                  key={tc.id}
+                  className="p-1 rounded-[14px] bg-[#141418] border border-white/[0.08]"
+                >
+                  <div className="px-3 py-2 rounded-[10px] bg-[#0e0e12] border border-white/[0.05] flex items-center justify-between gap-3 text-[12px]">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      {tc.status === 'running' ? (
+                        <Loader2 className="w-3.5 h-3.5 text-ag-accent animate-spin shrink-0" />
+                      ) : tc.status === 'completed' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                      )}
+                      <Wrench className="w-3 h-3 text-ag-muted shrink-0" />
+                      <span className="text-white font-medium shrink-0">{toolLabel}</span>
+                      {tc.argsSummary && (
+                        <span className="text-ag-muted truncate">{tc.argsSummary}</span>
+                      )}
+                    </div>
+                    {(tc.resultSummary || tc.error) && (
+                      <span
+                        className={`text-[11px] shrink-0 max-w-[220px] truncate ${
+                          tc.status === 'error' ? 'text-red-300' : 'text-ag-secondary'
+                        }`}
+                      >
+                        {tc.error || tc.resultSummary}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
           </div>
         )}
 

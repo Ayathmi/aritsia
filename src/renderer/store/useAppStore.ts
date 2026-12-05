@@ -3,6 +3,7 @@ import type {
   AppSettings,
   AttachmentItem,
   ComposerMode,
+  ControlMode,
   GeneratedImageItem,
   ImageGenEvent,
   ImageGenerationParams,
@@ -13,6 +14,7 @@ import type {
   TimelineItem,
   Workspace
 } from '@shared/types'
+import { t } from '@shared/i18n'
 import {
   createInitialQueueState,
   enqueueImageResult,
@@ -124,6 +126,8 @@ interface AppState {
 
   // Composer actions
   setComposerMode: (mode: ComposerMode) => void
+  setControlMode: (mode: ControlMode) => Promise<void>
+  endIterationGoal: (sessionId: string) => Promise<void>
   setComposerPrompt: (text: string) => void
   extractPromptToComposer: (selectedText: string) => void
   addAttachments: (items: AttachmentItem[]) => void
@@ -450,6 +454,41 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setComposerMode: (mode) => set({ composerMode: mode }),
+
+  setControlMode: async (mode) => {
+    const st = get()
+    const updatedSettings = await window.aritsia.settings.update({ controlMode: mode })
+    const activeSess = st.sessions.find((s) => s.id === st.activeSessionId)
+    if (activeSess) {
+      const updatedSess: Session = { ...activeSess, controlMode: mode }
+      const saved = await window.aritsia.session.save(updatedSess)
+      set((prev) => ({
+        settings: updatedSettings,
+        sessions: prev.sessions.map((s) => (s.id === activeSess.id ? saved : s))
+      }))
+    } else {
+      set({ settings: updatedSettings })
+    }
+  },
+
+  endIterationGoal: async (sessionId) => {
+    const st = get()
+    const sess = st.sessions.find((s) => s.id === sessionId)
+    if (!sess || !sess.iterationGoal) return
+    const endedGoal = {
+      ...sess.iterationGoal,
+      status: 'ended' as const,
+      updatedAt: Date.now()
+    }
+    const updated: Session = { ...sess, iterationGoal: endedGoal }
+    const saved = await window.aritsia.session.save(updated)
+    set((prev) => ({
+      sessions: prev.sessions.map((s) => (s.id === sessionId ? saved : s))
+    }))
+    const locale = st.settings?.locale ?? 'zh_CN'
+    st.showToast(t(locale, 'endIterationToast'))
+  },
+
   setComposerPrompt: (text) => set({ composerPrompt: text }),
 
   extractPromptToComposer: (selectedText) => {
@@ -536,10 +575,21 @@ export const useAppStore = create<AppState>((set, get) => ({
       isStreaming: true
     }
 
+    const effectiveControlMode: ControlMode =
+      session.controlMode || st.settings.controlMode || 'read_only'
+    const nextGoal =
+      effectiveControlMode === 'accelerate' &&
+      session.iterationGoal &&
+      session.iterationGoal.status === 'awaiting_review'
+        ? { ...session.iterationGoal, status: 'active' as const, updatedAt: now }
+        : session.iterationGoal
+
     const updatedSession: Session = {
       ...session,
       started: true,
       hasError: false,
+      controlMode: effectiveControlMode,
+      iterationGoal: nextGoal,
       status: session.status === 'error' ? 'active' : session.status,
       stage: session.kind === 'flow' ? 'd' : session.stage,
       title: !session.started ? summarizeTitle(promptText, attachments, session.kind) : session.title,
@@ -581,6 +631,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       itemId: assistantItemId,
       model,
       reasoningEffort: updatedSession.selectedReasoningEffort || st.settings.reasoningEffort,
+      controlMode: effectiveControlMode,
+      imageModel: updatedSession.selectedImageModel || st.settings.defaultImageModel,
+      imageDefaults: {
+        size: st.imageSize,
+        quality: st.imageQuality,
+        background: st.imageBackground,
+        n: st.imageCount
+      },
+      activeGoal:
+        effectiveControlMode === 'accelerate' && nextGoal && nextGoal.status !== 'ended'
+          ? nextGoal
+          : null,
       history: historyToSend
     })
   },
@@ -838,6 +900,134 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
           : prev.activeTextTasks
       }))
+      return
+    }
+
+    if (ev.type === 'tool_start' && ev.toolCall) {
+      const updatedItems = session.items.map((it) => {
+        if (it.id !== ev.itemId) return it
+        const existing = it.toolCalls || []
+        const idx = existing.findIndex((tc) => tc.id === ev.toolCall!.id)
+        const nextCalls =
+          idx >= 0
+            ? existing.map((tc, i) => (i === idx ? ev.toolCall! : tc))
+            : [...existing, ev.toolCall!]
+        return { ...it, toolCalls: nextCalls }
+      })
+      set((prev) => ({
+        sessions: prev.sessions.map((s) =>
+          s.id === ev.sessionId ? { ...s, items: updatedItems } : s
+        )
+      }))
+      return
+    }
+
+    if (ev.type === 'tool_done' && ev.toolCall) {
+      const updatedItems = session.items.map((it) => {
+        if (it.id !== ev.itemId) return it
+        const existing = it.toolCalls || []
+        const idx = existing.findIndex((tc) => tc.id === ev.toolCall!.id)
+        const nextCalls =
+          idx >= 0
+            ? existing.map((tc, i) => (i === idx ? ev.toolCall! : tc))
+            : [...existing, ev.toolCall!]
+        return { ...it, toolCalls: nextCalls }
+      })
+      set((prev) => ({
+        sessions: prev.sessions.map((s) =>
+          s.id === ev.sessionId ? { ...s, items: updatedItems } : s
+        )
+      }))
+      return
+    }
+
+    if (ev.type === 'fill_image_prompt' && ev.filledPrompt) {
+      // Tier 1 ("帮我填写"): Switch composer to Image Mode & fill pure prompt WITHOUT sending!
+      const fp = ev.filledPrompt
+      const isViewingSession = st.activeSessionId === ev.sessionId
+      if (isViewingSession) {
+        // Carry over latest user attachments into composer if none currently staged
+        let nextAttachments = st.composerAttachments
+        if (nextAttachments.length === 0 && fp.attachmentPaths && fp.attachmentPaths.length > 0) {
+          for (let i = session.items.length - 1; i >= 0; i--) {
+            const it = session.items[i]
+            if (it.role === 'user' && it.attachments && it.attachments.length > 0) {
+              nextAttachments = [...it.attachments]
+              break
+            }
+          }
+        }
+        set({
+          composerMode: 'image',
+          composerPrompt: fp.prompt,
+          composerAttachments: nextAttachments,
+          imageSize: fp.size || st.imageSize,
+          imageQuality: fp.quality || st.imageQuality,
+          imageBackground: fp.background || st.imageBackground,
+          imageCount: fp.n ?? st.imageCount
+        })
+        const locale = st.settings?.locale ?? 'zh_CN'
+        st.showToast(t(locale, 'promptFilledToast'))
+      }
+      return
+    }
+
+    if (ev.type === 'goal_updated' && ev.goal) {
+      const updatedSess: Session = {
+        ...session,
+        iterationGoal: ev.goal
+      }
+      set((prev) => ({
+        sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? updatedSess : s))
+      }))
+      void window.aritsia.session.save(updatedSess)
+      return
+    }
+
+    if (ev.type === 'agent_image_generated' && ev.generatedResult) {
+      // Tier 2 ("自动生成") & Tier 3 ("加速模式"): Enqueue generated image into unified timeline
+      const gr = ev.generatedResult
+      let originPromptItemId: string | undefined
+      for (let i = session.items.length - 1; i >= 0; i--) {
+        if (session.items[i].role === 'user' && session.items[i].mode === 'text') {
+          originPromptItemId = session.items[i].id
+          break
+        }
+      }
+      const imageItem: TimelineItem = {
+        id: gr.itemId,
+        role: 'image_result',
+        mode: 'image',
+        createdAt: Date.now(),
+        model: gr.model,
+        content: gr.params.prompt,
+        attachments: gr.params.attachments,
+        images: gr.images,
+        imageParams: gr.params,
+        iterationRound: gr.iterationRound,
+        originPromptItemId,
+        sourcePsdPath: session.primaryPsdPath
+      }
+
+      const { items: nextItems, queue: nextQueue } = enqueueImageResult(
+        session.items,
+        prevQueue,
+        imageItem
+      )
+
+      const updatedSess: Session = {
+        ...session,
+        stage: session.kind === 'flow' ? 'g' : session.stage,
+        items: nextItems
+      }
+      set((prev) => ({
+        sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? updatedSess : s)),
+        timelineQueues: {
+          ...prev.timelineQueues,
+          [ev.sessionId]: nextQueue
+        }
+      }))
+      void window.aritsia.session.save(updatedSess)
       return
     }
 

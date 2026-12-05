@@ -23,6 +23,7 @@ import { GifFrameModal } from './GifFrameModal'
 import { SelectionEditorModal } from '../Selection/SelectionEditorModal'
 import { WorkspaceFilePicker } from '../Workspace/WorkspaceFilePicker'
 import { ModelSelectorPopover } from './ModelSelectorPopover'
+import { ControlModeSelector } from './ControlModeSelector'
 
 interface ComposerProps {
   session: Session | null
@@ -132,6 +133,7 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
   const activeImageTasks = useAppStore((s) => s.activeImageTasks)
 
   const setComposerMode = useAppStore((s) => s.setComposerMode)
+  const setControlMode = useAppStore((s) => s.setControlMode)
   const setComposerPrompt = useAppStore((s) => s.setComposerPrompt)
   const addAttachments = useAppStore((s) => s.addAttachments)
   const updateAttachment = useAppStore((s) => s.updateAttachment)
@@ -190,6 +192,7 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
       : session?.selectedImageModel || settings.defaultImageModel
 
   const currentEffort = session?.selectedReasoningEffort || settings.reasoningEffort || 'medium'
+  const currentControlMode = session?.controlMode || settings.controlMode || 'read_only'
 
   const importFilePaths = async (paths: string[]) => {
     const valid = paths.filter((p) => p && isSupportedArtFile(p))
@@ -654,8 +657,13 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
             )}
           </div>
 
-          {/* Right Action Button: ALWAYS pinned at bottom-right, never wraps */}
-          <div className="shrink-0 flex items-center">
+          {/* Right Side: Control Mode Pill (like Antigravity's Turbo v) + Send/Generate button pinned bottom-right */}
+          <div className="shrink-0 flex items-center gap-1.5">
+            <ControlModeSelector
+              value={currentControlMode}
+              onChange={(mode) => void setControlMode(mode)}
+            />
+
             {isBusyForCurrentMode && session ? (
               <button
                 type="button"

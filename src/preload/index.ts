@@ -3,9 +3,11 @@ import type {
   ApiEndpointConfig,
   AppSettings,
   AttachmentItem,
+  ControlMode,
   GifDisassembleResult,
   ImageGenEvent,
   ImageGenerationParams,
+  IterationGoal,
   PythonRuntimeStatus,
   Session,
   StatsOverview,
@@ -105,6 +107,15 @@ export const aritsiaApi = {
       itemId: string
       model: string
       reasoningEffort?: string
+      controlMode?: ControlMode
+      imageModel?: string
+      imageDefaults?: {
+        size: string
+        quality: ImageGenerationParams['quality']
+        background: ImageGenerationParams['background']
+        n: number
+      }
+      activeGoal?: IterationGoal | null
       history: TimelineItem[]
     }): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('openai:sendText', payload),
 

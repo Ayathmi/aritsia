@@ -52,6 +52,7 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
     },
     applyPsdStylesByDefault: true,
     reasoningEffort: 'medium',
+    controlMode: 'read_only',
     cachedTextModels: [],
     cachedImageModels: [],
     modelProfiles: {}

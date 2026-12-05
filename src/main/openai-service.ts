@@ -4,14 +4,21 @@ import type {
   ApiEndpointConfig,
   AppSettings,
   AttachmentItem,
+  ControlMode,
   GeneratedImageItem,
   ImageGenEvent,
   ImageGenerationParams,
+  IterationGoal,
   TextStreamEvent,
   TimelineItem,
   TokenUsageInfo
 } from '@shared/types'
 import { normalizeBaseUrl, resolveModelProfile } from '@shared/models'
+import {
+  buildModeSystemInstruction,
+  getChatCompletionsTools,
+  getResponsesApiTools
+} from '@shared/agent-tools'
 import { withAutoRetry } from './retry'
 
 function guessMimeType(filePath: string): string {
@@ -145,6 +152,12 @@ function getSendableAttachmentPaths(attachments?: AttachmentItem[]): string[] {
   return paths
 }
 
+export type ToolCallExecutor = (
+  callId: string,
+  name: string,
+  rawArgs: string
+) => Promise<{ ok: boolean; summary: string; payload: Record<string, unknown> }>
+
 export interface StreamTextParams {
   requestId: string
   sessionId: string
@@ -152,10 +165,13 @@ export interface StreamTextParams {
   settings: AppSettings
   model: string
   reasoningEffort?: string
+  controlMode?: ControlMode
+  activeGoal?: IterationGoal | null
   history: TimelineItem[]
   generatedDir: string
   signal: AbortSignal
   emit: (ev: TextStreamEvent) => void
+  executeTool?: ToolCallExecutor
 }
 
 export interface StreamTextOutcome {
@@ -203,10 +219,13 @@ async function executeResponsesTextStream(
   baseUrl: string,
   apiKey: string
 ): Promise<StreamTextOutcome> {
+  const mode: ControlMode = params.controlMode || 'read_only'
+  const systemText = `${ART_SYSTEM_PROMPT}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
+
   const inputMessages: Array<Record<string, unknown>> = [
     {
       role: 'developer',
-      content: [{ type: 'input_text', text: ART_SYSTEM_PROMPT }]
+      content: [{ type: 'input_text', text: systemText }]
     }
   ]
 
@@ -232,11 +251,11 @@ async function executeResponsesTextStream(
         content: [{ type: 'output_text', text: item.content }]
       })
     } else if (item.role === 'image_result' && item.images && item.images.length > 0) {
-      // Include generated result context in conversation history so artist can discuss & iterate!
+      const roundTag = item.iterationRound ? ` (Iteration Round ${item.iterationRound})` : ''
       const content: Array<Record<string, unknown>> = [
         {
           type: 'input_text',
-          text: `[Generated image in timeline with prompt: "${item.imageParams?.prompt || item.content}"]`
+          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]`
         }
       ]
       const firstImg = item.images[0]
@@ -244,7 +263,7 @@ async function executeResponsesTextStream(
         content.push({
           type: 'input_image',
           image_url: fileToDataUri(firstImg.path),
-          detail: 'low'
+          detail: 'auto'
         })
       }
       inputMessages.push({ role: 'user', content })
@@ -253,57 +272,7 @@ async function executeResponsesTextStream(
 
   const profile = resolveModelProfile(params.model, params.settings.modelProfiles)
   const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? 'medium').trim()
-
-  const body: Record<string, unknown> = {
-    model: params.model,
-    input: inputMessages,
-    stream: true
-  }
-
-  if (profile.maxOutputTokens > 0) {
-    body.max_output_tokens = profile.maxOutputTokens
-  }
-
-  if (profile.supportsReasoning && effectiveEffort && effectiveEffort !== 'off') {
-    body.reasoning = {
-      effort: effectiveEffort,
-      summary: 'auto'
-    }
-  }
-
-  let res = await fetch(`${baseUrl}/responses`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(body),
-    signal: params.signal
-  })
-
-  // Fallback: if reasoning.summary is rejected by a model/org tier, retry once without summary field
-  if (!res.ok && res.status === 400 && body.reasoning) {
-    const errText = await res.clone().text().catch(() => '')
-    if (errText.toLowerCase().includes('summary') || errText.toLowerCase().includes('reasoning')) {
-      delete body.reasoning
-      res = await fetch(`${baseUrl}/responses`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(body),
-        signal: params.signal
-      })
-    }
-  }
-
-  if (!res.ok) {
-    throw new Error(await parseErrorResponse(res))
-  }
-  if (!res.body) {
-    throw new Error('Empty streaming response body')
-  }
+  const tools = getResponsesApiTools(mode)
 
   params.emit({
     requestId: params.requestId,
@@ -317,177 +286,290 @@ async function executeResponsesTextStream(
   let fullText = ''
   let fullReasoning = ''
   let responseId: string | undefined
-  let reasoningOpen = false
   let approxChars = 0
   const inlineImages: GeneratedImageItem[] = []
-  let usage: TokenUsageInfo = {
-    inputTokens: 0,
-    outputTokens: 0,
-    reasoningTokens: 0,
-    totalTokens: 0,
-    tokensPerSecond: 0
-  }
+  let totalInputTokens = 0
+  let totalOutputTokens = 0
+  let totalReasoningTokens = 0
 
-  for await (const sse of iterateSseEvents(res.body, params.signal)) {
-    if (sse.data === '[DONE]') break
-    let ev: Record<string, unknown>
-    try {
-      ev = JSON.parse(sse.data)
-    } catch {
-      continue
+  const MAX_TOOL_ROUNDS = 6
+
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const body: Record<string, unknown> = {
+      model: params.model,
+      input: inputMessages,
+      stream: true
     }
 
-    const evType = String(ev.type || sse.event || '')
-
-    if (evType === 'response.created') {
-      const resp = ev.response as Record<string, unknown> | undefined
-      if (resp?.id) responseId = String(resp.id)
-    } else if (evType === 'response.output_item.added') {
-      const item = ev.item as Record<string, unknown> | undefined
-      if (item?.type === 'reasoning') {
-        reasoningOpen = true
-        params.emit({
-          requestId: params.requestId,
-          sessionId: params.sessionId,
-          itemId: params.itemId,
-          type: 'reasoning_start'
-        })
-      }
-    } else if (
-      evType === 'response.reasoning_summary_text.delta' ||
-      evType === 'response.reasoning_text.delta'
-    ) {
-      if (!reasoningOpen) {
-        reasoningOpen = true
-        params.emit({
-          requestId: params.requestId,
-          sessionId: params.sessionId,
-          itemId: params.itemId,
-          type: 'reasoning_start'
-        })
-      }
-      const delta = String(ev.delta || '')
-      if (delta) {
-        if (!firstTokenTime) firstTokenTime = Date.now()
-        fullReasoning += delta
-        approxChars += delta.length
-        const elapsed = Math.max(0.15, (Date.now() - (firstTokenTime || streamStart)) / 1000)
-        params.emit({
-          requestId: params.requestId,
-          sessionId: params.sessionId,
-          itemId: params.itemId,
-          type: 'reasoning_delta',
-          delta,
-          tokensPerSecond: Number(((approxChars / 3.5) / elapsed).toFixed(1))
-        })
-      }
-    } else if (
-      evType === 'response.reasoning_summary_part.done' ||
-      evType === 'response.reasoning_summary_text.done'
-    ) {
-      if (reasoningOpen) {
-        reasoningOpen = false
-        params.emit({
-          requestId: params.requestId,
-          sessionId: params.sessionId,
-          itemId: params.itemId,
-          type: 'reasoning_done'
-        })
-      }
-    } else if (evType === 'response.output_item.done') {
-      const item = ev.item as Record<string, unknown> | undefined
-      if (item?.type === 'reasoning' && reasoningOpen) {
-        reasoningOpen = false
-        params.emit({
-          requestId: params.requestId,
-          sessionId: params.sessionId,
-          itemId: params.itemId,
-          type: 'reasoning_done'
-        })
-      } else if (item?.type === 'image_generation_call' && typeof item.result === 'string') {
-        const saved = saveBase64Image(item.result, params.generatedDir, 'resp_img')
-        const imgEntry: GeneratedImageItem = {
-          id: `img_${Date.now()}_${inlineImages.length}`,
-          path: saved,
-          revisedPrompt: item.revised_prompt ? String(item.revised_prompt) : undefined
-        }
-        inlineImages.push(imgEntry)
-        params.emit({
-          requestId: params.requestId,
-          sessionId: params.sessionId,
-          itemId: params.itemId,
-          type: 'inline_image',
-          imagePath: saved,
-          revisedPrompt: imgEntry.revisedPrompt
-        })
-      }
-    } else if (evType === 'response.output_text.delta' || evType === 'response.text.delta') {
-      if (reasoningOpen) {
-        reasoningOpen = false
-        params.emit({
-          requestId: params.requestId,
-          sessionId: params.sessionId,
-          itemId: params.itemId,
-          type: 'reasoning_done'
-        })
-      }
-      const delta = String(ev.delta || '')
-      if (delta) {
-        if (!firstTokenTime) firstTokenTime = Date.now()
-        fullText += delta
-        approxChars += delta.length
-        const elapsed = Math.max(0.15, (Date.now() - (firstTokenTime || streamStart)) / 1000)
-        params.emit({
-          requestId: params.requestId,
-          sessionId: params.sessionId,
-          itemId: params.itemId,
-          type: 'text_delta',
-          delta,
-          tokensPerSecond: Number(((approxChars / 3.5) / elapsed).toFixed(1))
-        })
-      }
-    } else if (evType === 'response.completed') {
-      const resp = (ev.response || {}) as Record<string, unknown>
-      if (resp.id) responseId = String(resp.id)
-      const u = (resp.usage || {}) as Record<string, unknown>
-      const outDetails = (u.output_tokens_details || {}) as Record<string, unknown>
-      const inputTokens = Number(u.input_tokens || 0)
-      const outputTokens = Number(u.output_tokens || 0)
-      const reasoningTokens = Number(outDetails.reasoning_tokens || 0)
-      const totalTokens = Number(u.total_tokens || inputTokens + outputTokens)
-      const elapsedSec = Math.max(0.1, (Date.now() - (firstTokenTime || streamStart)) / 1000)
-      const tps = outputTokens > 0 ? Number((outputTokens / elapsedSec).toFixed(1)) : 0
-      usage = {
-        inputTokens,
-        outputTokens,
-        reasoningTokens,
-        totalTokens,
-        tokensPerSecond: tps
-      }
-    } else if (evType === 'response.failed' || evType === 'error') {
-      const errObj = (ev.error || (ev.response as Record<string, unknown> | undefined)?.error || {}) as Record<
-        string,
-        unknown
-      >
-      throw new Error(String(errObj.message || 'OpenAI Responses stream failed'))
+    if (tools.length > 0) {
+      body.tools = tools
     }
-  }
+    if (profile.maxOutputTokens > 0) {
+      body.max_output_tokens = profile.maxOutputTokens
+    }
+    if (profile.supportsReasoning && effectiveEffort && effectiveEffort !== 'off') {
+      body.reasoning = {
+        effort: effectiveEffort,
+        summary: 'auto'
+      }
+    }
 
-  if (reasoningOpen) {
-    params.emit({
-      requestId: params.requestId,
-      sessionId: params.sessionId,
-      itemId: params.itemId,
-      type: 'reasoning_done'
+    let res = await fetch(`${baseUrl}/responses`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body),
+      signal: params.signal
     })
+
+    // Fallback: if reasoning.summary is rejected by a model/org tier, retry once without reasoning block
+    if (!res.ok && res.status === 400 && body.reasoning) {
+      const errText = await res.clone().text().catch(() => '')
+      if (errText.toLowerCase().includes('summary') || errText.toLowerCase().includes('reasoning')) {
+        delete body.reasoning
+        res = await fetch(`${baseUrl}/responses`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(body),
+          signal: params.signal
+        })
+      }
+    }
+
+    if (!res.ok) {
+      throw new Error(await parseErrorResponse(res))
+    }
+    if (!res.body) {
+      throw new Error('Empty streaming response body')
+    }
+
+    let reasoningOpen = false
+    const fnCallByItemId = new Map<
+      string,
+      { call_id: string; name: string; arguments: string }
+    >()
+    const completedFnCalls: Array<{ call_id: string; name: string; arguments: string }> = []
+
+    for await (const sse of iterateSseEvents(res.body, params.signal)) {
+      if (sse.data === '[DONE]') break
+      let ev: Record<string, unknown>
+      try {
+        ev = JSON.parse(sse.data)
+      } catch {
+        continue
+      }
+
+      const evType = String(ev.type || sse.event || '')
+
+      if (evType === 'response.created') {
+        const resp = ev.response as Record<string, unknown> | undefined
+        if (resp?.id) responseId = String(resp.id)
+      } else if (evType === 'response.output_item.added') {
+        const item = ev.item as Record<string, unknown> | undefined
+        if (item?.type === 'reasoning') {
+          reasoningOpen = true
+          params.emit({
+            requestId: params.requestId,
+            sessionId: params.sessionId,
+            itemId: params.itemId,
+            type: 'reasoning_start'
+          })
+        } else if (item?.type === 'function_call') {
+          const itemIdKey = String(item.id || item.call_id || `fc_${fnCallByItemId.size}`)
+          fnCallByItemId.set(itemIdKey, {
+            call_id: String(item.call_id || itemIdKey),
+            name: String(item.name || ''),
+            arguments: String(item.arguments || '')
+          })
+        }
+      } else if (evType === 'response.function_call_arguments.delta') {
+        const itemIdKey = String(ev.item_id || '')
+        const entry = fnCallByItemId.get(itemIdKey)
+        if (entry && typeof ev.delta === 'string') {
+          entry.arguments += ev.delta
+        }
+      } else if (evType === 'response.function_call_arguments.done') {
+        const itemIdKey = String(ev.item_id || '')
+        const entry = fnCallByItemId.get(itemIdKey)
+        if (entry && typeof ev.arguments === 'string') {
+          entry.arguments = ev.arguments
+        }
+      } else if (
+        evType === 'response.reasoning_summary_text.delta' ||
+        evType === 'response.reasoning_text.delta'
+      ) {
+        if (!reasoningOpen) {
+          reasoningOpen = true
+          params.emit({
+            requestId: params.requestId,
+            sessionId: params.sessionId,
+            itemId: params.itemId,
+            type: 'reasoning_start'
+          })
+        }
+        const delta = String(ev.delta || '')
+        if (delta) {
+          if (!firstTokenTime) firstTokenTime = Date.now()
+          fullReasoning += delta
+          approxChars += delta.length
+          const elapsed = Math.max(0.15, (Date.now() - (firstTokenTime || streamStart)) / 1000)
+          params.emit({
+            requestId: params.requestId,
+            sessionId: params.sessionId,
+            itemId: params.itemId,
+            type: 'reasoning_delta',
+            delta,
+            tokensPerSecond: Number((approxChars / 3.5 / elapsed).toFixed(1))
+          })
+        }
+      } else if (
+        evType === 'response.reasoning_summary_part.done' ||
+        evType === 'response.reasoning_summary_text.done'
+      ) {
+        if (reasoningOpen) {
+          reasoningOpen = false
+          params.emit({
+            requestId: params.requestId,
+            sessionId: params.sessionId,
+            itemId: params.itemId,
+            type: 'reasoning_done'
+          })
+        }
+      } else if (evType === 'response.output_item.done') {
+        const item = ev.item as Record<string, unknown> | undefined
+        if (item?.type === 'reasoning' && reasoningOpen) {
+          reasoningOpen = false
+          params.emit({
+            requestId: params.requestId,
+            sessionId: params.sessionId,
+            itemId: params.itemId,
+            type: 'reasoning_done'
+          })
+        } else if (item?.type === 'function_call') {
+          const itemIdKey = String(item.id || item.call_id || '')
+          const cached = fnCallByItemId.get(itemIdKey)
+          completedFnCalls.push({
+            call_id: String(item.call_id || cached?.call_id || itemIdKey),
+            name: String(item.name || cached?.name || ''),
+            arguments: String(item.arguments || cached?.arguments || '{}')
+          })
+        } else if (item?.type === 'image_generation_call' && typeof item.result === 'string') {
+          const saved = saveBase64Image(item.result, params.generatedDir, 'resp_img')
+          const imgEntry: GeneratedImageItem = {
+            id: `img_${Date.now()}_${inlineImages.length}`,
+            path: saved,
+            revisedPrompt: item.revised_prompt ? String(item.revised_prompt) : undefined
+          }
+          inlineImages.push(imgEntry)
+          params.emit({
+            requestId: params.requestId,
+            sessionId: params.sessionId,
+            itemId: params.itemId,
+            type: 'inline_image',
+            imagePath: saved,
+            revisedPrompt: imgEntry.revisedPrompt
+          })
+        }
+      } else if (evType === 'response.output_text.delta' || evType === 'response.text.delta') {
+        if (reasoningOpen) {
+          reasoningOpen = false
+          params.emit({
+            requestId: params.requestId,
+            sessionId: params.sessionId,
+            itemId: params.itemId,
+            type: 'reasoning_done'
+          })
+        }
+        const delta = String(ev.delta || '')
+        if (delta) {
+          if (!firstTokenTime) firstTokenTime = Date.now()
+          fullText += delta
+          approxChars += delta.length
+          const elapsed = Math.max(0.15, (Date.now() - (firstTokenTime || streamStart)) / 1000)
+          params.emit({
+            requestId: params.requestId,
+            sessionId: params.sessionId,
+            itemId: params.itemId,
+            type: 'text_delta',
+            delta,
+            tokensPerSecond: Number((approxChars / 3.5 / elapsed).toFixed(1))
+          })
+        }
+      } else if (evType === 'response.completed') {
+        const resp = (ev.response || {}) as Record<string, unknown>
+        if (resp.id) responseId = String(resp.id)
+        const u = (resp.usage || {}) as Record<string, unknown>
+        const outDetails = (u.output_tokens_details || {}) as Record<string, unknown>
+        totalInputTokens = Math.max(totalInputTokens, Number(u.input_tokens || 0))
+        totalOutputTokens += Number(u.output_tokens || 0)
+        totalReasoningTokens += Number(outDetails.reasoning_tokens || 0)
+      } else if (evType === 'response.failed' || evType === 'error') {
+        const errObj = (ev.error ||
+          (ev.response as Record<string, unknown> | undefined)?.error ||
+          {}) as Record<string, unknown>
+        throw new Error(String(errObj.message || 'OpenAI Responses stream failed'))
+      }
+    }
+
+    if (reasoningOpen) {
+      params.emit({
+        requestId: params.requestId,
+        sessionId: params.sessionId,
+        itemId: params.itemId,
+        type: 'reasoning_done'
+      })
+    }
+
+    // If no function calls or no tool executor, we're done!
+    if (completedFnCalls.length === 0 || !params.executeTool) {
+      break
+    }
+
+    // Execute every safe tool call and feed function_call + function_call_output into next round
+    for (const fc of completedFnCalls) {
+      const toolOut = await params.executeTool(fc.call_id, fc.name, fc.arguments)
+      inputMessages.push({
+        type: 'function_call',
+        call_id: fc.call_id,
+        name: fc.name,
+        arguments: fc.arguments
+      })
+      inputMessages.push({
+        type: 'function_call_output',
+        call_id: fc.call_id,
+        output: JSON.stringify(toolOut.payload)
+      })
+    }
+
+    // Separate assistant prose between tool rounds cleanly if text was already streamed
+    if (fullText.length > 0 && !fullText.endsWith('\n')) {
+      fullText += '\n\n'
+      params.emit({
+        requestId: params.requestId,
+        sessionId: params.sessionId,
+        itemId: params.itemId,
+        type: 'text_delta',
+        delta: '\n\n'
+      })
+    }
   }
 
-  if (usage.outputTokens === 0 && (fullText.length > 0 || fullReasoning.length > 0)) {
-    const estOut = Math.max(1, Math.round((fullText.length + fullReasoning.length) / 3.5))
-    const elapsedSec = Math.max(0.1, (Date.now() - (firstTokenTime || streamStart)) / 1000)
-    usage.outputTokens = estOut
-    usage.totalTokens = usage.inputTokens + estOut
-    usage.tokensPerSecond = Number((estOut / elapsedSec).toFixed(1))
+  const elapsedSec = Math.max(0.1, (Date.now() - (firstTokenTime || streamStart)) / 1000)
+  let outputTokens = totalOutputTokens
+  if (outputTokens === 0 && (fullText.length > 0 || fullReasoning.length > 0)) {
+    outputTokens = Math.max(1, Math.round((fullText.length + fullReasoning.length) / 3.5))
+  }
+  const usage: TokenUsageInfo = {
+    inputTokens: totalInputTokens,
+    outputTokens,
+    reasoningTokens: totalReasoningTokens,
+    totalTokens: totalInputTokens + outputTokens,
+    tokensPerSecond: outputTokens > 0 ? Number((outputTokens / elapsedSec).toFixed(1)) : 0
   }
 
   return {
@@ -504,9 +586,10 @@ async function executeChatCompletionsStream(
   baseUrl: string,
   apiKey: string
 ): Promise<StreamTextOutcome> {
-  const messages: Array<Record<string, unknown>> = [
-    { role: 'system', content: ART_SYSTEM_PROMPT }
-  ]
+  const mode: ControlMode = params.controlMode || 'read_only'
+  const systemText = `${ART_SYSTEM_PROMPT}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
+
+  const messages: Array<Record<string, unknown>> = [{ role: 'system', content: systemText }]
 
   for (const item of params.history) {
     if (item.role === 'user' && item.mode === 'text') {
@@ -531,17 +614,18 @@ async function executeChatCompletionsStream(
     } else if (item.role === 'assistant' && item.content.trim()) {
       messages.push({ role: 'assistant', content: item.content })
     } else if (item.role === 'image_result' && item.images && item.images.length > 0) {
+      const roundTag = item.iterationRound ? ` (Iteration Round ${item.iterationRound})` : ''
       const parts: Array<Record<string, unknown>> = [
         {
           type: 'text',
-          text: `[Generated image in timeline with prompt: "${item.imageParams?.prompt || item.content}"]`
+          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]`
         }
       ]
       const firstImg = item.images[0]
       if (firstImg?.path && fs.existsSync(firstImg.path)) {
         parts.push({
           type: 'image_url',
-          image_url: { url: fileToDataUri(firstImg.path), detail: 'low' }
+          image_url: { url: fileToDataUri(firstImg.path), detail: 'auto' }
         })
       }
       messages.push({ role: 'user', content: parts })
@@ -550,36 +634,7 @@ async function executeChatCompletionsStream(
 
   const profile = resolveModelProfile(params.model, params.settings.modelProfiles)
   const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? 'medium').trim()
-
-  const body: Record<string, unknown> = {
-    model: params.model,
-    messages,
-    stream: true,
-    stream_options: { include_usage: true }
-  }
-  if (profile.maxOutputTokens > 0) {
-    body.max_completion_tokens = profile.maxOutputTokens
-  }
-  if (profile.supportsReasoning && effectiveEffort && effectiveEffort !== 'off') {
-    body.reasoning_effort = effectiveEffort
-  }
-
-  const res = await fetch(`${baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(body),
-    signal: params.signal
-  })
-
-  if (!res.ok) {
-    throw new Error(await parseErrorResponse(res))
-  }
-  if (!res.body) {
-    throw new Error('Empty streaming response body')
-  }
+  const tools = getChatCompletionsTools(mode)
 
   params.emit({
     requestId: params.requestId,
@@ -592,111 +647,205 @@ async function executeChatCompletionsStream(
   let firstTokenTime: number | null = null
   let fullText = ''
   let fullReasoning = ''
-  let reasoningOpen = false
   let approxChars = 0
-  let usage: TokenUsageInfo = {
-    inputTokens: 0,
-    outputTokens: 0,
-    reasoningTokens: 0,
-    totalTokens: 0,
-    tokensPerSecond: 0
-  }
+  let totalInputTokens = 0
+  let totalOutputTokens = 0
+  let totalReasoningTokens = 0
 
-  for await (const sse of iterateSseEvents(res.body, params.signal)) {
-    if (sse.data === '[DONE]') break
-    let chunk: Record<string, unknown>
-    try {
-      chunk = JSON.parse(sse.data)
-    } catch {
-      continue
+  const MAX_TOOL_ROUNDS = 6
+
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const body: Record<string, unknown> = {
+      model: params.model,
+      messages,
+      stream: true,
+      stream_options: { include_usage: true }
+    }
+    if (tools.length > 0) {
+      body.tools = tools
+    }
+    if (profile.maxOutputTokens > 0) {
+      body.max_completion_tokens = profile.maxOutputTokens
+    }
+    if (profile.supportsReasoning && effectiveEffort && effectiveEffort !== 'off') {
+      body.reasoning_effort = effectiveEffort
     }
 
-    const choices = (chunk.choices || []) as Array<Record<string, unknown>>
-    const delta = (choices[0]?.delta || {}) as Record<string, unknown>
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body),
+      signal: params.signal
+    })
 
-    const reasoningDelta = String(delta.reasoning_content || delta.reasoning || '')
-    if (reasoningDelta) {
-      if (!reasoningOpen) {
-        reasoningOpen = true
+    if (!res.ok) {
+      throw new Error(await parseErrorResponse(res))
+    }
+    if (!res.body) {
+      throw new Error('Empty streaming response body')
+    }
+
+    let reasoningOpen = false
+    let roundText = ''
+    const toolCallsByIdx = new Map<
+      number,
+      { id: string; type: 'function'; function: { name: string; arguments: string } }
+    >()
+
+    for await (const sse of iterateSseEvents(res.body, params.signal)) {
+      if (sse.data === '[DONE]') break
+      let chunk: Record<string, unknown>
+      try {
+        chunk = JSON.parse(sse.data)
+      } catch {
+        continue
+      }
+
+      const choices = (chunk.choices || []) as Array<Record<string, unknown>>
+      const delta = (choices[0]?.delta || {}) as Record<string, unknown>
+
+      const reasoningDelta = String(delta.reasoning_content || delta.reasoning || '')
+      if (reasoningDelta) {
+        if (!reasoningOpen) {
+          reasoningOpen = true
+          params.emit({
+            requestId: params.requestId,
+            sessionId: params.sessionId,
+            itemId: params.itemId,
+            type: 'reasoning_start'
+          })
+        }
+        if (!firstTokenTime) firstTokenTime = Date.now()
+        fullReasoning += reasoningDelta
+        approxChars += reasoningDelta.length
+        const elapsed = Math.max(0.15, (Date.now() - firstTokenTime) / 1000)
         params.emit({
           requestId: params.requestId,
           sessionId: params.sessionId,
           itemId: params.itemId,
-          type: 'reasoning_start'
+          type: 'reasoning_delta',
+          delta: reasoningDelta,
+          tokensPerSecond: Number((approxChars / 3.5 / elapsed).toFixed(1))
         })
       }
-      if (!firstTokenTime) firstTokenTime = Date.now()
-      fullReasoning += reasoningDelta
-      approxChars += reasoningDelta.length
-      const elapsed = Math.max(0.15, (Date.now() - firstTokenTime) / 1000)
+
+      const contentDelta = typeof delta.content === 'string' ? delta.content : ''
+      if (contentDelta) {
+        if (reasoningOpen) {
+          reasoningOpen = false
+          params.emit({
+            requestId: params.requestId,
+            sessionId: params.sessionId,
+            itemId: params.itemId,
+            type: 'reasoning_done'
+          })
+        }
+        if (!firstTokenTime) firstTokenTime = Date.now()
+        roundText += contentDelta
+        fullText += contentDelta
+        approxChars += contentDelta.length
+        const elapsed = Math.max(0.15, (Date.now() - firstTokenTime) / 1000)
+        params.emit({
+          requestId: params.requestId,
+          sessionId: params.sessionId,
+          itemId: params.itemId,
+          type: 'text_delta',
+          delta: contentDelta,
+          tokensPerSecond: Number((approxChars / 3.5 / elapsed).toFixed(1))
+        })
+      }
+
+      const deltaTools = delta.tool_calls as Array<Record<string, unknown>> | undefined
+      if (Array.isArray(deltaTools)) {
+        for (const tc of deltaTools) {
+          const idx = Number(tc.index ?? 0)
+          const fn = (tc.function || {}) as Record<string, unknown>
+          let existing = toolCallsByIdx.get(idx)
+          if (!existing) {
+            existing = {
+              id: String(tc.id || `call_${round}_${idx}`),
+              type: 'function',
+              function: {
+                name: String(fn.name || ''),
+                arguments: String(fn.arguments || '')
+              }
+            }
+            toolCallsByIdx.set(idx, existing)
+          } else {
+            if (tc.id) existing.id = String(tc.id)
+            if (fn.name) existing.function.name += String(fn.name)
+            if (fn.arguments) existing.function.arguments += String(fn.arguments)
+          }
+        }
+      }
+
+      if (chunk.usage && typeof chunk.usage === 'object') {
+        const u = chunk.usage as Record<string, unknown>
+        const compDetails = (u.completion_tokens_details || {}) as Record<string, unknown>
+        totalInputTokens = Math.max(totalInputTokens, Number(u.prompt_tokens || 0))
+        totalOutputTokens += Number(u.completion_tokens || 0)
+        totalReasoningTokens += Number(compDetails.reasoning_tokens || 0)
+      }
+    }
+
+    if (reasoningOpen) {
       params.emit({
         requestId: params.requestId,
         sessionId: params.sessionId,
         itemId: params.itemId,
-        type: 'reasoning_delta',
-        delta: reasoningDelta,
-        tokensPerSecond: Number(((approxChars / 3.5) / elapsed).toFixed(1))
+        type: 'reasoning_done'
       })
     }
 
-    const contentDelta = typeof delta.content === 'string' ? delta.content : ''
-    if (contentDelta) {
-      if (reasoningOpen) {
-        reasoningOpen = false
-        params.emit({
-          requestId: params.requestId,
-          sessionId: params.sessionId,
-          itemId: params.itemId,
-          type: 'reasoning_done'
-        })
-      }
-      if (!firstTokenTime) firstTokenTime = Date.now()
-      fullText += contentDelta
-      approxChars += contentDelta.length
-      const elapsed = Math.max(0.15, (Date.now() - firstTokenTime) / 1000)
+    const completedToolCalls = Array.from(toolCallsByIdx.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, v]) => v)
+
+    if (completedToolCalls.length === 0 || !params.executeTool) {
+      break
+    }
+
+    messages.push({
+      role: 'assistant',
+      content: roundText || null,
+      tool_calls: completedToolCalls
+    })
+
+    for (const tc of completedToolCalls) {
+      const toolOut = await params.executeTool(tc.id, tc.function.name, tc.function.arguments)
+      messages.push({
+        role: 'tool',
+        tool_call_id: tc.id,
+        content: JSON.stringify(toolOut.payload)
+      })
+    }
+
+    if (fullText.length > 0 && !fullText.endsWith('\n')) {
+      fullText += '\n\n'
       params.emit({
         requestId: params.requestId,
         sessionId: params.sessionId,
         itemId: params.itemId,
         type: 'text_delta',
-        delta: contentDelta,
-        tokensPerSecond: Number(((approxChars / 3.5) / elapsed).toFixed(1))
+        delta: '\n\n'
       })
     }
-
-    if (chunk.usage && typeof chunk.usage === 'object') {
-      const u = chunk.usage as Record<string, unknown>
-      const compDetails = (u.completion_tokens_details || {}) as Record<string, unknown>
-      const inputTokens = Number(u.prompt_tokens || 0)
-      const outputTokens = Number(u.completion_tokens || 0)
-      const reasoningTokens = Number(compDetails.reasoning_tokens || 0)
-      const totalTokens = Number(u.total_tokens || inputTokens + outputTokens)
-      const elapsedSec = Math.max(0.1, (Date.now() - (firstTokenTime || streamStart)) / 1000)
-      usage = {
-        inputTokens,
-        outputTokens,
-        reasoningTokens,
-        totalTokens,
-        tokensPerSecond: outputTokens > 0 ? Number((outputTokens / elapsedSec).toFixed(1)) : 0
-      }
-    }
   }
 
-  if (reasoningOpen) {
-    params.emit({
-      requestId: params.requestId,
-      sessionId: params.sessionId,
-      itemId: params.itemId,
-      type: 'reasoning_done'
-    })
+  const elapsedSec = Math.max(0.1, (Date.now() - (firstTokenTime || streamStart)) / 1000)
+  let outputTokens = totalOutputTokens
+  if (outputTokens === 0 && (fullText.length > 0 || fullReasoning.length > 0)) {
+    outputTokens = Math.max(1, Math.round((fullText.length + fullReasoning.length) / 3.5))
   }
-
-  if (usage.outputTokens === 0 && (fullText.length > 0 || fullReasoning.length > 0)) {
-    const estOut = Math.max(1, Math.round((fullText.length + fullReasoning.length) / 3.5))
-    const elapsedSec = Math.max(0.1, (Date.now() - (firstTokenTime || streamStart)) / 1000)
-    usage.outputTokens = estOut
-    usage.totalTokens = usage.inputTokens + estOut
-    usage.tokensPerSecond = Number((estOut / elapsedSec).toFixed(1))
+  const usage: TokenUsageInfo = {
+    inputTokens: totalInputTokens,
+    outputTokens,
+    reasoningTokens: totalReasoningTokens,
+    totalTokens: totalInputTokens + outputTokens,
+    tokensPerSecond: outputTokens > 0 ? Number((outputTokens / elapsedSec).toFixed(1)) : 0
   }
 
   return {
