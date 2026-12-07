@@ -1200,7 +1200,12 @@ export async function executeSafeAgentTool(
       startAt: startedAt,
       endAt: Math.max(startedAt + 40, endedAt),
       label: toolName,
-      detail: `${argsSummary}\n${finalResult}`
+      detail: outputLog || finalResult,
+      rawCommand,
+      outputLog,
+      exitCode,
+      finalResult,
+      previewImages: output.previewImages
     })
 
     ctx.onTrace?.({
@@ -1259,7 +1264,11 @@ export async function executeSafeAgentTool(
       startAt: startedAt,
       endAt: Math.max(startedAt + 40, endedAt),
       label: `${toolName} (error)`,
-      detail: errMsg
+      detail: errMsg,
+      rawCommand,
+      outputLog: errMsg,
+      exitCode: 1,
+      finalResult: `运行失败 (退出码 1): ${errMsg}`
     })
 
     ctx.emitText({

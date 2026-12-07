@@ -247,7 +247,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             onClick={openTraceView}
             className="h-7 px-2.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1.5 transition shrink-0"
           >
-            <Activity className="w-3.5 h-3.5 text-sky-400" />
+            <Activity className="w-3.5 h-3.5" />
             <span>{t(locale, 'traceViewBtn')}</span>
           </button>
         </div>
@@ -296,9 +296,9 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
               className="h-7 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11px] text-ag-secondary hover:text-white disabled:opacity-35 flex items-center gap-1.5 transition shrink-0"
             >
               {isCompacting ? (
-                <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
+                <Loader2 className="w-3 h-3 animate-spin" />
               ) : (
-                <Archive className="w-3 h-3 text-emerald-400/80" />
+                <Archive className="w-3 h-3" />
               )}
               <span>
                 {isCompacting ? t(locale, 'compactingStatus') : t(locale, 'compactNowBtn')}

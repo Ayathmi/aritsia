@@ -48,14 +48,21 @@ import {
   pruneHistoryForPrompt,
   shouldAutoCompact
 } from '../src/main/compaction'
-import { canAgentCommunicate, getAgentDepth } from '../src/main/subagent-manager'
+import {
+  buildRunningAgentTreeItems,
+  canAgentCommunicate,
+  getAgentDepth
+} from '../src/main/subagent-manager'
+import { buildTraceTimeProjection, mapTimestampToVirtual } from '../src/shared/trace-layout'
 import { resolveUserAsk, waitForUserAsk } from '../src/main/ask-registry'
 import { t } from '../src/shared/i18n'
 import type {
   AppSettings,
   McpServerConfig,
+  Session,
   SubAgentSession,
   TimelineItem,
+  TraceEvent,
   UsageRecord
 } from '../src/shared/types'
 
@@ -715,5 +722,160 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
     expect(t('zh_CN', 'adobeToolsDesc')).toBe('开启后，可以操作Illustrator和Photoshop。')
     expect(t('zh_CN', 'mcpPwshPreviewLabel')).toBe('启动命令预览')
     expect(t('zh_CN', 'pythonStatusReady')).toBe('Python已就绪')
+  })
+
+  it('builds running-agent tree menu for system tray with nested SubAgents and excludes idle sessions', () => {
+    const runningSub: SubAgentSession = {
+      id: 'sub_1',
+      rootSessionId: 'sess_active',
+      parentId: 'sess_active',
+      workspaceId: 'w1',
+      title: 'Color Explorer',
+      role: 'Colorist',
+      mode: 'continuable',
+      status: 'running',
+      activationCount: 1,
+      selectedTextModel: 'gpt-5',
+      selectedImageModel: 'gpt-image-1',
+      contextUsedTokens: 0,
+      createdAt: 100,
+      updatedAt: 100,
+      items: []
+    }
+    const grandChild: SubAgentSession = {
+      id: 'sub_1_1',
+      rootSessionId: 'sess_active',
+      parentId: 'sub_1',
+      workspaceId: 'w1',
+      title: 'Lighting Check',
+      role: 'Inspector',
+      mode: 'instant',
+      status: 'running',
+      activationCount: 1,
+      selectedTextModel: 'gpt-5',
+      selectedImageModel: 'gpt-image-1',
+      contextUsedTokens: 0,
+      createdAt: 200,
+      updatedAt: 200,
+      items: []
+    }
+    const stoppedSub: SubAgentSession = {
+      ...runningSub,
+      id: 'sub_stopped',
+      title: 'Stopped Child',
+      status: 'stopped'
+    }
+
+    const sessions: Session[] = [
+      {
+        id: 'sess_idle',
+        workspaceId: 'w1',
+        kind: 'chat',
+        title: 'Idle Session',
+        folderName: 'idle',
+        status: 'active',
+        stage: 'b',
+        started: true,
+        unreadDone: false,
+        hasError: false,
+        selectedTextModel: 'gpt-5',
+        selectedImageModel: 'gpt-image-1',
+        contextUsedTokens: 0,
+        createdAt: 1,
+        updatedAt: 1,
+        items: [],
+        subAgents: [stoppedSub]
+      },
+      {
+        id: 'sess_active',
+        workspaceId: 'w1',
+        kind: 'chat',
+        title: 'Hero Portrait',
+        folderName: 'hero',
+        status: 'active',
+        stage: 'd',
+        started: true,
+        unreadDone: false,
+        hasError: false,
+        selectedTextModel: 'gpt-5',
+        selectedImageModel: 'gpt-image-1',
+        contextUsedTokens: 0,
+        createdAt: 2,
+        updatedAt: 2,
+        items: [],
+        subAgents: [runningSub, grandChild, stoppedSub]
+      }
+    ]
+
+    const entries = buildRunningAgentTreeItems(sessions, new Set(['sess_active', 'sub_1', 'sub_1_1']), 'zh_CN')
+    expect(entries.map((e) => [e.sessionId, e.agentId, e.depth])).toEqual([
+      ['sess_active', null, 0],
+      ['sess_active', 'sub_1', 1],
+      ['sess_active', 'sub_1_1', 2]
+    ])
+    expect(entries[0].label).toContain('Hero Portrait')
+    expect(entries[1].label).toContain('└─')
+    expect(entries[1].label).toContain('Color Explorer')
+    expect(entries[2].label).toContain('Lighting Check')
+  })
+
+  it('excises inactive idle gaps by default in Trace time projection while keeping timestamps monotonic', () => {
+    const events: TraceEvent[] = [
+      {
+        id: 'p1',
+        kind: 'point',
+        agentId: 'root',
+        pointType: 'user_input',
+        timestamp: 1_000,
+        label: 'Turn 1'
+      },
+      {
+        id: 's1',
+        kind: 'span',
+        agentId: 'root',
+        phase: 'output',
+        startAt: 1_100,
+        endAt: 3_000,
+        label: 'Output 1',
+        detail: 'First reply'
+      },
+      // 10-minute idle gap (600,000 ms) with zero input, output, or tool calls!
+      {
+        id: 'p2',
+        kind: 'point',
+        agentId: 'root',
+        pointType: 'user_input',
+        timestamp: 603_000,
+        label: 'Turn 2'
+      },
+      {
+        id: 's2',
+        kind: 'span',
+        agentId: 'root',
+        phase: 'tool',
+        startAt: 603_200,
+        endAt: 605_000,
+        label: 'adobe_screenshot',
+        rawCommand: 'adobe_screenshot({})',
+        outputLog: 'Captured canvas'
+      }
+    ]
+
+    const compressed = buildTraceTimeProjection(events, { compressIdleGaps: true })
+    expect(compressed.collapsedGaps).toHaveLength(1)
+    expect(compressed.totalSkippedMs).toBeGreaterThan(590_000)
+    expect(compressed.totalVirtualMs).toBeLessThan(15_000)
+
+    const v1 = mapTimestampToVirtual(1_000, compressed)
+    const v2 = mapTimestampToVirtual(3_000, compressed)
+    const v3 = mapTimestampToVirtual(603_000, compressed)
+    const v4 = mapTimestampToVirtual(605_000, compressed)
+    expect(v1).toBeLessThan(v2)
+    expect(v2).toBeLessThan(v3)
+    expect(v3).toBeLessThan(v4)
+
+    const raw = buildTraceTimeProjection(events, { compressIdleGaps: false })
+    expect(raw.collapsedGaps).toHaveLength(0)
+    expect(raw.totalVirtualMs).toBeGreaterThanOrEqual(604_000)
   })
 })

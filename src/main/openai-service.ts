@@ -447,7 +447,9 @@ async function executeResponsesTextStream(
 
     let reasoningOpen = false
     let reasoningSpanStart: number | null = null
+    let reasoningSpanText = ''
     let outputSpanStart: number | null = null
+    let outputSpanText = ''
     const flushReasoningSpan = () => {
       if (reasoningSpanStart !== null) {
         const now = Date.now()
@@ -458,9 +460,11 @@ async function executeResponsesTextStream(
           phase: 'thinking',
           startAt: reasoningSpanStart,
           endAt: Math.max(reasoningSpanStart + 50, now),
-          label: `Thinking (${params.model})`
+          label: `Thinking (${params.model})`,
+          detail: reasoningSpanText.trim().slice(0, 16_000) || undefined
         })
         reasoningSpanStart = null
+        reasoningSpanText = ''
       }
     }
     const flushOutputSpan = () => {
@@ -473,9 +477,11 @@ async function executeResponsesTextStream(
           phase: 'output',
           startAt: outputSpanStart,
           endAt: Math.max(outputSpanStart + 50, now),
-          label: `Output (${params.model})`
+          label: `Output (${params.model})`,
+          detail: outputSpanText.trim().slice(0, 16_000) || undefined
         })
         outputSpanStart = null
+        outputSpanText = ''
       }
     }
     const fnCallByItemId = new Map<
@@ -549,6 +555,7 @@ async function executeResponsesTextStream(
         if (delta) {
           if (!firstTokenTime) firstTokenTime = Date.now()
           fullReasoning += delta
+          reasoningSpanText += delta
           approxChars += delta.length
           const elapsed = Math.max(0.15, (Date.now() - (firstTokenTime || streamStart)) / 1000)
           params.emit({
@@ -626,6 +633,7 @@ async function executeResponsesTextStream(
           if (outputSpanStart === null) outputSpanStart = Date.now()
           if (!firstTokenTime) firstTokenTime = Date.now()
           fullText += delta
+          outputSpanText += delta
           approxChars += delta.length
           const elapsed = Math.max(0.15, (Date.now() - (firstTokenTime || streamStart)) / 1000)
           params.emit({
@@ -846,7 +854,9 @@ async function executeChatCompletionsStream(
 
     let reasoningOpen = false
     let reasoningSpanStart: number | null = null
+    let reasoningSpanText = ''
     let outputSpanStart: number | null = null
+    let outputSpanText = ''
     const flushReasoningSpan = () => {
       if (reasoningSpanStart !== null) {
         const now = Date.now()
@@ -857,9 +867,11 @@ async function executeChatCompletionsStream(
           phase: 'thinking',
           startAt: reasoningSpanStart,
           endAt: Math.max(reasoningSpanStart + 50, now),
-          label: `Thinking (${params.model})`
+          label: `Thinking (${params.model})`,
+          detail: reasoningSpanText.trim().slice(0, 16_000) || undefined
         })
         reasoningSpanStart = null
+        reasoningSpanText = ''
       }
     }
     const flushOutputSpan = () => {
@@ -872,9 +884,11 @@ async function executeChatCompletionsStream(
           phase: 'output',
           startAt: outputSpanStart,
           endAt: Math.max(outputSpanStart + 50, now),
-          label: `Output (${params.model})`
+          label: `Output (${params.model})`,
+          detail: outputSpanText.trim().slice(0, 16_000) || undefined
         })
         outputSpanStart = null
+        outputSpanText = ''
       }
     }
     let roundText = ''
@@ -910,6 +924,7 @@ async function executeChatCompletionsStream(
         }
         if (!firstTokenTime) firstTokenTime = Date.now()
         fullReasoning += reasoningDelta
+        reasoningSpanText += reasoningDelta
         approxChars += reasoningDelta.length
         const elapsed = Math.max(0.15, (Date.now() - firstTokenTime) / 1000)
         params.emit({
@@ -938,6 +953,7 @@ async function executeChatCompletionsStream(
         if (!firstTokenTime) firstTokenTime = Date.now()
         roundText += contentDelta
         fullText += contentDelta
+        outputSpanText += contentDelta
         approxChars += contentDelta.length
         const elapsed = Math.max(0.15, (Date.now() - firstTokenTime) / 1000)
         params.emit({

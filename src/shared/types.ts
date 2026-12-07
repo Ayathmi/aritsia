@@ -120,6 +120,11 @@ export type TraceEvent =
       endAt: number
       label: string
       detail?: string
+      rawCommand?: string
+      outputLog?: string
+      exitCode?: number
+      finalResult?: string
+      previewImages?: string[]
     }
   | {
       id: string

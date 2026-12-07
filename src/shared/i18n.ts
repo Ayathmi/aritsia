@@ -213,7 +213,10 @@ export const translations = {
     traceLegendCompact: '上下文压缩',
     traceLegendEdge: 'SubAgent 启停/通信',
     traceZoomLabel: '缩放',
-    traceDetailEmpty: '点击任意时间段、事件点或连接曲线查看详情',
+    traceResetCamera: '复位镜头',
+    traceSkipIdleToggle: '剔除空闲时段',
+    traceSkippedIdleLabel: '已跳过空闲 {duration}',
+    traceDetailEmpty: '点击直线上的任意段落、事件点或连接曲线查看具体输出、命令与日志',
 
     // Context Occupancy & Compaction (Items #18 & #19)
     contextOccupancyLabel: '上下文占用',
@@ -607,7 +610,10 @@ export const translations = {
     traceLegendCompact: 'Compaction',
     traceLegendEdge: 'SubAgent Lifecycle / Comm',
     traceZoomLabel: 'Zoom',
-    traceDetailEmpty: 'Click any timeline span, event marker, or connecting curve to inspect details',
+    traceResetCamera: 'Reset Camera',
+    traceSkipIdleToggle: 'Skip Idle Gaps',
+    traceSkippedIdleLabel: 'Skipped idle {duration}',
+    traceDetailEmpty: 'Click any segment, event marker, or curve to inspect outputs, commands, and logs',
 
     contextOccupancyLabel: 'Context Usage',
     compactNowBtn: 'Compact',

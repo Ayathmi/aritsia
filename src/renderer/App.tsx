@@ -28,6 +28,10 @@ export const App: React.FC = () => {
   const updateSettings = useAppStore((s) => s.updateSettings)
   const handleTextEvent = useAppStore((s) => s.handleTextEvent)
   const handleImageEvent = useAppStore((s) => s.handleImageEvent)
+  const openSettingsView = useAppStore((s) => s.openSettingsView)
+  const selectSession = useAppStore((s) => s.selectSession)
+  const setActiveSubAgent = useAppStore((s) => s.setActiveSubAgent)
+  const setMainView = useAppStore((s) => s.setMainView)
 
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>('splash')
 
@@ -35,11 +39,29 @@ export const App: React.FC = () => {
     void bootstrap()
     const offText = window.aritsia.openai.onTextEvent(handleTextEvent)
     const offImg = window.aritsia.openai.onImageEvent(handleImageEvent)
+    const offTray = window.aritsia.window.onTrayNavigate((target) => {
+      if (target.kind === 'settings') {
+        openSettingsView()
+      } else if (target.kind === 'agent') {
+        selectSession(target.sessionId)
+        setActiveSubAgent(target.sessionId, target.agentId)
+        setMainView('workspace')
+      }
+    })
     return () => {
       offText()
       offImg()
+      offTray()
     }
-  }, [bootstrap, handleTextEvent, handleImageEvent])
+  }, [
+    bootstrap,
+    handleTextEvent,
+    handleImageEvent,
+    openSettingsView,
+    selectSession,
+    setActiveSubAgent,
+    setMainView
+  ])
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) || null
   const activeSession = sessions.find((s) => s.id === activeSessionId) || null
@@ -80,8 +102,8 @@ export const App: React.FC = () => {
           <SettingsView />
         </div>
       ) : mainView === 'trace' && activeSession ? (
-        /* Item #9: Full-Screen Trajectory Trace Page (NOT a floating window/modal) */
-        <div className="flex-1 flex min-h-0 overflow-hidden bg-ag-bg">
+        /* Full-Screen Trajectory Trace Page strictly bounded inside the window */
+        <div className="flex-1 flex min-w-0 min-h-0 w-full overflow-hidden bg-ag-bg">
           <TraceViewer session={activeSession} />
         </div>
       ) : (

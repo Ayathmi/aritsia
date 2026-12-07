@@ -1,21 +1,29 @@
-import React, { useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Activity,
   ZoomIn,
   ZoomOut,
-  RotateCcw,
+  LocateFixed,
   ExternalLink,
-  Clock
+  Clock,
+  Scissors,
+  Terminal,
+  Copy,
+  Check,
+  X
 } from 'lucide-react'
 import type {
   Session,
   SubAgentSession,
+  TimelineItem,
+  ToolCallRecord,
   TraceEdgeKind,
   TraceEvent,
   TracePointKind,
   TraceSpanPhase
 } from '@shared/types'
+import { buildTraceTimeProjection, mapTimestampToVirtual } from '@shared/trace-layout'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 
@@ -33,17 +41,23 @@ interface AgentLane {
   status?: SubAgentSession['status']
   createdAt: number
   updatedAt: number
+  items: TimelineItem[]
 }
 
-const LANE_HEIGHT = 76
-const RULER_HEIGHT = 36
-const PAD_X = 56
+const LANE_HEIGHT = 80
+const RULER_HEIGHT = 40
+const LABEL_COL_W = 248
+const TIMELINE_PAD_X = 48
+const WORLD_PAD_LEFT = 140
+const WORLD_PAD_RIGHT = 300
+const WORLD_PAD_TOP = 96
+const WORLD_PAD_BOTTOM = 180
 
-const SPAN_COLORS: Record<TraceSpanPhase, { fill: string; stroke: string; labelKey: string }> = {
-  thinking: { fill: '#a78bfa', stroke: '#c4b5fd', labelKey: 'traceLegendThinking' },
-  tool: { fill: '#f59e0b', stroke: '#fcd34d', labelKey: 'traceLegendTool' },
-  output: { fill: '#60a5fa', stroke: '#93c5fd', labelKey: 'traceLegendOutput' },
-  compacting: { fill: '#34d399', stroke: '#6ee7b7', labelKey: 'traceLegendCompact' }
+const SPAN_COLORS: Record<TraceSpanPhase, { fill: string; stroke: string }> = {
+  thinking: { fill: '#a78bfa', stroke: '#c4b5fd' },
+  tool: { fill: '#f59e0b', stroke: '#fcd34d' },
+  output: { fill: '#60a5fa', stroke: '#93c5fd' },
+  compacting: { fill: '#34d399', stroke: '#6ee7b7' }
 }
 
 const POINT_COLORS: Record<TracePointKind, { fill: string; ring: string }> = {
@@ -82,7 +96,12 @@ function formatDuration(ms: number): string {
 
 function formatClock(ts: number): string {
   const d = new Date(ts)
-  return d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  return d.toLocaleTimeString([], {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit'
+  })
 }
 
 export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
@@ -91,8 +110,22 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
   const setActiveSubAgent = useAppStore((s) => s.setActiveSubAgent)
 
   const [zoom, setZoom] = useState(1)
+  const [compressIdleGaps, setCompressIdleGaps] = useState(true)
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
   const [hoveredEventId, setHoveredEventId] = useState<string | null>(null)
+  const [isPanning, setIsPanning] = useState(false)
+  const [copiedInspector, setCopiedInspector] = useState(false)
+  const [lightboxPath, setLightboxPath] = useState<string | null>(null)
+
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const panStartRef = useRef<{
+    clientX: number
+    clientY: number
+    scrollLeft: number
+    scrollTop: number
+    moved: boolean
+  } | null>(null)
+  const didAutoCenterRef = useRef(false)
 
   const events = session.traceEvents || []
 
@@ -120,7 +153,8 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
         depth: 0,
         isRoot: true,
         createdAt: session.createdAt,
-        updatedAt: session.updatedAt
+        updatedAt: session.updatedAt,
+        items: session.items || []
       }
     ]
 
@@ -136,17 +170,16 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
           mode: child.mode,
           status: child.status,
           createdAt: child.createdAt,
-          updatedAt: child.updatedAt
+          updatedAt: child.updatedAt,
+          items: child.items || []
         })
         visit(child.id, depth + 1)
       }
     }
     visit(session.id, 1)
 
-    // Ensure any trace event referencing an unknown/orphan agentId still gets a lane
     for (const ev of events) {
-      const ids =
-        ev.kind === 'edge' ? [ev.fromAgentId, ev.toAgentId] : [ev.agentId]
+      const ids = ev.kind === 'edge' ? [ev.fromAgentId, ev.toAgentId] : [ev.agentId]
       for (const aid of ids) {
         if (aid && !knownIds.has(aid)) {
           knownIds.add(aid)
@@ -156,7 +189,8 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
             depth: 1,
             isRoot: false,
             createdAt: session.createdAt,
-            updatedAt: session.updatedAt
+            updatedAt: session.updatedAt,
+            items: []
           })
         }
       }
@@ -177,72 +211,68 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
     return m
   }, [lanes])
 
-  // Compute global timeline bounds across all trace events
-  const { minTime, maxTime, spanEvents, pointEvents, edgeEvents } = useMemo(() => {
+  // Split events by type
+  const { spanEvents, pointEvents, edgeEvents } = useMemo(() => {
     const spans: Array<Extract<TraceEvent, { kind: 'span' }>> = []
     const points: Array<Extract<TraceEvent, { kind: 'point' }>> = []
     const edges: Array<Extract<TraceEvent, { kind: 'edge' }>> = []
-
-    let minT = Number.POSITIVE_INFINITY
-    let maxT = Number.NEGATIVE_INFINITY
-
     for (const ev of events) {
-      if (ev.kind === 'span') {
-        spans.push(ev)
-        minT = Math.min(minT, ev.startAt)
-        maxT = Math.max(maxT, ev.endAt)
-      } else if (ev.kind === 'point') {
-        points.push(ev)
-        minT = Math.min(minT, ev.timestamp)
-        maxT = Math.max(maxT, ev.timestamp)
-      } else if (ev.kind === 'edge') {
-        edges.push(ev)
-        minT = Math.min(minT, ev.timestamp)
-        maxT = Math.max(maxT, ev.timestamp)
-      }
+      if (ev.kind === 'span') spans.push(ev)
+      else if (ev.kind === 'point') points.push(ev)
+      else if (ev.kind === 'edge') edges.push(ev)
     }
+    return { spanEvents: spans, pointEvents: points, edgeEvents: edges }
+  }, [events])
 
-    if (!Number.isFinite(minT) || !Number.isFinite(maxT)) {
-      minT = session.createdAt
-      maxT = Math.max(session.updatedAt, session.createdAt + 4000)
-    } else if (maxT - minT < 2000) {
-      maxT = minT + 2000
-    }
+  // Piecewise time projection with default idle-gap elimination
+  const projection = useMemo(
+    () =>
+      buildTraceTimeProjection(events, {
+        compressIdleGaps,
+        idleThresholdMs: 1500,
+        gapVisualMs: 1200,
+        fallbackStart: session.createdAt,
+        fallbackEnd: session.updatedAt
+      }),
+    [events, compressIdleGaps, session.createdAt, session.updatedAt]
+  )
 
-    // Add 5% tail breathing room for easing Bézier curves
-    const padTail = Math.max(400, Math.round((maxT - minT) * 0.06))
-    return {
-      minTime: minT,
-      maxTime: maxT + padTail,
-      spanEvents: spans,
-      pointEvents: points,
-      edgeEvents: edges
-    }
-  }, [events, session.createdAt, session.updatedAt])
+  const totalVirtualMs = Math.max(1500, projection.totalVirtualMs)
+  const baseTimelineWidth = Math.max(780, Math.min(3400, (totalVirtualMs / 1000) * 52))
+  const timelineWidth = Math.round(baseTimelineWidth * zoom)
+  const usableWidth = Math.max(260, timelineWidth - TIMELINE_PAD_X * 2)
 
-  const totalDurationMs = Math.max(1000, maxTime - minTime)
-  const baseCanvasWidth = Math.max(920, Math.min(3600, (totalDurationMs / 1000) * 44))
-  const svgWidth = Math.round(baseCanvasWidth * zoom)
-  const usableWidth = Math.max(240, svgWidth - PAD_X * 2)
-  const svgHeight = RULER_HEIGHT + Math.max(1, lanes.length) * LANE_HEIGHT + 24
+  const diagramWidth = LABEL_COL_W + timelineWidth
+  const diagramHeight = RULER_HEIGHT + Math.max(1, lanes.length) * LANE_HEIGHT + 28
 
-  const timeToX = (ts: number): number => {
-    const ratio = (ts - minTime) / totalDurationMs
-    return PAD_X + Math.max(0, Math.min(1, ratio)) * usableWidth
-  }
+  const worldWidth = WORLD_PAD_LEFT + diagramWidth + WORLD_PAD_RIGHT
+  const worldHeight = WORLD_PAD_TOP + diagramHeight + WORLD_PAD_BOTTOM
+
+  const virtualToX = useCallback(
+    (vMs: number): number => {
+      const ratio = vMs / totalVirtualMs
+      return TIMELINE_PAD_X + Math.max(0, Math.min(1, ratio)) * usableWidth
+    },
+    [totalVirtualMs, usableWidth]
+  )
+
+  const timeToX = useCallback(
+    (ts: number): number => virtualToX(mapTimestampToVirtual(ts, projection)),
+    [virtualToX, projection]
+  )
 
   const laneY = (index: number): number => RULER_HEIGHT + index * LANE_HEIGHT + LANE_HEIGHT / 2
 
-  // Compute each lane's active line start/end X
+  // Compute each lane's active line bounds
   const laneBounds = useMemo(() => {
     const bounds = new Map<string, { startTs: number; endTs: number }>()
     for (const lane of lanes) {
       if (lane.isRoot) {
-        bounds.set(lane.id, { startTs: minTime, endTs: maxTime })
+        bounds.set(lane.id, { startTs: projection.minTime, endTs: projection.maxTime })
       } else {
         bounds.set(lane.id, {
-          startTs: Math.max(minTime, lane.createdAt),
-          endTs: Math.max(lane.createdAt + 500, lane.updatedAt)
+          startTs: Math.max(projection.minTime, lane.createdAt),
+          endTs: Math.max(lane.createdAt + 400, lane.updatedAt)
         })
       }
     }
@@ -273,36 +303,226 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
       }
     }
     return bounds
-  }, [lanes, events, minTime, maxTime])
+  }, [lanes, events, projection.minTime, projection.maxTime])
 
-  // Time ruler ticks
+  // Time ruler ticks along active segments (skipping collapsed gaps cleanly)
   const rulerTicks = useMemo(() => {
+    const ticks: Array<{ x: number; label: string }> = []
     const targetTicks = Math.max(5, Math.min(20, Math.floor(usableWidth / 120)))
-    const rawStep = totalDurationMs / targetTicks
-    const niceSteps = [250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000]
+    const rawStep = totalVirtualMs / targetTicks
+    const niceSteps = [250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000]
     const step = niceSteps.find((s) => s >= rawStep) || Math.ceil(rawStep / 60000) * 60000
-    const ticks: Array<{ offsetMs: number; x: number; label: string }> = []
-    for (let tMs = 0; tMs <= totalDurationMs; tMs += step) {
+
+    for (const seg of projection.segments) {
+      const segDur = seg.realEnd - seg.realStart
+      const startOffset = seg.realStart - projection.minTime
       ticks.push({
-        offsetMs: tMs,
-        x: timeToX(minTime + tMs),
-        label: formatOffset(tMs)
+        x: virtualToX(seg.virtualStart),
+        label: compressIdleGaps ? formatClock(seg.realStart) : formatOffset(startOffset)
       })
+      for (let d = step; d < segDur - step * 0.35; d += step) {
+        const x = virtualToX(seg.virtualStart + d)
+        const last = ticks[ticks.length - 1]
+        if (!last || x - last.x >= 72) {
+          ticks.push({
+            x,
+            label: compressIdleGaps
+              ? formatClock(seg.realStart + d)
+              : formatOffset(startOffset + d)
+          })
+        }
+      }
     }
     return ticks
-  }, [usableWidth, totalDurationMs, minTime])
+  }, [projection, usableWidth, totalVirtualMs, virtualToX, compressIdleGaps])
 
+  // Reset camera: centers the diagram neatly inside the viewport and resets zoom to 100%
+  const resetCamera = useCallback(
+    (smooth = true) => {
+      setZoom(1)
+      requestAnimationFrame(() => {
+        const vp = viewportRef.current
+        if (!vp) return
+        const targetLeft = Math.max(0, WORLD_PAD_LEFT - 24)
+        const targetTop = Math.max(0, WORLD_PAD_TOP - 24)
+        vp.scrollTo({
+          left: targetLeft,
+          top: targetTop,
+          behavior: smooth ? 'smooth' : 'auto'
+        })
+      })
+    },
+    []
+  )
+
+  useEffect(() => {
+    if (!didAutoCenterRef.current && events.length > 0) {
+      didAutoCenterRef.current = true
+      resetCamera(false)
+    }
+  }, [events.length, resetCamera])
+
+  // Unbounded canvas drag-to-pan handlers
+  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    const target = e.target as HTMLElement
+    if (target.closest('button') || target.closest('[data-trace-interactive="true"]')) return
+    const vp = viewportRef.current
+    if (!vp) return
+    panStartRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      scrollLeft: vp.scrollLeft,
+      scrollTop: vp.scrollTop,
+      moved: false
+    }
+    setIsPanning(true)
+  }
+
+  useEffect(() => {
+    if (!isPanning) return
+    const onMove = (e: MouseEvent) => {
+      const vp = viewportRef.current
+      const start = panStartRef.current
+      if (!vp || !start) return
+      const dx = e.clientX - start.clientX
+      const dy = e.clientY - start.clientY
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+        start.moved = true
+      }
+      vp.scrollLeft = start.scrollLeft - dx
+      vp.scrollTop = start.scrollTop - dy
+    }
+    const onUp = () => {
+      setIsPanning(false)
+      panStartRef.current = null
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+  }, [isPanning])
+
+  // Wheel zoom with Ctrl/Meta, and Shift+Wheel horizontal scrolling
+  const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const vp = viewportRef.current
+    if (!vp) return
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault()
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15
+      setZoom((prev) => Math.max(0.25, Math.min(4, Number((prev * factor).toFixed(2)))))
+      return
+    }
+    if (e.shiftKey && Math.abs(e.deltaY) > 0 && Math.abs(e.deltaX) === 0) {
+      e.preventDefault()
+      vp.scrollLeft += e.deltaY
+    }
+  }
+
+  // Selected event + fallback lookup against lane TimelineItems for legacy traces without embedded detail
   const selectedEvent = useMemo(
     () => events.find((e) => e.id === selectedEventId) || null,
     [events, selectedEventId]
   )
 
+  const resolvedInspector = useMemo(() => {
+    if (!selectedEvent) return null
+
+    if (selectedEvent.kind === 'span') {
+      let rawCommand = selectedEvent.rawCommand
+      let outputLog = selectedEvent.outputLog
+      let exitCode = selectedEvent.exitCode
+      let finalResult = selectedEvent.finalResult
+      let previewImages = selectedEvent.previewImages
+      let detailText = selectedEvent.detail || ''
+
+      // Fallback enrichment from persisted session items if older trace event lacked structured fields
+      const lane = laneById.get(selectedEvent.agentId)
+      if (lane && selectedEvent.phase === 'tool' && (!rawCommand || !outputLog)) {
+        let bestTc: ToolCallRecord | null = null
+        let bestDiff = Number.POSITIVE_INFINITY
+        for (const it of lane.items) {
+          for (const tc of it.toolCalls || []) {
+            if (tc.name === selectedEvent.label || `${tc.name} (error)` === selectedEvent.label) {
+              const refTs = tc.startedAt ?? it.createdAt
+              const diff = Math.abs(refTs - selectedEvent.startAt)
+              if (diff < bestDiff) {
+                bestDiff = diff
+                bestTc = tc
+              }
+            }
+          }
+        }
+        if (bestTc) {
+          rawCommand = rawCommand || bestTc.rawCommand || bestTc.argsSummary
+          outputLog = outputLog || bestTc.outputLog || bestTc.error || bestTc.resultSummary
+          exitCode = exitCode ?? bestTc.exitCode
+          finalResult = finalResult || bestTc.finalResult
+          previewImages = previewImages || bestTc.previewImages
+        }
+      } else if (
+        lane &&
+        (selectedEvent.phase === 'output' || selectedEvent.phase === 'thinking') &&
+        !detailText
+      ) {
+        let bestItem: TimelineItem | null = null
+        let bestDiff = Number.POSITIVE_INFINITY
+        for (const it of lane.items) {
+          if (it.role === 'assistant') {
+            const diff = Math.abs(it.createdAt - selectedEvent.startAt)
+            if (diff < bestDiff) {
+              bestDiff = diff
+              bestItem = it
+            }
+          }
+        }
+        if (bestItem) {
+          detailText =
+            selectedEvent.phase === 'thinking'
+              ? bestItem.reasoning || ''
+              : bestItem.content || ''
+        }
+      }
+
+      return {
+        rawCommand,
+        outputLog,
+        exitCode,
+        finalResult,
+        previewImages,
+        detailText: detailText || outputLog || selectedEvent.label
+      }
+    }
+
+    return {
+      rawCommand: undefined,
+      outputLog: undefined,
+      exitCode: undefined,
+      finalResult: undefined,
+      previewImages: undefined,
+      detailText: selectedEvent.detail || selectedEvent.label
+    }
+  }, [selectedEvent, laneById])
+
+  const handleCopyInspector = async () => {
+    if (!resolvedInspector) return
+    const parts: string[] = []
+    if (resolvedInspector.rawCommand) parts.push(`# Command\n${resolvedInspector.rawCommand}`)
+    if (resolvedInspector.outputLog) parts.push(`# Output Log\n${resolvedInspector.outputLog}`)
+    else if (resolvedInspector.detailText) parts.push(resolvedInspector.detailText)
+    await navigator.clipboard.writeText(parts.join('\n\n'))
+    setCopiedInspector(true)
+    setTimeout(() => setCopiedInspector(false), 1600)
+  }
+
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-ag-sidebar p-2 pt-0.5 select-none">
-      {/* Outer Concentric Rounded Frame */}
-      <div className="flex-1 flex flex-col min-h-0 rounded-[16px] bg-ag-bg border border-white/[0.08] overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+    <div className="flex-1 flex flex-col min-w-0 min-h-0 w-full bg-ag-sidebar p-2 pt-0.5 select-none overflow-hidden">
+      {/* Outer Concentric Rounded Frame strictly bounded inside window */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 w-full rounded-[16px] bg-ag-bg border border-white/[0.08] overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
         {/* Fullscreen Top Bar */}
-        <header className="px-5 py-3 border-b border-white/[0.07] bg-[#111216]/90 flex items-center justify-between gap-4 shrink-0 flex-wrap">
+        <header className="px-5 py-3 border-b border-white/[0.07] bg-[#111216]/90 flex items-center justify-between gap-3 shrink-0 flex-wrap">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -314,29 +534,48 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
             </button>
 
             <div className="flex items-center gap-2 min-w-0">
-              <Activity className="w-4 h-4 text-sky-400 shrink-0" />
+              {/* Default monochrome stroke color (Requirement #1) */}
+              <Activity className="w-4 h-4 shrink-0 text-ag-secondary" />
               <h1 className="text-[14.5px] font-semibold text-white shrink-0">
                 {t(locale, 'traceTitle')}
               </h1>
-              <span className="text-[12px] text-ag-muted truncate max-w-[320px]">
+              <span className="text-[12px] text-ag-muted truncate max-w-[260px]">
                 · {session.title}
               </span>
             </div>
           </div>
 
-          {/* Zoom Controls */}
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[11.5px] text-ag-muted">{t(locale, 'traceZoomLabel')}</span>
+          {/* Idle-gap elimination toggle, Zoom Controls & Reset Camera button */}
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setCompressIdleGaps((v) => !v)}
+              className={`h-8 px-2.5 rounded-xl border text-[11.5px] flex items-center gap-1.5 transition ${
+                compressIdleGaps
+                  ? 'bg-white/[0.1] border-white/20 text-white'
+                  : 'bg-[#16171d] border-white/[0.08] text-ag-secondary hover:text-white'
+              }`}
+              title={t(locale, 'traceSkipIdleToggle')}
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              <span>{t(locale, 'traceSkipIdleToggle')}</span>
+              {compressIdleGaps && projection.totalSkippedMs > 0 && (
+                <span className="text-[10.5px] text-ag-muted tabular-nums">
+                  (-{formatDuration(projection.totalSkippedMs)})
+                </span>
+              )}
+            </button>
+
             <div className="flex items-center gap-1 p-1 rounded-xl bg-[#16171d] border border-white/[0.08]">
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
                 className="p-1 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.08] transition"
                 title="Zoom Out"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
-              <span className="w-12 text-center text-[11.5px] tabular-nums text-white">
+              <span className="w-11 text-center text-[11.5px] tabular-nums text-white">
                 {Math.round(zoom * 100)}%
               </span>
               <button
@@ -347,15 +586,17 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
-              <button
-                type="button"
-                onClick={() => setZoom(1)}
-                className="p-1 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.08] transition"
-                title="Reset Zoom"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => resetCamera(true)}
+              className="h-8 px-2.5 rounded-xl bg-[#16171d] hover:bg-white/[0.1] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1.5 transition"
+              title={t(locale, 'traceResetCamera')}
+            >
+              <LocateFixed className="w-3.5 h-3.5" />
+              <span>{t(locale, 'traceResetCamera')}</span>
+            </button>
           </div>
         </header>
 
@@ -399,362 +640,439 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
           </span>
         </div>
 
-        {/* Main Horizontal Trajectory Viewport */}
-        <div className="flex-1 min-h-0 flex flex-col p-3 gap-3 overflow-hidden">
+        {/* Main Unbounded Scrollable/Pannable Canvas + Bottom Inspector */}
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col p-3 gap-3 overflow-hidden">
           {events.length === 0 ? (
-            <div className="flex-1 rounded-2xl bg-[#111216] border border-white/[0.07] flex flex-col items-center justify-center gap-3 text-ag-muted p-8">
+            <div className="flex-1 min-h-0 rounded-2xl bg-[#111216] border border-white/[0.07] flex flex-col items-center justify-center gap-3 text-ag-muted p-8">
               <Activity className="w-9 h-9 text-white/20" />
               <div className="text-[13px]">{t(locale, 'traceEmpty')}</div>
             </div>
           ) : (
-            <div className="flex-1 min-h-0 rounded-2xl bg-[#101116] border border-white/[0.08] overflow-auto flex">
-              {/* Left Sticky Agent Lane Column */}
+            <div className="flex-1 min-w-0 min-h-0 relative rounded-2xl bg-[#0c0d12] border border-white/[0.08] overflow-hidden">
+              {/* Native 2D Scrollable Unbounded Canvas (strictly inside window, scrolls & drags in all 4 directions) */}
               <div
-                className="w-[236px] shrink-0 sticky left-0 z-20 bg-[#121319]/95 backdrop-blur-md border-r border-white/[0.08]"
-                style={{ minHeight: `${svgHeight}px` }}
+                ref={viewportRef}
+                onMouseDown={handleCanvasMouseDown}
+                onWheel={handleCanvasWheel}
+                className={`w-full h-full overflow-auto ${
+                  isPanning ? 'cursor-grabbing' : 'cursor-grab'
+                }`}
               >
-                {/* Ruler Corner Cell */}
                 <div
-                  style={{ height: `${RULER_HEIGHT}px` }}
-                  className="px-3.5 flex items-center text-[11px] font-medium text-ag-muted border-b border-white/[0.06]"
+                  className="relative"
+                  style={{
+                    width: `${worldWidth}px`,
+                    height: `${worldHeight}px`,
+                    backgroundImage:
+                      'radial-gradient(rgba(255,255,255,0.06) 1px, transparent 1px)',
+                    backgroundSize: '24px 24px'
+                  }}
                 >
-                  <span>Agent ({lanes.length})</span>
-                </div>
-
-                {/* Agent Lane Labels */}
-                {lanes.map((lane) => (
+                  {/* Diagram Board placed inside unbounded world space */}
                   <div
-                    key={lane.id}
-                    style={{ height: `${LANE_HEIGHT}px`, paddingLeft: `${12 + lane.depth * 12}px` }}
-                    className="pr-2.5 border-b border-white/[0.04] flex items-center justify-between gap-2 group"
+                    className="absolute rounded-2xl bg-[#101117]/95 border border-white/[0.08] shadow-panel overflow-hidden"
+                    style={{
+                      left: `${WORLD_PAD_LEFT}px`,
+                      top: `${WORLD_PAD_TOP}px`,
+                      width: `${diagramWidth}px`,
+                      height: `${diagramHeight}px`
+                    }}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            lane.isRoot
-                              ? 'bg-white'
-                              : lane.status === 'running'
-                                ? 'bg-sky-400 animate-pulse'
-                                : lane.status === 'stopped'
-                                  ? 'bg-amber-400'
-                                  : lane.status === 'error'
-                                    ? 'bg-red-400'
-                                    : 'bg-emerald-400'
-                          }`}
-                        />
-                        <span className="text-[12px] font-medium text-white truncate">
-                          {lane.isRoot ? t(locale, 'subAgentRootLabel') : lane.title}
+                    {/* Left Agent Lane Label Column */}
+                    <div
+                      className="absolute left-0 top-0 bottom-0 bg-[#13141b] border-r border-white/[0.08] z-10"
+                      style={{ width: `${LABEL_COL_W}px` }}
+                    >
+                      <div
+                        style={{ height: `${RULER_HEIGHT}px` }}
+                        className="px-3.5 flex items-center justify-between text-[11px] font-medium text-ag-muted border-b border-white/[0.06]"
+                      >
+                        <span>Agent ({lanes.length})</span>
+                        <span className="tabular-nums text-[10px] opacity-75">
+                          {events.length} ev
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5 mt-1 pl-3.5">
-                        {!lane.isRoot && lane.mode && (
-                          <span
-                            className={`px-1.5 py-0.2 rounded text-[9.5px] ${
-                              lane.mode === 'continuable'
-                                ? 'bg-sky-500/15 text-sky-300'
-                                : 'bg-purple-500/15 text-purple-300'
-                            }`}
+
+                      {lanes.map((lane) => (
+                        <div
+                          key={lane.id}
+                          style={{
+                            height: `${LANE_HEIGHT}px`,
+                            paddingLeft: `${12 + Math.min(4, lane.depth) * 12}px`
+                          }}
+                          className="pr-2.5 border-b border-white/[0.04] flex items-center justify-between gap-2 group"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  lane.isRoot
+                                    ? 'bg-white'
+                                    : lane.status === 'running'
+                                      ? 'bg-sky-400 animate-pulse'
+                                      : lane.status === 'stopped'
+                                        ? 'bg-amber-400'
+                                        : lane.status === 'error'
+                                          ? 'bg-red-400'
+                                          : 'bg-emerald-400'
+                                }`}
+                              />
+                              <span className="text-[12px] font-medium text-white truncate">
+                                {lane.isRoot ? t(locale, 'subAgentRootLabel') : lane.title}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-1 pl-3.5">
+                              {!lane.isRoot && lane.mode && (
+                                <span
+                                  className={`px-1.5 py-0.2 rounded text-[9.5px] shrink-0 ${
+                                    lane.mode === 'continuable'
+                                      ? 'bg-sky-500/15 text-sky-300'
+                                      : 'bg-purple-500/15 text-purple-300'
+                                  }`}
+                                >
+                                  {lane.mode === 'continuable'
+                                    ? t(locale, 'subAgentModeContinuable')
+                                    : t(locale, 'subAgentModeInstant')}
+                                </span>
+                              )}
+                              <span className="text-[10.5px] text-ag-muted truncate">
+                                {lane.isRoot ? session.title : lane.role || ''}
+                              </span>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveSubAgent(session.id, lane.isRoot ? null : lane.id)
+                              closeTraceView()
+                            }}
+                            title={locale === 'zh_CN' ? '跳转到该对话' : 'Inspect Conversation'}
+                            className="opacity-0 group-hover:opacity-100 p-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-ag-secondary hover:text-white transition shrink-0"
                           >
-                            {lane.mode === 'continuable'
-                              ? t(locale, 'subAgentModeContinuable')
-                              : t(locale, 'subAgentModeInstant')}
-                          </span>
-                        )}
-                        <span className="text-[10.5px] text-ag-muted truncate">
-                          {lane.isRoot ? session.title : lane.role || ''}
-                        </span>
-                      </div>
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
                     </div>
 
-                    <button
-                      type="button"
+                    {/* Right SVG Horizontal Trajectory Timeline */}
+                    <svg
+                      width={timelineWidth}
+                      height={diagramHeight}
+                      className="block absolute top-0"
+                      style={{ left: `${LABEL_COL_W}px` }}
                       onClick={() => {
-                        setActiveSubAgent(session.id, lane.isRoot ? null : lane.id)
-                        closeTraceView()
+                        if (!panStartRef.current?.moved) setSelectedEventId(null)
                       }}
-                      title={locale === 'zh_CN' ? '跳转到该对话' : 'Inspect Conversation'}
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-ag-secondary hover:text-white transition shrink-0"
                     >
-                      <ExternalLink className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              {/* Right Scrollable Horizontal SVG Timeline */}
-              <div className="flex-1 min-w-0">
-                <svg
-                  width={svgWidth}
-                  height={svgHeight}
-                  className="block"
-                  onClick={() => setSelectedEventId(null)}
-                >
-                  <defs>
-                    {Object.entries(EDGE_COLORS).map(([kind, cfg]) => (
-                      <marker
-                        key={kind}
-                        id={`trace-arrow-${kind}`}
-                        viewBox="0 0 10 10"
-                        refX="8"
-                        refY="5"
-                        markerWidth="6"
-                        markerHeight="6"
-                        orient="auto-start-reverse"
-                      >
-                        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill={cfg.stroke} />
-                      </marker>
-                    ))}
-                  </defs>
-
-                  {/* Top Time Ruler Background */}
-                  <rect
-                    x={0}
-                    y={0}
-                    width={svgWidth}
-                    height={RULER_HEIGHT}
-                    fill="#121319"
-                  />
-                  <line
-                    x1={0}
-                    y1={RULER_HEIGHT}
-                    x2={svgWidth}
-                    y2={RULER_HEIGHT}
-                    stroke="rgba(255,255,255,0.07)"
-                    strokeWidth={1}
-                  />
-
-                  {/* Vertical Grid Lines & Ruler Labels */}
-                  {rulerTicks.map((tick, idx) => (
-                    <g key={idx}>
-                      <line
-                        x1={tick.x}
-                        y1={RULER_HEIGHT}
-                        x2={tick.x}
-                        y2={svgHeight}
-                        stroke="rgba(255,255,255,0.04)"
-                        strokeDasharray="3 4"
-                      />
-                      <line
-                        x1={tick.x}
-                        y1={RULER_HEIGHT - 6}
-                        x2={tick.x}
-                        y2={RULER_HEIGHT}
-                        stroke="rgba(255,255,255,0.22)"
-                      />
-                      <text
-                        x={tick.x + 4}
-                        y={22}
-                        fill="#71717a"
-                        fontSize={10.5}
-                        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                      >
-                        {tick.label}
-                      </text>
-                    </g>
-                  ))}
-
-                  {/* Lane Row Separators + Straight Horizontal Agent Process Baselines */}
-                  {lanes.map((lane, idx) => {
-                    const y = laneY(idx)
-                    const rowBottom = RULER_HEIGHT + (idx + 1) * LANE_HEIGHT
-                    const b = laneBounds.get(lane.id)
-                    const xStart = b ? timeToX(b.startTs) : PAD_X
-                    const xEnd = b ? Math.max(xStart + 24, timeToX(b.endTs)) : svgWidth - PAD_X
-
-                    return (
-                      <g key={lane.id}>
-                        <line
-                          x1={0}
-                          y1={rowBottom}
-                          x2={svgWidth}
-                          y2={rowBottom}
-                          stroke="rgba(255,255,255,0.035)"
-                        />
-                        {/* Subtle full-width track guide */}
-                        <line
-                          x1={PAD_X}
-                          y1={y}
-                          x2={svgWidth - PAD_X}
-                          y2={y}
-                          stroke="rgba(255,255,255,0.05)"
-                          strokeWidth={1}
-                        />
-                        {/* Active Straight Horizontal Process Line for this Agent */}
-                        <line
-                          x1={xStart}
-                          y1={y}
-                          x2={xEnd}
-                          y2={y}
-                          stroke={lane.isRoot ? 'rgba(255,255,255,0.34)' : 'rgba(148,163,184,0.38)'}
-                          strokeWidth={2.5}
-                          strokeLinecap="round"
-                        />
-                      </g>
-                    )
-                  })}
-
-                  {/* Easing Cubic Bézier Curves Connecting Agents (spawn / message / result_return / stop_notify) */}
-                  {edgeEvents.map((ev) => {
-                    const fromIdx = laneIndexMap.get(ev.fromAgentId)
-                    const toIdx = laneIndexMap.get(ev.toAgentId)
-                    if (fromIdx === undefined || toIdx === undefined) return null
-
-                    const y1 = laneY(fromIdx)
-                    const y2 = laneY(toIdx)
-                    const x1 = timeToX(ev.timestamp)
-                    const laneDelta = Math.abs(y2 - y1)
-                    // Smooth horizontal lead for readable easing S-curve
-                    const lead = Math.max(28, Math.min(72, laneDelta * 0.45))
-                    const x2 = Math.min(svgWidth - 18, x1 + lead)
-                    const ctrlDx = (x2 - x1) * 0.68
-
-                    const pathD =
-                      fromIdx === toIdx
-                        ? `M ${x1} ${y1} C ${x1 + 12} ${y1 - 26}, ${x2 - 12} ${y2 - 26}, ${x2} ${y2}`
-                        : `M ${x1} ${y1} C ${x1 + ctrlDx} ${y1}, ${x2 - ctrlDx} ${y2}, ${x2} ${y2}`
-
-                    const cfg = EDGE_COLORS[ev.edgeType] || EDGE_COLORS.message
-                    const active = selectedEventId === ev.id || hoveredEventId === ev.id
-
-                    return (
-                      <g
-                        key={ev.id}
-                        className="cursor-pointer"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setSelectedEventId(ev.id)
-                        }}
-                        onMouseEnter={() => setHoveredEventId(ev.id)}
-                        onMouseLeave={() => setHoveredEventId(null)}
-                      >
-                        {/* Invisible wide hit-target for easy clicking */}
-                        <path d={pathD} fill="none" stroke="transparent" strokeWidth={14} />
-                        {/* Visible easing cubic Bézier curve */}
-                        <path
-                          d={pathD}
-                          fill="none"
-                          stroke={cfg.stroke}
-                          strokeWidth={active ? 3 : 2}
-                          strokeDasharray={cfg.dash}
-                          strokeOpacity={active ? 1 : 0.82}
-                          markerEnd={`url(#trace-arrow-${ev.edgeType})`}
-                        />
-                        <circle
-                          cx={x1}
-                          cy={y1}
-                          r={active ? 4.5 : 3.2}
-                          fill={cfg.stroke}
-                          stroke="#0b0c10"
-                          strokeWidth={1.5}
-                        />
-                      </g>
-                    )
-                  })}
-
-                  {/* Colored Horizontal Phase Spans (Thinking / Tool / Output / Compacting) */}
-                  {spanEvents.map((ev) => {
-                    const idx = laneIndexMap.get(ev.agentId)
-                    if (idx === undefined) return null
-                    const y = laneY(idx)
-                    const x1 = timeToX(ev.startAt)
-                    const x2 = timeToX(ev.endAt)
-                    const width = Math.max(8, x2 - x1)
-                    const cfg = SPAN_COLORS[ev.phase] || SPAN_COLORS.output
-                    const active = selectedEventId === ev.id || hoveredEventId === ev.id
-                    const barHeight = active ? 18 : 14
-
-                    return (
-                      <g
-                        key={ev.id}
-                        className="cursor-pointer"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setSelectedEventId(ev.id)
-                        }}
-                        onMouseEnter={() => setHoveredEventId(ev.id)}
-                        onMouseLeave={() => setHoveredEventId(null)}
-                      >
-                        <rect
-                          x={x1}
-                          y={y - barHeight / 2}
-                          width={width}
-                          height={barHeight}
-                          rx={barHeight / 2}
-                          fill={cfg.fill}
-                          fillOpacity={active ? 0.95 : 0.78}
-                          stroke={active ? '#ffffff' : cfg.stroke}
-                          strokeWidth={active ? 1.6 : 0.8}
-                        />
-                        {width >= 48 && (
-                          <text
-                            x={x1 + 8}
-                            y={y + 3.5}
-                            fill="#09090b"
-                            fontSize={10}
-                            fontWeight={600}
-                            className="pointer-events-none"
+                      <defs>
+                        {Object.entries(EDGE_COLORS).map(([kind, cfg]) => (
+                          <marker
+                            key={kind}
+                            id={`trace-arrow-${kind}`}
+                            viewBox="0 0 10 10"
+                            refX="8"
+                            refY="5"
+                            markerWidth="6"
+                            markerHeight="6"
+                            orient="auto-start-reverse"
                           >
-                            {ev.label.length > Math.floor((width - 14) / 7)
-                              ? `${ev.label.slice(0, Math.max(2, Math.floor((width - 18) / 7)))}…`
-                              : ev.label}
-                          </text>
-                        )}
-                      </g>
-                    )
-                  })}
+                            <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill={cfg.stroke} />
+                          </marker>
+                        ))}
+                      </defs>
 
-                  {/* Colored Time-Point Dots (User Input, Context Inject, Ask, Start/Stop/Error) */}
-                  {pointEvents.map((ev) => {
-                    const idx = laneIndexMap.get(ev.agentId)
-                    if (idx === undefined) return null
-                    const y = laneY(idx)
-                    const x = timeToX(ev.timestamp)
-                    const cfg = POINT_COLORS[ev.pointType] || POINT_COLORS.context_inject
-                    const active = selectedEventId === ev.id || hoveredEventId === ev.id
+                      {/* Top Time Ruler Background */}
+                      <rect x={0} y={0} width={timelineWidth} height={RULER_HEIGHT} fill="#13141b" />
+                      <line
+                        x1={0}
+                        y1={RULER_HEIGHT}
+                        x2={timelineWidth}
+                        y2={RULER_HEIGHT}
+                        stroke="rgba(255,255,255,0.07)"
+                        strokeWidth={1}
+                      />
 
-                    return (
-                      <g
-                        key={ev.id}
-                        className="cursor-pointer"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setSelectedEventId(ev.id)
-                        }}
-                        onMouseEnter={() => setHoveredEventId(ev.id)}
-                        onMouseLeave={() => setHoveredEventId(null)}
-                      >
-                        {active && (
-                          <circle
-                            cx={x}
-                            cy={y}
-                            r={11}
-                            fill={cfg.fill}
-                            fillOpacity={0.22}
+                      {/* Excised Idle Gap Cut Bands (visual markers showing stripped inactive periods) */}
+                      {projection.collapsedGaps.map((gap, gIdx) => {
+                        const gx1 = virtualToX(gap.virtualStart)
+                        const gx2 = virtualToX(gap.virtualEnd)
+                        const gw = Math.max(10, gx2 - gx1)
+                        const midX = gx1 + gw / 2
+                        return (
+                          <g key={`gap_${gIdx}`}>
+                            <rect
+                              x={gx1}
+                              y={RULER_HEIGHT}
+                              width={gw}
+                              height={diagramHeight - RULER_HEIGHT}
+                              fill="rgba(255,255,255,0.025)"
+                            />
+                            <line
+                              x1={midX}
+                              y1={RULER_HEIGHT}
+                              x2={midX}
+                              y2={diagramHeight}
+                              stroke="rgba(255,255,255,0.16)"
+                              strokeDasharray="4 4"
+                            />
+                            <text
+                              x={midX}
+                              y={RULER_HEIGHT - 12}
+                              textAnchor="middle"
+                              fill="#a1a1aa"
+                              fontSize={9.5}
+                              fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                            >
+                              ✂ -{formatDuration(gap.skippedMs)}
+                            </text>
+                          </g>
+                        )
+                      })}
+
+                      {/* Vertical Grid Lines & Ruler Labels */}
+                      {rulerTicks.map((tick, idx) => (
+                        <g key={idx}>
+                          <line
+                            x1={tick.x}
+                            y1={RULER_HEIGHT}
+                            x2={tick.x}
+                            y2={diagramHeight}
+                            stroke="rgba(255,255,255,0.04)"
+                            strokeDasharray="3 4"
                           />
-                        )}
-                        <circle
-                          cx={x}
-                          cy={y}
-                          r={active ? 6.5 : 5.2}
-                          fill={cfg.fill}
-                          stroke={active ? '#ffffff' : '#0b0c10'}
-                          strokeWidth={2}
-                        />
-                      </g>
-                    )
-                  })}
-                </svg>
+                          <line
+                            x1={tick.x}
+                            y1={RULER_HEIGHT - 6}
+                            x2={tick.x}
+                            y2={RULER_HEIGHT}
+                            stroke="rgba(255,255,255,0.22)"
+                          />
+                          <text
+                            x={tick.x + 4}
+                            y={24}
+                            fill="#71717a"
+                            fontSize={10}
+                            fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                          >
+                            {tick.label}
+                          </text>
+                        </g>
+                      ))}
+
+                      {/* Lane Separators + Straight Horizontal Process Lines */}
+                      {lanes.map((lane, idx) => {
+                        const y = laneY(idx)
+                        const rowBottom = RULER_HEIGHT + (idx + 1) * LANE_HEIGHT
+                        const b = laneBounds.get(lane.id)
+                        const xStart = b ? timeToX(b.startTs) : TIMELINE_PAD_X
+                        const xEnd = b
+                          ? Math.max(xStart + 24, timeToX(b.endTs))
+                          : timelineWidth - TIMELINE_PAD_X
+
+                        return (
+                          <g key={lane.id}>
+                            <line
+                              x1={0}
+                              y1={rowBottom}
+                              x2={timelineWidth}
+                              y2={rowBottom}
+                              stroke="rgba(255,255,255,0.035)"
+                            />
+                            <line
+                              x1={TIMELINE_PAD_X}
+                              y1={y}
+                              x2={timelineWidth - TIMELINE_PAD_X}
+                              y2={y}
+                              stroke="rgba(255,255,255,0.045)"
+                              strokeWidth={1}
+                            />
+                            <line
+                              x1={xStart}
+                              y1={y}
+                              x2={xEnd}
+                              y2={y}
+                              stroke={
+                                lane.isRoot
+                                  ? 'rgba(255,255,255,0.34)'
+                                  : 'rgba(148,163,184,0.38)'
+                              }
+                              strokeWidth={2.5}
+                              strokeLinecap="round"
+                            />
+                          </g>
+                        )
+                      })}
+
+                      {/* Easing Cubic Bézier Curves Connecting Agents */}
+                      {edgeEvents.map((ev) => {
+                        const fromIdx = laneIndexMap.get(ev.fromAgentId)
+                        const toIdx = laneIndexMap.get(ev.toAgentId)
+                        if (fromIdx === undefined || toIdx === undefined) return null
+
+                        const y1 = laneY(fromIdx)
+                        const y2 = laneY(toIdx)
+                        const x1 = timeToX(ev.timestamp)
+                        const laneDelta = Math.abs(y2 - y1)
+                        const lead = Math.max(28, Math.min(72, laneDelta * 0.45))
+                        const x2 = Math.min(timelineWidth - 18, x1 + lead)
+                        const ctrlDx = (x2 - x1) * 0.68
+
+                        const pathD =
+                          fromIdx === toIdx
+                            ? `M ${x1} ${y1} C ${x1 + 12} ${y1 - 26}, ${x2 - 12} ${y2 - 26}, ${x2} ${y2}`
+                            : `M ${x1} ${y1} C ${x1 + ctrlDx} ${y1}, ${x2 - ctrlDx} ${y2}, ${x2} ${y2}`
+
+                        const cfg = EDGE_COLORS[ev.edgeType] || EDGE_COLORS.message
+                        const active = selectedEventId === ev.id || hoveredEventId === ev.id
+
+                        return (
+                          <g
+                            key={ev.id}
+                            data-trace-interactive="true"
+                            className="cursor-pointer"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setSelectedEventId(ev.id)
+                            }}
+                            onMouseEnter={() => setHoveredEventId(ev.id)}
+                            onMouseLeave={() => setHoveredEventId(null)}
+                          >
+                            <path d={pathD} fill="none" stroke="transparent" strokeWidth={14} />
+                            <path
+                              d={pathD}
+                              fill="none"
+                              stroke={cfg.stroke}
+                              strokeWidth={active ? 3 : 2}
+                              strokeDasharray={cfg.dash}
+                              strokeOpacity={active ? 1 : 0.82}
+                              markerEnd={`url(#trace-arrow-${ev.edgeType})`}
+                            />
+                            <circle
+                              cx={x1}
+                              cy={y1}
+                              r={active ? 4.5 : 3.2}
+                              fill={cfg.stroke}
+                              stroke="#0b0c10"
+                              strokeWidth={1.5}
+                            />
+                          </g>
+                        )
+                      })}
+
+                      {/* Clickable Colored Horizontal Phase Spans (Thinking / Tool / Output / Compacting) */}
+                      {spanEvents.map((ev) => {
+                        const idx = laneIndexMap.get(ev.agentId)
+                        if (idx === undefined) return null
+                        const y = laneY(idx)
+                        const x1 = timeToX(ev.startAt)
+                        const x2 = timeToX(ev.endAt)
+                        const width = Math.max(10, x2 - x1)
+                        const cfg = SPAN_COLORS[ev.phase] || SPAN_COLORS.output
+                        const active = selectedEventId === ev.id || hoveredEventId === ev.id
+                        const barHeight = active ? 20 : 15
+
+                        return (
+                          <g
+                            key={ev.id}
+                            data-trace-interactive="true"
+                            className="cursor-pointer"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setSelectedEventId(ev.id)
+                            }}
+                            onMouseEnter={() => setHoveredEventId(ev.id)}
+                            onMouseLeave={() => setHoveredEventId(null)}
+                          >
+                            <rect
+                              x={x1}
+                              y={y - barHeight / 2}
+                              width={width}
+                              height={barHeight}
+                              rx={barHeight / 2}
+                              fill={cfg.fill}
+                              fillOpacity={active ? 0.96 : 0.82}
+                              stroke={active ? '#ffffff' : cfg.stroke}
+                              strokeWidth={active ? 1.8 : 0.8}
+                            />
+                            {width >= 48 && (
+                              <text
+                                x={x1 + 8}
+                                y={y + 3.5}
+                                fill="#09090b"
+                                fontSize={10}
+                                fontWeight={600}
+                                className="pointer-events-none"
+                              >
+                                {ev.label.length > Math.floor((width - 14) / 7)
+                                  ? `${ev.label.slice(0, Math.max(2, Math.floor((width - 18) / 7)))}…`
+                                  : ev.label}
+                              </text>
+                            )}
+                          </g>
+                        )
+                      })}
+
+                      {/* Clickable Colored Time-Point Dots */}
+                      {pointEvents.map((ev) => {
+                        const idx = laneIndexMap.get(ev.agentId)
+                        if (idx === undefined) return null
+                        const y = laneY(idx)
+                        const x = timeToX(ev.timestamp)
+                        const cfg = POINT_COLORS[ev.pointType] || POINT_COLORS.context_inject
+                        const active = selectedEventId === ev.id || hoveredEventId === ev.id
+
+                        return (
+                          <g
+                            key={ev.id}
+                            data-trace-interactive="true"
+                            className="cursor-pointer"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setSelectedEventId(ev.id)
+                            }}
+                            onMouseEnter={() => setHoveredEventId(ev.id)}
+                            onMouseLeave={() => setHoveredEventId(null)}
+                          >
+                            {active && (
+                              <circle cx={x} cy={y} r={11.5} fill={cfg.fill} fillOpacity={0.22} />
+                            )}
+                            <circle
+                              cx={x}
+                              cy={y}
+                              r={active ? 6.5 : 5.4}
+                              fill={cfg.fill}
+                              stroke={active ? '#ffffff' : '#0b0c10'}
+                              strokeWidth={2}
+                            />
+                          </g>
+                        )
+                      })}
+                    </svg>
+                  </div>
+                </div>
               </div>
+
+              {/* Floating Quick Reset Camera Button inside Canvas Corner */}
+              <button
+                type="button"
+                onClick={() => resetCamera(true)}
+                className="absolute bottom-3.5 right-3.5 z-20 h-8 px-3 rounded-xl bg-[#16171f]/90 hover:bg-[#1e202b] backdrop-blur-md border border-white/[0.12] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1.5 shadow-panel transition"
+                title={t(locale, 'traceResetCamera')}
+              >
+                <LocateFixed className="w-3.5 h-3.5" />
+                <span>{t(locale, 'traceResetCamera')}</span>
+              </button>
             </div>
           )}
 
-          {/* Concentric Bottom Detail Inspector Panel */}
-          <div className="h-[148px] shrink-0 rounded-2xl bg-[#111217] border border-white/[0.08] p-3.5 flex flex-col min-h-0">
-            {selectedEvent ? (
+          {/* Concentric Bottom Detail Inspector Panel (Full Output, Commands, Logs & Images) */}
+          <div className="h-[224px] shrink-0 rounded-2xl bg-[#111217] border border-white/[0.08] p-3.5 flex flex-col min-h-0">
+            {selectedEvent && resolvedInspector ? (
               <>
                 <div className="flex items-center justify-between gap-3 pb-2 border-b border-white/[0.06] shrink-0 flex-wrap">
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0 flex-wrap">
                     <span className="px-2 py-0.5 rounded-md bg-white/[0.08] text-[11px] font-medium text-white uppercase tracking-wide shrink-0">
                       {selectedEvent.kind === 'span'
                         ? selectedEvent.phase
@@ -765,6 +1083,17 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                     <span className="text-[13px] font-medium text-white truncate">
                       {selectedEvent.label}
                     </span>
+                    {resolvedInspector.finalResult && (
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10.5px] font-medium shrink-0 ${
+                          resolvedInspector.exitCode && resolvedInspector.exitCode !== 0
+                            ? 'bg-red-500/15 text-red-300'
+                            : 'bg-emerald-500/15 text-emerald-300'
+                        }`}
+                      >
+                        {resolvedInspector.finalResult}
+                      </span>
+                    )}
                     <span className="text-[11.5px] text-ag-muted truncate">
                       {selectedEvent.kind === 'edge'
                         ? `${laneById.get(selectedEvent.fromAgentId)?.title || selectedEvent.fromAgentId} → ${laneById.get(selectedEvent.toAgentId)?.title || selectedEvent.toAgentId}`
@@ -772,23 +1101,86 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-3 text-[11.5px] text-ag-secondary tabular-nums shrink-0">
+                  <div className="flex items-center gap-2.5 text-[11.5px] text-ag-secondary tabular-nums shrink-0">
                     <span className="inline-flex items-center gap-1">
                       <Clock className="w-3 h-3 text-ag-muted" />
                       {selectedEvent.kind === 'span'
-                        ? `${formatClock(selectedEvent.startAt)} (${formatOffset(selectedEvent.startAt - minTime)})`
-                        : `${formatClock(selectedEvent.timestamp)} (${formatOffset(selectedEvent.timestamp - minTime)})`}
+                        ? `${formatClock(selectedEvent.startAt)} – ${formatClock(selectedEvent.endAt)}`
+                        : formatClock(selectedEvent.timestamp)}
                     </span>
                     {selectedEvent.kind === 'span' && (
                       <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-white">
                         {formatDuration(selectedEvent.endAt - selectedEvent.startAt)}
                       </span>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyInspector()}
+                      className="px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-ag-secondary hover:text-white flex items-center gap-1 transition"
+                    >
+                      {copiedInspector ? (
+                        <Check className="w-3 h-3 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      <span>{t(locale, 'copy')}</span>
+                    </button>
                   </div>
                 </div>
 
-                <div className="flex-1 min-h-0 overflow-auto pt-2 text-[12px] text-ag-secondary font-mono whitespace-pre-wrap break-all select-text">
-                  {selectedEvent.detail || selectedEvent.label}
+                {/* Scrollable Rich Content Area */}
+                <div className="flex-1 min-h-0 overflow-auto pt-2.5 space-y-2.5 select-text">
+                  {resolvedInspector.rawCommand && (
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-ag-muted">
+                        <Terminal className="w-3 h-3" />
+                        <span>{t(locale, 'toolRawCommand')}</span>
+                      </div>
+                      <pre className="p-2.5 rounded-lg bg-[#09090d] border border-white/[0.06] text-[11.5px] text-ag-text font-mono whitespace-pre-wrap break-all">
+                        {resolvedInspector.rawCommand}
+                      </pre>
+                    </div>
+                  )}
+
+                  {resolvedInspector.outputLog ? (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-medium text-ag-muted">
+                        {t(locale, 'toolOutputLog')}
+                      </div>
+                      <pre
+                        className={`p-2.5 rounded-lg bg-[#09090d] border border-white/[0.06] text-[11.5px] font-mono whitespace-pre-wrap break-all ${
+                          resolvedInspector.exitCode && resolvedInspector.exitCode !== 0
+                            ? 'text-red-300/90'
+                            : 'text-ag-secondary'
+                        }`}
+                      >
+                        {resolvedInspector.outputLog}
+                      </pre>
+                    </div>
+                  ) : (
+                    <pre className="p-2.5 rounded-lg bg-[#09090d] border border-white/[0.06] text-[12px] text-ag-text font-mono whitespace-pre-wrap break-words">
+                      {resolvedInspector.detailText}
+                    </pre>
+                  )}
+
+                  {resolvedInspector.previewImages && resolvedInspector.previewImages.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {resolvedInspector.previewImages.map((imgPath, idx) => (
+                        <button
+                          key={`tr_img_${idx}`}
+                          type="button"
+                          onClick={() => setLightboxPath(imgPath)}
+                          className="rounded-lg overflow-hidden bg-checkerboard border border-white/[0.1] hover:border-white/30 transition"
+                        >
+                          <img
+                            src={window.aritsia.toFileUrl(imgPath)}
+                            alt={`Trace preview ${idx + 1}`}
+                            className="h-[92px] w-auto object-contain"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </>
             ) : (
@@ -799,6 +1191,28 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
           </div>
         </div>
       </div>
+
+      {/* Inline Fullscreen Lightbox for Tool Images in Trace Inspector */}
+      {lightboxPath && (
+        <div
+          onClick={() => setLightboxPath(null)}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-8 cursor-zoom-out"
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxPath(null)}
+            className="absolute top-12 right-6 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={window.aritsia.toFileUrl(lightboxPath)}
+            alt="Trace Image Preview"
+            className="max-w-full max-h-full object-contain rounded-xl bg-checkerboard shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
     </div>
   )
 }

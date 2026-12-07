@@ -354,6 +354,7 @@ export function registerIpcHandlers(
 
       const controller = new AbortController()
       activeAbortControllers.set(payload.requestId, controller)
+      subAgentManager.markAgentRunning(activeAgentId)
       if (isSubAgentTurn) {
         subAgentManager.registerController(activeAgentId, controller)
       }
@@ -366,8 +367,12 @@ export function registerIpcHandlers(
       const controlMode: ControlMode = payload.controlMode || settings.controlMode || 'read_only'
       const mcpTools = mcpManager.getAllDiscoveredTools()
 
-      // Record user input point in trajectory trace (Item #9)
+      // Record user input point in trajectory trace with full content & attachments
       const lastUser = [...payload.history].reverse().find((it) => it.role === 'user')
+      const userAttNote =
+        lastUser?.attachments && lastUser.attachments.length > 0
+          ? `\n[Attachments: ${lastUser.attachments.map((a) => a.name).join(', ')}]`
+          : ''
       onTrace({
         id: `tr_usr_${startedAt}_${Math.random().toString(36).slice(2, 5)}`,
         kind: 'point',
@@ -375,7 +380,7 @@ export function registerIpcHandlers(
         pointType: 'user_input',
         timestamp: startedAt,
         label: 'User Input',
-        detail: (lastUser?.content || '').slice(0, 260)
+        detail: `${(lastUser?.content || '').slice(0, 8000)}${userAttNote}`.trim()
       })
 
       // Item #19: Automatic Context Compaction when estimated occupancy >= configured threshold (default 90%)
@@ -571,6 +576,7 @@ export function registerIpcHandlers(
         return { ok: false, error: aborted ? 'ABORTED' : errMsg }
       } finally {
         activeAbortControllers.delete(payload.requestId)
+        subAgentManager.unmarkAgentRunning(activeAgentId)
         if (isSubAgentTurn) {
           subAgentManager.clearController(activeAgentId, controller)
         }
@@ -598,6 +604,7 @@ export function registerIpcHandlers(
 
       const controller = new AbortController()
       activeAbortControllers.set(payload.requestId, controller)
+      subAgentManager.markAgentRunning(payload.sessionId)
       const startedAt = Date.now()
       const emit = (ev: ImageGenEvent) => sendToRenderer('openai:imageEvent', ev)
 
@@ -703,6 +710,7 @@ export function registerIpcHandlers(
         return { ok: false, error: aborted ? 'ABORTED' : errMsg }
       } finally {
         activeAbortControllers.delete(payload.requestId)
+        subAgentManager.unmarkAgentRunning(payload.sessionId)
       }
     }
   )

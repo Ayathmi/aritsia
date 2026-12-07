@@ -50,6 +50,22 @@ export const aritsiaApi = {
       const listener = (_ev: Electron.IpcRendererEvent, isMax: boolean) => cb(isMax)
       ipcRenderer.on('window:maximizedChanged', listener)
       return () => ipcRenderer.removeListener('window:maximizedChanged', listener)
+    },
+    onTrayNavigate: (
+      cb: (
+        target:
+          | { kind: 'settings' }
+          | { kind: 'agent'; sessionId: string; agentId: string | null }
+      ) => void
+    ): (() => void) => {
+      const listener = (
+        _ev: Electron.IpcRendererEvent,
+        target:
+          | { kind: 'settings' }
+          | { kind: 'agent'; sessionId: string; agentId: string | null }
+      ) => cb(target)
+      ipcRenderer.on('tray:navigate', listener)
+      return () => ipcRenderer.removeListener('tray:navigate', listener)
     }
   },
 

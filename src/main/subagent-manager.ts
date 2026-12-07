@@ -1,4 +1,5 @@
 import type {
+  Session,
   SubAgentMode,
   SubAgentSession,
   TextStreamEvent,
@@ -6,6 +7,106 @@ import type {
   TraceEvent
 } from '@shared/types'
 import type { StorageManager } from './storage'
+
+export interface TrayAgentTreeEntry {
+  sessionId: string
+  agentId: string | null
+  title: string
+  label: string
+  isRunning: boolean
+  depth: number
+}
+
+/**
+ * Builds a flat-order visual tree of all currently running agents (Root sessions + nested SubAgents)
+ * for the system tray context menu so every running Agent is a clickable item and children expand as a tree.
+ */
+export function buildRunningAgentTreeItems(
+  sessions: Session[],
+  runningAgentIds: ReadonlySet<string>,
+  locale: 'zh_CN' | 'en_US' = 'zh_CN'
+): TrayAgentTreeEntry[] {
+  const entries: TrayAgentTreeEntry[] = []
+
+  const truncate = (text: string, max = 32) => {
+    const clean = (text || '').trim() || 'Untitled'
+    return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
+  }
+
+  for (const session of sessions) {
+    const subs = session.subAgents || []
+    const byParent = new Map<string, SubAgentSession[]>()
+    for (const sub of subs) {
+      const p = sub.parentId || session.id
+      const arr = byParent.get(p) || []
+      arr.push(sub)
+      byParent.set(p, arr)
+    }
+    for (const arr of byParent.values()) {
+      arr.sort((a, b) => a.createdAt - b.createdAt)
+    }
+
+    const activeSubMemo = new Map<string, boolean>()
+    const isSubOrDescRunning = (sub: SubAgentSession): boolean => {
+      if (activeSubMemo.has(sub.id)) return activeSubMemo.get(sub.id)!
+      let active = runningAgentIds.has(sub.id) || sub.status === 'running'
+      if (!active) {
+        for (const child of byParent.get(sub.id) || []) {
+          if (isSubOrDescRunning(child)) {
+            active = true
+            break
+          }
+        }
+      }
+      activeSubMemo.set(sub.id, active)
+      return active
+    }
+
+    const rootRunning = runningAgentIds.has(session.id)
+    const activeTopChildren = (byParent.get(session.id) || []).filter(isSubOrDescRunning)
+    if (!rootRunning && activeTopChildren.length === 0) continue
+
+    entries.push({
+      sessionId: session.id,
+      agentId: null,
+      title: session.title,
+      label: `${rootRunning ? '●' : '○'} ${truncate(session.title)}`,
+      isRunning: rootRunning,
+      depth: 0
+    })
+
+    const visitChildren = (parentId: string, prefix: string, depth: number) => {
+      const activeKids = (byParent.get(parentId) || []).filter(isSubOrDescRunning)
+      activeKids.forEach((child, idx) => {
+        const isLast = idx === activeKids.length - 1
+        const branch = isLast ? '└─ ' : '├─ '
+        const childRunning = runningAgentIds.has(child.id) || child.status === 'running'
+        const modeTag =
+          child.mode === 'continuable'
+            ? locale === 'zh_CN'
+              ? '持续性'
+              : 'cont'
+            : locale === 'zh_CN'
+              ? '一次性'
+              : 'inst'
+        entries.push({
+          sessionId: session.id,
+          agentId: child.id,
+          title: child.title,
+          label: `${prefix}${branch}${childRunning ? '●' : '○'} ${truncate(child.title, 24)} (${modeTag})`,
+          isRunning: childRunning,
+          depth
+        })
+        const nextPrefix = `${prefix}${isLast ? '   ' : '│  '}`
+        visitChildren(child.id, nextPrefix, depth + 1)
+      })
+    }
+
+    visitChildren(session.id, '  ', 1)
+  }
+
+  return entries
+}
 
 /**
  * Item #8 strict hierarchy rule:
@@ -65,19 +166,48 @@ export function getAgentDepth(
 
 export class SubAgentManager {
   private runningControllers = new Map<string, AbortController>()
+  private runningRequestCounts = new Map<string, number>()
 
   constructor(
     private storage: StorageManager,
-    private emitEvent: (ev: TextStreamEvent) => void
+    private emitEvent: (ev: TextStreamEvent) => void,
+    private onRunningChange?: () => void
   ) {}
+
+  public markAgentRunning(agentId: string): void {
+    const prev = this.runningRequestCounts.get(agentId) || 0
+    this.runningRequestCounts.set(agentId, prev + 1)
+    this.onRunningChange?.()
+  }
+
+  public unmarkAgentRunning(agentId: string): void {
+    const prev = this.runningRequestCounts.get(agentId) || 0
+    if (prev <= 1) {
+      this.runningRequestCounts.delete(agentId)
+    } else {
+      this.runningRequestCounts.set(agentId, prev - 1)
+    }
+    this.onRunningChange?.()
+  }
+
+  public getRunningAgentIds(): Set<string> {
+    const ids = new Set<string>()
+    for (const id of this.runningControllers.keys()) ids.add(id)
+    for (const [id, count] of this.runningRequestCounts.entries()) {
+      if (count > 0) ids.add(id)
+    }
+    return ids
+  }
 
   public registerController(agentId: string, ctrl: AbortController): void {
     this.runningControllers.set(agentId, ctrl)
+    this.onRunningChange?.()
   }
 
   public clearController(agentId: string, ctrl?: AbortController): void {
     if (!ctrl || this.runningControllers.get(agentId) === ctrl) {
       this.runningControllers.delete(agentId)
+      this.onRunningChange?.()
     }
   }
 
@@ -153,6 +283,7 @@ export class SubAgentManager {
       type: 'subagent_updated',
       subAgent: sub
     })
+    this.onRunningChange?.()
 
     this.appendTraceEvent(params.rootSessionId, {
       id: `tr_edge_${now}_${Math.random().toString(36).slice(2, 5)}`,
@@ -197,6 +328,7 @@ export class SubAgentManager {
       type: 'subagent_updated',
       subAgent: updated
     })
+    this.onRunningChange?.()
     return updated
   }
 
@@ -283,6 +415,7 @@ export class SubAgentManager {
       type: 'subagent_updated',
       subAgent: stoppedSub
     })
+    this.onRunningChange?.()
 
     // If parent is also a SubAgent, emit updated parent too
     if (target.parentId !== rootSessionId) {

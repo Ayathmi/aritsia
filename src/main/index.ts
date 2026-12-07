@@ -15,7 +15,7 @@ import { StorageManager } from './storage'
 import { UsageStore } from './usage-store'
 import { PythonRuntimeManager } from './python-runtime'
 import { McpClientManager } from './mcp-manager'
-import { SubAgentManager } from './subagent-manager'
+import { SubAgentManager, buildRunningAgentTreeItems } from './subagent-manager'
 import { registerIpcHandlers } from './ipc'
 
 // Register custom scheme for rendering local art assets (PNG/PSD previews/generated images) securely
@@ -52,48 +52,92 @@ function showAndFocusMainWindow(): void {
   mainWindow.focus()
 }
 
-function createAppTray(storage: StorageManager): void {
-  if (tray) return
-  const iconPath = path.join(app.getAppPath(), 'build', 'icon.png')
-  let img = nativeImage.createFromPath(iconPath)
-  if (!img.isEmpty()) {
-    img = img.resize(
-      process.platform === 'darwin' ? { width: 18, height: 18 } : { width: 16, height: 16 }
-    )
-  }
-  tray = new Tray(img)
-  tray.setToolTip('Aritsia')
-
+function createAppTray(storage: StorageManager, subAgentManager: SubAgentManager): () => void {
   const buildMenu = () => {
-    const isZh = (storage.getSettings().locale || 'zh_CN') === 'zh_CN'
-    return Menu.buildFromTemplate([
-      {
-        label: isZh ? '显示 Aritsia' : 'Show Aritsia',
-        click: () => showAndFocusMainWindow()
-      },
-      { type: 'separator' },
-      {
-        label: isZh ? '退出 Aritsia' : 'Quit Aritsia',
-        click: () => {
-          isQuitting = true
-          app.quit()
-        }
+    const locale = storage.getSettings().locale || 'zh_CN'
+    const isZh = locale === 'zh_CN'
+    const runningTree = buildRunningAgentTreeItems(
+      storage.listSessions(),
+      subAgentManager.getRunningAgentIds(),
+      locale
+    )
+
+    const template: Electron.MenuItemConstructorOptions[] = []
+
+    // 1. Running Agent Tree (each Agent is its own item; child SubAgents expanded as a tree)
+    if (runningTree.length > 0) {
+      for (const entry of runningTree) {
+        template.push({
+          label: entry.label,
+          click: () => {
+            showAndFocusMainWindow()
+            sendToAllWindows('tray:navigate', {
+              kind: 'agent',
+              sessionId: entry.sessionId,
+              agentId: entry.agentId
+            })
+          }
+        })
       }
-    ])
+    } else {
+      template.push({
+        label: isZh ? '暂无运行中的 Agent' : 'No running agents',
+        enabled: false
+      })
+    }
+
+    template.push({ type: 'separator' })
+
+    // 2. Settings
+    template.push({
+      label: isZh ? '设置' : 'Settings',
+      click: () => {
+        showAndFocusMainWindow()
+        sendToAllWindows('tray:navigate', { kind: 'settings' })
+      }
+    })
+
+    // 3. Quit (no "Open/Show" item in context menu — single-clicking tray icon opens window)
+    template.push({
+      label: isZh ? '退出' : 'Quit',
+      click: () => {
+        isQuitting = true
+        app.quit()
+      }
+    })
+
+    return Menu.buildFromTemplate(template)
   }
 
-  tray.setContextMenu(buildMenu())
-  tray.on('click', () => {
-    if (process.platform !== 'darwin') {
-      showAndFocusMainWindow()
+  const refreshMenu = () => {
+    // Menu is built dynamically on every right-click via popUpContextMenu(buildMenu()),
+    // which keeps the running-agent tree 100% live and ensures left-click opens the window on all platforms.
+  }
+
+  if (!tray) {
+    const iconPath = path.join(app.getAppPath(), 'build', 'icon.png')
+    let img = nativeImage.createFromPath(iconPath)
+    if (!img.isEmpty()) {
+      img = img.resize(
+        process.platform === 'darwin' ? { width: 18, height: 18 } : { width: 16, height: 16 }
+      )
     }
-  })
-  tray.on('double-click', () => {
-    showAndFocusMainWindow()
-  })
-  tray.on('right-click', () => {
-    tray?.popUpContextMenu(buildMenu())
-  })
+    tray = new Tray(img)
+    tray.setToolTip('Aritsia')
+
+    // Single-click tray icon opens/focuses the window on all platforms (no "Open" item in context menu)
+    tray.on('click', () => {
+      showAndFocusMainWindow()
+    })
+    tray.on('double-click', () => {
+      showAndFocusMainWindow()
+    })
+    tray.on('right-click', () => {
+      tray?.popUpContextMenu(buildMenu())
+    })
+  }
+
+  return refreshMenu
 }
 
 function createMainWindow(storage: StorageManager): BrowserWindow {
@@ -180,8 +224,11 @@ if (!gotLock) {
     const usageStore = new UsageStore(() => storage.getUsageFilePath())
     pythonRuntime = new PythonRuntimeManager()
     mcpManager = new McpClientManager()
-    const subAgentManager = new SubAgentManager(storage, (ev) =>
-      sendToAllWindows('openai:textEvent', ev)
+    let refreshTrayMenu: (() => void) | null = null
+    const subAgentManager = new SubAgentManager(
+      storage,
+      (ev) => sendToAllWindows('openai:textEvent', ev),
+      () => refreshTrayMenu?.()
     )
 
     // Item #17: Native OS bubble notifications
@@ -219,7 +266,7 @@ if (!gotLock) {
 
     registerIpcHandlers(storage, usageStore, pythonRuntime, mcpManager, subAgentManager, notifyUser)
     mainWindow = createMainWindow(storage)
-    createAppTray(storage)
+    refreshTrayMenu = createAppTray(storage, subAgentManager)
 
     app.on('activate', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
