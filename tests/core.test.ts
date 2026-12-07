@@ -1,3 +1,4 @@
+import path from 'path'
 import { describe, it, expect } from 'vitest'
 import {
   CONTEXT_LENGTH_PRESETS,
@@ -281,14 +282,27 @@ describe('4-tier Agent control modes & workspace sandbox security', () => {
   })
 
   it('prevents path traversal and out-of-workspace file access', () => {
-    const roots = ['D:\\ArtProject\\Characters', 'C:\\Users\\Demo\\AppData\\LocalLow\\aritsia']
-    expect(isPathInsideAllowedRoots('D:\\ArtProject\\Characters\\hero.psd', roots)).toBe(true)
-    expect(isPathInsideAllowedRoots('D:\\ArtProject\\Characters\\sub\\armor.png', roots)).toBe(true)
+    const baseDir = path.resolve(process.platform === 'win32' ? 'D:\\ArtProject' : '/tmp/ArtProject')
+    const charRoot = path.join(baseDir, 'Characters')
+    const appDataRoot = path.resolve(
+      process.platform === 'win32'
+        ? 'C:\\Users\\Demo\\AppData\\LocalLow\\aritsia'
+        : '/Users/Demo/Library/Application Support/aritsia'
+    )
+    const roots = [charRoot, appDataRoot]
+
+    expect(isPathInsideAllowedRoots(path.join(charRoot, 'hero.psd'), roots)).toBe(true)
+    expect(isPathInsideAllowedRoots(path.join(charRoot, 'sub', 'armor.png'), roots)).toBe(true)
     // Directory traversal must be blocked
-    expect(isPathInsideAllowedRoots('D:\\ArtProject\\Characters\\..\\..\\Windows\\win.ini', roots)).toBe(false)
+    expect(
+      isPathInsideAllowedRoots(path.join(charRoot, '..', '..', 'System', 'secret.ini'), roots)
+    ).toBe(false)
     // Prefix spoofing (Characters2 starts with Characters) must be blocked
-    expect(isPathInsideAllowedRoots('D:\\ArtProject\\Characters2\\secret.psd', roots)).toBe(false)
-    expect(isPathInsideAllowedRoots('C:\\Windows\\System32\\cmd.exe', roots)).toBe(false)
+    expect(isPathInsideAllowedRoots(path.join(baseDir, 'Characters2', 'secret.psd'), roots)).toBe(
+      false
+    )
+    const outsideRoot = path.resolve(process.platform === 'win32' ? 'C:\\Windows\\System32\\cmd.exe' : '/etc/passwd')
+    expect(isPathInsideAllowedRoots(outsideRoot, roots)).toBe(false)
   })
 })
 
