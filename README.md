@@ -10,6 +10,14 @@ Aritsia是一款数位绘画AI辅助工具，旨在解决使用AI服务中转时
 
 在[发行版](https://github.com/Ayathmi/aritsia/releases)页面下载最新的安装包(exe文件)并安装，或下载可移植版(7z)并解压运行。
 
+### 关于macOS
+
+需要在终端执行这条命令：
+
+```bash
+xattr -cr /Applications/Aritsia.app
+```
+
 ### 快速指南
 
 新建一个工作区，开启一段会话或开启一个流以开始工作。
