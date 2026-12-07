@@ -53,56 +53,54 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   if (item.role === 'user') {
     return (
       <div className="flex justify-end animate-ag-fade-up">
-        <div className="max-w-[78%] rounded-[20px] p-1.5 bg-[#15151a] border border-white/[0.08]">
-          <div className="rounded-[14px] bg-[#1b1b21] border border-white/[0.05] px-4 py-2.5 space-y-2.5">
-            {item.attachments && item.attachments.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {item.attachments.map((att) => {
-                  const imgSrc = window.aritsia.toFileUrl(att.selection?.extractedPath || att.path)
-                  return (
-                    <button
-                      key={att.id}
-                      type="button"
-                      onClick={() =>
-                        onOpenImageLightbox(att.selection?.extractedPath || att.path)
-                      }
-                      className="group flex items-center gap-2 p-1.5 pr-2.5 rounded-[11px] bg-[#111115] border border-white/[0.07] hover:border-white/[0.15] transition text-left"
-                    >
-                      <div className="w-9 h-9 rounded-[7px] bg-checkerboard overflow-hidden flex items-center justify-center shrink-0">
-                        {imgSrc ? (
-                          <img
-                            src={imgSrc}
-                            alt={att.name}
-                            className="w-full h-full object-contain"
-                          />
-                        ) : (
-                          <Layers className="w-4 h-4 text-ag-secondary" />
-                        )}
+        <div className="max-w-[78%] rounded-2xl bg-[#18181f] border border-white/[0.08] px-4 py-2.5 space-y-2.5">
+          {item.attachments && item.attachments.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {item.attachments.map((att) => {
+                const imgSrc = window.aritsia.toFileUrl(att.selection?.extractedPath || att.path)
+                return (
+                  <button
+                    key={att.id}
+                    type="button"
+                    onClick={() =>
+                      onOpenImageLightbox(att.selection?.extractedPath || att.path)
+                    }
+                    className="group flex items-center gap-2 p-1.5 pr-2.5 rounded-lg bg-[#111115] border border-white/[0.07] hover:border-white/[0.15] transition text-left"
+                  >
+                    <div className="w-9 h-9 rounded-md bg-checkerboard overflow-hidden flex items-center justify-center shrink-0">
+                      {imgSrc ? (
+                        <img
+                          src={imgSrc}
+                          alt={att.name}
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <Layers className="w-4 h-4 text-ag-secondary" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] text-white truncate max-w-[160px]">
+                        {att.name}
                       </div>
-                      <div className="min-w-0">
-                        <div className="text-[11.5px] text-white truncate max-w-[160px]">
-                          {att.name}
-                        </div>
-                        <div className="text-[10px] text-ag-muted">
-                          {att.width && att.height ? `${att.width}×${att.height}` : att.kind}
-                          {att.is8BitPng ? ' · 8-bit' : ''}
-                        </div>
+                      <div className="text-[10px] text-ag-muted">
+                        {att.width && att.height ? `${att.width}×${att.height}` : att.kind}
+                        {att.is8BitPng ? ' · 8-bit' : ''}
                       </div>
-                    </button>
-                  )
-                })}
-              </div>
-            )}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
 
-            {item.content && (
-              <div
-                onContextMenu={handleContextMenu}
-                className="text-[13.5px] leading-relaxed text-white whitespace-pre-wrap select-text"
-              >
-                {item.content}
-              </div>
-            )}
-          </div>
+          {item.content && (
+            <div
+              onContextMenu={handleContextMenu}
+              className="text-[13.5px] leading-relaxed text-white whitespace-pre-wrap select-text"
+            >
+              {item.content}
+            </div>
+          )}
         </div>
       </div>
     )
@@ -136,78 +134,76 @@ export const MessageItem: React.FC<MessageItemProps> = ({
           ) : null}
         </div>
 
-        {/* Reasoning Accordion — Concentric nested rounded box */}
+        {/* Reasoning Accordion — Single clean rounded box (Item #2) */}
         {(item.reasoning || item.isReasoningActive) && (
-          <div className="rounded-[16px] p-1 bg-[#141418] border border-white/[0.08]">
-            <div className="rounded-[12px] bg-[#0e0e12] border border-white/[0.05] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setReasoningOpen((v) => !v)}
-                className="w-full px-3.5 py-2 flex items-center gap-2 text-[12px] text-ag-secondary hover:text-white transition"
-              >
-                {reasoningOpen ? (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5" />
-                )}
-                <Brain className="w-3.5 h-3.5 text-ag-secondary" />
-                <span>
-                  {item.isReasoningActive
-                    ? t(locale, 'reasoningActive')
-                    : t(locale, 'reasoningTitle')}
-                </span>
-                {item.isReasoningActive && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-ag-pulse ml-1" />
-                )}
-              </button>
-              {reasoningOpen && item.reasoning && (
-                <div
-                  onContextMenu={handleContextMenu}
-                  className="px-4 pb-3 pt-1 text-[12.5px] leading-relaxed text-ag-secondary whitespace-pre-wrap border-t border-white/[0.06] select-text"
-                >
-                  {item.reasoning}
-                </div>
+          <div className="rounded-xl bg-[#111216] border border-white/[0.08] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setReasoningOpen((v) => !v)}
+              className="w-full px-3.5 py-2 flex items-center gap-2 text-[12px] text-ag-secondary hover:text-white transition"
+            >
+              {reasoningOpen ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
               )}
-            </div>
+              <Brain className="w-3.5 h-3.5 text-ag-secondary" />
+              <span>
+                {item.isReasoningActive
+                  ? t(locale, 'reasoningActive')
+                  : t(locale, 'reasoningTitle')}
+              </span>
+              {item.isReasoningActive && (
+                <span className="w-1.5 h-1.5 rounded-full bg-white animate-ag-pulse ml-1" />
+              )}
+            </button>
+            {reasoningOpen && item.reasoning && (
+              <div
+                onContextMenu={handleContextMenu}
+                className="px-4 pb-3 pt-1 text-[12.5px] leading-relaxed text-ag-secondary whitespace-pre-wrap border-t border-white/[0.06] select-text"
+              >
+                {item.reasoning}
+              </div>
+            )}
           </div>
         )}
 
-        {/* Safe Agent Tool Activity Cards */}
+        {/* Safe Agent Tool Activity Cards — Single clean rounded row */}
         {item.toolCalls && item.toolCalls.length > 0 && (
           <div className="space-y-1.5">
             {item.toolCalls.map((tc) => {
-              const labelKey = `tool_${tc.name}` as TranslationKey
-              const toolLabel = t(locale, labelKey)
+              const isExternalMcp = tc.name.startsWith('mcp__')
+              const toolLabel = isExternalMcp
+                ? `MCP · ${tc.name.split('__').slice(2).join('__') || tc.name}`
+                : t(locale, `tool_${tc.name}` as TranslationKey)
               return (
                 <div
                   key={tc.id}
-                  className="p-1 rounded-[14px] bg-[#141418] border border-white/[0.08]"
+                  className="px-3 py-2 rounded-xl bg-[#111216] border border-white/[0.08] flex items-center justify-between gap-3 text-[12px]"
                 >
-                  <div className="px-3 py-2 rounded-[10px] bg-[#0e0e12] border border-white/[0.05] flex items-center justify-between gap-3 text-[12px]">
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      {tc.status === 'running' ? (
-                        <Loader2 className="w-3.5 h-3.5 text-ag-accent animate-spin shrink-0" />
-                      ) : tc.status === 'completed' ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      ) : (
-                        <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
-                      )}
-                      <Wrench className="w-3 h-3 text-ag-muted shrink-0" />
-                      <span className="text-white font-medium shrink-0">{toolLabel}</span>
-                      {tc.argsSummary && (
-                        <span className="text-ag-muted truncate">{tc.argsSummary}</span>
-                      )}
-                    </div>
-                    {(tc.resultSummary || tc.error) && (
-                      <span
-                        className={`text-[11px] shrink-0 max-w-[220px] truncate ${
-                          tc.status === 'error' ? 'text-red-300' : 'text-ag-secondary'
-                        }`}
-                      >
-                        {tc.error || tc.resultSummary}
-                      </span>
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    {tc.status === 'running' ? (
+                      <Loader2 className="w-3.5 h-3.5 text-ag-accent animate-spin shrink-0" />
+                    ) : tc.status === 'completed' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                    )}
+                    <Wrench className="w-3 h-3 text-ag-muted shrink-0" />
+                    <span className="text-white font-medium shrink-0">{toolLabel}</span>
+                    {tc.argsSummary && (
+                      <span className="text-ag-muted truncate">{tc.argsSummary}</span>
                     )}
                   </div>
+                  {(tc.resultSummary || tc.error) && (
+                    <span
+                      className={`text-[11px] shrink-0 max-w-[260px] truncate ${
+                        tc.status === 'error' ? 'text-red-300' : 'text-ag-secondary'
+                      }`}
+                    >
+                      {tc.error || tc.resultSummary}
+                    </span>
+                  )}
                 </div>
               )
             })}

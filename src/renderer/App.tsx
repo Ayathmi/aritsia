@@ -9,7 +9,7 @@ import { WorkspaceEmpty } from './components/Workspace/WorkspaceEmpty'
 import { WorkspaceModal } from './components/Workspace/WorkspaceModal'
 import { ConversationView } from './components/Chat/ConversationView'
 import { StatsView } from './components/Stats/StatsView'
-import { SettingsModal } from './components/Settings/SettingsModal'
+import { SettingsView } from './components/Settings/SettingsView'
 
 type OnboardingStep = 'splash' | 'wizard' | 'welcome'
 
@@ -73,9 +73,12 @@ export const App: React.FC = () => {
             )}
           </div>
         </div>
+      ) : mainView === 'settings' ? (
+        /* Full-Screen Settings View with Top-Left Back Button (Item #3) */
+        <div className="flex-1 flex min-h-0 overflow-hidden bg-ag-bg">
+          <SettingsView />
+        </div>
       ) : (
-        /* Signature Antigravity layout: charcoal sidebar seamlessly flowing into outer frame,
-           with main canvas inset as a large rounded pitch-black container! */
         <div className="flex-1 flex min-h-0 overflow-hidden bg-ag-sidebar">
           <Sidebar />
 
@@ -95,14 +98,11 @@ export const App: React.FC = () => {
 
       {/* Global Modals */}
       <WorkspaceModal />
-      <SettingsModal />
 
-      {/* Concentric nested toast */}
+      {/* Clean single-layer toast (Item #2) */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-[60] p-1 rounded-[16px] bg-[#18181d] border border-white/[0.11] shadow-panel animate-ag-fade-up max-w-[420px]">
-          <div className="px-3.5 py-2 rounded-[12px] bg-[#121216] text-[12.5px] text-white">
-            {toastMessage}
-          </div>
+        <div className="fixed bottom-6 right-6 z-[60] px-3.5 py-2 rounded-xl bg-[#18181d] border border-white/[0.12] shadow-panel animate-ag-fade-up max-w-[420px] text-[12.5px] text-white">
+          {toastMessage}
         </div>
       )}
     </div>

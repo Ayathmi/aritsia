@@ -9,8 +9,6 @@ files:
   - build/icon.png
   - package.json
 extraResources:
-  - from: resources/python-runtime.zip
-    to: python-runtime.zip
   - from: python
     to: python
     filter:
@@ -22,6 +20,9 @@ win:
         - x64
   icon: build/icon.ico
   artifactName: Aritsia-Setup-${version}-x64.${ext}
+  extraResources:
+    - from: resources/python-runtime.zip
+      to: python-runtime.zip
 nsis:
   oneClick: false
   perMachine: false
@@ -31,3 +32,33 @@ nsis:
   shortcutName: Aritsia
   include: build/installer.nsh
   deleteAppDataOnUninstall: false
+mac:
+  category: public.app-category.graphics-design
+  icon: build/icon.icns
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  identity: null
+  artifactName: Aritsia-${version}-${arch}.${ext}
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+  extraResources:
+    - from: resources
+      to: .
+      filter:
+        - "python-runtime-mac.tar.gz"
+dmg:
+  title: Aritsia ${version}
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications

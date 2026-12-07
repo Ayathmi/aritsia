@@ -5,6 +5,7 @@ release/
 .vite/
 python-runtime/
 resources/python-runtime.zip
+resources/python-runtime-mac.tar.gz
 *.log
 *.tsbuildinfo
 .DS_Store

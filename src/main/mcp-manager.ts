@@ -1,0 +1,533 @@
+import fs from 'fs'
+import path from 'path'
+import { spawn, execFileSync, type ChildProcessWithoutNullStreams } from 'child_process'
+import type {
+  McpEnvPair,
+  McpServerConfig,
+  McpServerRuntimeState,
+  McpToolInfo,
+  McpUserConfigField
+} from '@shared/types'
+import {
+  flattenMcpArgs,
+  parseRawArgsToPairs,
+  resolveMcpEnv,
+  resolveMcpTemplate
+} from '@shared/mcp-utils'
+
+interface JsonRpcResponse {
+  jsonrpc?: string
+  id?: number | string
+  result?: Record<string, unknown>
+  error?: { code?: number; message?: string }
+}
+
+interface PendingRpc {
+  resolve: (value: Record<string, unknown>) => void
+  reject: (err: Error) => void
+  timer: NodeJS.Timeout
+}
+
+function sanitizeSlug(raw: string, maxLen = 20): string {
+  const cleaned = (raw || 'mcp')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+  return (cleaned || 'mcp').slice(0, maxLen)
+}
+
+export function buildQualifiedMcpToolName(serverId: string, toolName: string): string {
+  const s = sanitizeSlug(serverId, 16)
+  const t = sanitizeSlug(toolName, 40)
+  return `mcp__${s}__${t}`.slice(0, 64)
+}
+
+function extractArchiveToDir(archivePath: string, destDir: string): void {
+  fs.mkdirSync(destDir, { recursive: true })
+  if (process.platform === 'win32') {
+    execFileSync('tar.exe', ['-xf', archivePath, '-C', destDir], {
+      windowsHide: true,
+      timeout: 60_000
+    })
+  } else {
+    try {
+      execFileSync('unzip', ['-oq', archivePath, '-d', destDir], { timeout: 60_000 })
+    } catch {
+      execFileSync('tar', ['-xf', archivePath, '-C', destDir], { timeout: 60_000 })
+    }
+  }
+}
+
+function findManifestDir(rootDir: string): string | null {
+  if (fs.existsSync(path.join(rootDir, 'manifest.json'))) return rootDir
+  try {
+    const entries = fs.readdirSync(rootDir, { withFileTypes: true })
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        const sub = path.join(rootDir, entry.name)
+        if (fs.existsSync(path.join(sub, 'manifest.json'))) return sub
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null
+}
+
+/**
+ * Unpack and parse a standard Anthropic Desktop Extension (.mcpb / .dxt) bundle into McpServerConfig.
+ */
+export function importMcpbBundle(mcpbFilePath: string, storageRoot: string): McpServerConfig {
+  if (!fs.existsSync(mcpbFilePath)) {
+    throw new Error(`MCPB package not found: ${mcpbFilePath}`)
+  }
+
+  const baseName = path.basename(mcpbFilePath, path.extname(mcpbFilePath))
+  const safeName = sanitizeSlug(baseName, 32)
+  const mcpRoot = path.join(storageRoot, 'mcp')
+  const extractDir = path.join(mcpRoot, `${safeName}_${Date.now()}`)
+  extractArchiveToDir(mcpbFilePath, extractDir)
+
+  const manifestDir = findManifestDir(extractDir)
+  if (!manifestDir) {
+    throw new Error('Invalid .mcpb archive: manifest.json not found')
+  }
+
+  const manifestRaw = fs.readFileSync(path.join(manifestDir, 'manifest.json'), 'utf-8')
+  const manifest = JSON.parse(manifestRaw) as Record<string, unknown>
+
+  const name = String(manifest.name || safeName)
+  const displayName = String(manifest.display_name || manifest.name || baseName)
+  const description = typeof manifest.description === 'string' ? manifest.description : ''
+
+  const serverObj = (manifest.server || {}) as Record<string, unknown>
+  const mcpConfig = (serverObj.mcp_config || {}) as Record<string, unknown>
+  const serverType = String(serverObj.type || 'node')
+  const entryPoint = typeof serverObj.entry_point === 'string' ? serverObj.entry_point : ''
+
+  let command = typeof mcpConfig.command === 'string' ? mcpConfig.command : ''
+  if (!command) {
+    if (serverType === 'python') command = process.platform === 'win32' ? 'python' : 'python3'
+    else if (serverType === 'binary' && entryPoint) command = `\${__dirname}/${entryPoint}`
+    else command = 'node'
+  }
+
+  const rawArgs = Array.isArray(mcpConfig.args)
+    ? mcpConfig.args.map((a) => String(a))
+    : entryPoint && serverType !== 'binary'
+      ? [`\${__dirname}/${entryPoint}`]
+      : []
+
+  const args = parseRawArgsToPairs(rawArgs)
+
+  const envObj = (mcpConfig.env || {}) as Record<string, unknown>
+  const env: McpEnvPair[] = Object.entries(envObj).map(([k, v], idx) => ({
+    id: `env_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+    key: k,
+    value: String(v ?? '')
+  }))
+
+  const userConfigSchema: McpUserConfigField[] = []
+  const userConfigValues: Record<string, string> = {}
+  const rawUserConfig = manifest.user_config as Record<string, Record<string, unknown>> | undefined
+  if (rawUserConfig && typeof rawUserConfig === 'object') {
+    for (const [key, field] of Object.entries(rawUserConfig)) {
+      if (!field || typeof field !== 'object') continue
+      const defVal = field.default !== undefined ? String(field.default) : ''
+      userConfigSchema.push({
+        key,
+        type: String(field.type || 'string'),
+        title: String(field.title || key),
+        description: typeof field.description === 'string' ? field.description : undefined,
+        required: Boolean(field.required),
+        sensitive: Boolean(field.sensitive),
+        defaultValue: defVal
+      })
+      userConfigValues[key] = defVal
+    }
+  }
+
+  return {
+    id: `mcp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    displayName,
+    description,
+    enabled: true,
+    source: 'mcpb',
+    bundleDir: manifestDir,
+    command,
+    args,
+    env,
+    userConfigSchema,
+    userConfigValues
+  }
+}
+
+class McpStdioClient {
+  private proc: ChildProcessWithoutNullStreams | null = null
+  private nextId = 1
+  private pending = new Map<number, PendingRpc>()
+  private buffer = ''
+  private stderrTail = ''
+  public tools: McpToolInfo[] = []
+  public connected = false
+  public lastError?: string
+
+  constructor(public config: McpServerConfig) {}
+
+  async connect(): Promise<void> {
+    this.stop()
+    const command = resolveMcpTemplate((this.config.command || '').trim(), this.config)
+    if (!command) {
+      throw new Error('MCP startup command is empty')
+    }
+    const args = flattenMcpArgs(this.config)
+    const extraEnv = resolveMcpEnv(this.config)
+    const cwd =
+      this.config.bundleDir && fs.existsSync(this.config.bundleDir)
+        ? this.config.bundleDir
+        : undefined
+
+    this.proc = spawn(command, args, {
+      cwd,
+      env: { ...process.env, ...extraEnv },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)
+    })
+
+    this.proc.stdout.setEncoding('utf8')
+    this.proc.stderr.setEncoding('utf8')
+
+    this.proc.stdout.on('data', (chunk: string) => {
+      this.handleStdout(chunk)
+    })
+    this.proc.stderr.on('data', (chunk: string) => {
+      this.stderrTail = (this.stderrTail + chunk).slice(-1200)
+    })
+    this.proc.on('error', (err) => {
+      this.lastError = err.message
+      this.connected = false
+      this.rejectAllPending(err)
+    })
+    this.proc.on('exit', (code) => {
+      this.connected = false
+      const msg = `MCP server "${this.config.name}" exited (code=${code ?? 'null'}). ${this.stderrTail.trim()}`.trim()
+      this.lastError = msg
+      this.rejectAllPending(new Error(msg))
+    })
+
+    // 1. JSON-RPC initialize handshake
+    await this.request('initialize', {
+      protocolVersion: '2024-11-05',
+      capabilities: {},
+      clientInfo: { name: 'Aritsia', version: '1.0.3' }
+    })
+
+    // 2. notifications/initialized
+    this.notify('notifications/initialized', {})
+
+    // 3. tools/list
+    const listRes = await this.request('tools/list', {})
+    const rawTools = Array.isArray(listRes.tools)
+      ? (listRes.tools as Array<Record<string, unknown>>)
+      : []
+
+    this.tools = rawTools
+      .filter((t) => t && typeof t.name === 'string')
+      .map((t) => {
+        const rawName = String(t.name)
+        return {
+          serverId: this.config.id,
+          serverName: this.config.displayName || this.config.name,
+          name: rawName,
+          qualifiedName: buildQualifiedMcpToolName(this.config.id, rawName),
+          description: typeof t.description === 'string' ? t.description : '',
+          inputSchema:
+            t.inputSchema && typeof t.inputSchema === 'object'
+              ? (t.inputSchema as Record<string, unknown>)
+              : { type: 'object', properties: {} }
+        }
+      })
+
+    this.connected = true
+    this.lastError = undefined
+  }
+
+  private handleStdout(chunk: string): void {
+    this.buffer += chunk
+    while (true) {
+      // Support both LSP Content-Length framing and newline-delimited JSON-RPC
+      const trimmedStart = this.buffer.trimStart()
+      if (trimmedStart.startsWith('Content-Length:')) {
+        const headerEnd = this.buffer.indexOf('\r\n\r\n')
+        if (headerEnd === -1) break
+        const header = this.buffer.slice(0, headerEnd)
+        const match = header.match(/Content-Length:\s*(\d+)/i)
+        if (!match) {
+          this.buffer = this.buffer.slice(headerEnd + 4)
+          continue
+        }
+        const len = parseInt(match[1], 10)
+        const bodyStart = headerEnd + 4
+        const bufBytes = Buffer.from(this.buffer.slice(bodyStart), 'utf8')
+        if (bufBytes.length < len) break
+        const bodyStr = bufBytes.subarray(0, len).toString('utf8')
+        this.buffer = bufBytes.subarray(len).toString('utf8')
+        this.dispatchMessage(bodyStr)
+        continue
+      }
+
+      const nlIdx = this.buffer.indexOf('\n')
+      if (nlIdx === -1) break
+      const line = this.buffer.slice(0, nlIdx).trim()
+      this.buffer = this.buffer.slice(nlIdx + 1)
+      if (line) {
+        this.dispatchMessage(line)
+      }
+    }
+  }
+
+  private dispatchMessage(raw: string): void {
+    let msg: JsonRpcResponse
+    try {
+      msg = JSON.parse(raw) as JsonRpcResponse
+    } catch {
+      return
+    }
+    if (msg.id === undefined || msg.id === null) return
+    const idNum = Number(msg.id)
+    const entry = this.pending.get(idNum)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    this.pending.delete(idNum)
+    if (msg.error) {
+      entry.reject(new Error(msg.error.message || `MCP error ${msg.error.code ?? ''}`))
+    } else {
+      entry.resolve(msg.result || {})
+    }
+  }
+
+  private notify(method: string, params: Record<string, unknown>): void {
+    if (!this.proc?.stdin.writable) return
+    const payload = JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n'
+    this.proc.stdin.write(payload)
+  }
+
+  request(method: string, params: Record<string, unknown>, timeoutMs = 20_000): Promise<Record<string, unknown>> {
+    if (!this.proc?.stdin.writable) {
+      return Promise.reject(new Error('MCP server process is not running'))
+    }
+    const id = this.nextId++
+    const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`MCP request "${method}" timed out after ${timeoutMs}ms`))
+      }, timeoutMs)
+      this.pending.set(id, { resolve, reject, timer })
+      this.proc!.stdin.write(payload, (err) => {
+        if (err) {
+          clearTimeout(timer)
+          this.pending.delete(id)
+          reject(err)
+        }
+      })
+    })
+  }
+
+  async callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (!this.connected) {
+      await this.connect()
+    }
+    return await this.request('tools/call', { name, arguments: args }, 60_000)
+  }
+
+  private rejectAllPending(err: Error): void {
+    for (const [, p] of this.pending) {
+      clearTimeout(p.timer)
+      p.reject(err)
+    }
+    this.pending.clear()
+  }
+
+  stop(): void {
+    this.connected = false
+    this.rejectAllPending(new Error('MCP client stopped'))
+    if (this.proc) {
+      try {
+        this.proc.kill()
+      } catch {
+        // ignore
+      }
+      this.proc = null
+    }
+  }
+}
+
+export class McpClientManager {
+  private clients = new Map<string, McpStdioClient>()
+  private toolLookup = new Map<string, { serverId: string; rawName: string }>()
+
+  private rebuildToolLookup(): void {
+    this.toolLookup.clear()
+    for (const [serverId, client] of this.clients) {
+      if (!client.connected) continue
+      for (const tool of client.tools) {
+        this.toolLookup.set(tool.qualifiedName, {
+          serverId,
+          rawName: tool.name
+        })
+      }
+    }
+  }
+
+  async syncServers(configs: McpServerConfig[]): Promise<McpServerRuntimeState[]> {
+    const activeIds = new Set(configs.filter((c) => c.enabled).map((c) => c.id))
+
+    // Stop removed or disabled servers
+    for (const [id, client] of Array.from(this.clients.entries())) {
+      if (!activeIds.has(id)) {
+        client.stop()
+        this.clients.delete(id)
+      }
+    }
+
+    // Start or update enabled servers
+    for (const cfg of configs) {
+      if (!cfg.enabled) continue
+      const existing = this.clients.get(cfg.id)
+      const sameSig = existing && JSON.stringify(existing.config) === JSON.stringify(cfg)
+      if (sameSig && existing.connected) {
+        continue
+      }
+      if (existing) existing.stop()
+      const client = new McpStdioClient(cfg)
+      this.clients.set(cfg.id, client)
+      try {
+        await client.connect()
+      } catch (err) {
+        client.lastError = err instanceof Error ? err.message : String(err)
+      }
+    }
+
+    this.rebuildToolLookup()
+    return this.getStates(configs)
+  }
+
+  async testServer(config: McpServerConfig): Promise<McpServerRuntimeState> {
+    const existing = this.clients.get(config.id)
+    if (existing) existing.stop()
+
+    const client = new McpStdioClient(config)
+    if (config.enabled) {
+      this.clients.set(config.id, client)
+    }
+    try {
+      await client.connect()
+      if (!config.enabled) {
+        const tools = [...client.tools]
+        client.stop()
+        return { serverId: config.id, connected: true, tools }
+      }
+      this.rebuildToolLookup()
+      return {
+        serverId: config.id,
+        connected: true,
+        tools: client.tools
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      client.lastError = msg
+      return {
+        serverId: config.id,
+        connected: false,
+        tools: [],
+        error: msg
+      }
+    }
+  }
+
+  getStates(configs?: McpServerConfig[]): McpServerRuntimeState[] {
+    if (configs) {
+      return configs.map((c) => {
+        const client = this.clients.get(c.id)
+        return {
+          serverId: c.id,
+          connected: Boolean(client?.connected),
+          tools: client?.tools || [],
+          error: client?.lastError
+        }
+      })
+    }
+    return Array.from(this.clients.entries()).map(([serverId, client]) => ({
+      serverId,
+      connected: client.connected,
+      tools: client.tools,
+      error: client.lastError
+    }))
+  }
+
+  getAllDiscoveredTools(): McpToolInfo[] {
+    const all: McpToolInfo[] = []
+    for (const client of this.clients.values()) {
+      if (client.connected) {
+        all.push(...client.tools)
+      }
+    }
+    return all
+  }
+
+  hasTool(qualifiedName: string): boolean {
+    return this.toolLookup.has(qualifiedName)
+  }
+
+  async callTool(
+    qualifiedName: string,
+    args: Record<string, unknown>
+  ): Promise<{ ok: boolean; summary: string; payload: Record<string, unknown> }> {
+    const ref = this.toolLookup.get(qualifiedName)
+    if (!ref) {
+      return {
+        ok: false,
+        summary: `MCP tool not found or disconnected: ${qualifiedName}`,
+        payload: { ok: false, error: `MCP tool not found: ${qualifiedName}` }
+      }
+    }
+    const client = this.clients.get(ref.serverId)
+    if (!client) {
+      return {
+        ok: false,
+        summary: `MCP server unavailable for tool ${qualifiedName}`,
+        payload: { ok: false, error: 'MCP server disconnected' }
+      }
+    }
+    const raw = await client.callTool(ref.rawName, args)
+    const contentArr = Array.isArray(raw.content)
+      ? (raw.content as Array<Record<string, unknown>>)
+      : []
+    const textSummary = contentArr
+      .map((c) => (typeof c.text === 'string' ? c.text : ''))
+      .filter(Boolean)
+      .join('\n')
+    const isErr = Boolean(raw.isError)
+    return {
+      ok: !isErr,
+      summary: textSummary.slice(0, 140) || (isErr ? 'MCP tool returned error' : 'MCP tool succeeded'),
+      payload: {
+        ok: !isErr,
+        tool: ref.rawName,
+        content: contentArr,
+        text: textSummary
+      }
+    }
+  }
+
+  stopAll(): void {
+    for (const client of this.clients.values()) {
+      client.stop()
+    }
+    this.clients.clear()
+    this.toolLookup.clear()
+  }
+}

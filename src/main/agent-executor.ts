@@ -15,18 +15,30 @@ import { getAllowedToolNames } from '@shared/agent-tools'
 import type { StorageManager } from './storage'
 import type { UsageStore } from './usage-store'
 import type { PythonRuntimeManager } from './python-runtime'
+import type { McpClientManager } from './mcp-manager'
+import {
+  adobePlaceImage,
+  adobeScreenshot,
+  illustratorDrawShapes,
+  illustratorInspectDocument,
+  photoshopInspectDocument,
+  photoshopModifyLayers,
+  runAdobeJsx
+} from './adobe-bridge'
 import { runImageGenerationWithRetry } from './openai-service'
 
 /**
  * Strictly validates that a candidate file path resides within one of the allowed workspace/session roots.
- * Prevents any directory traversal (e.g. "..\\..\\Windows") outside the workspace sandbox.
+ * Prevents any directory traversal outside the workspace sandbox on Windows, macOS, and Linux.
  */
 export function isPathInsideAllowedRoots(targetPath: string, allowedRoots: string[]): boolean {
   if (!targetPath || allowedRoots.length === 0) return false
-  const resolvedTarget = path.resolve(targetPath).toLowerCase()
+  const normalize = (p: string) =>
+    process.platform === 'linux' ? path.resolve(p) : path.resolve(p).toLowerCase()
+  const resolvedTarget = normalize(targetPath)
   for (const root of allowedRoots) {
     if (!root) continue
-    const resolvedRoot = path.resolve(root).toLowerCase()
+    const resolvedRoot = normalize(root)
     if (resolvedTarget === resolvedRoot) return true
     const withSep = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep
     if (resolvedTarget.startsWith(withSep)) return true
@@ -49,12 +61,14 @@ export interface AgentToolContext {
   }
   settings: AppSettings
   history: TimelineItem[]
+  primaryPsdPath?: string
   currentGoal: IterationGoal | null
   generatedDir: string
   signal: AbortSignal
   storage: StorageManager
   usageStore: UsageStore
   python: PythonRuntimeManager
+  mcpManager?: McpClientManager
   emitText: (ev: TextStreamEvent) => void
   /** Counter of image generations executed in this user turn (guards Tier 3 to 1 round per review) */
   generatedCountThisTurn: number
@@ -77,6 +91,39 @@ function collectLatestReferenceAttachments(history: TimelineItem[]): AttachmentI
   return []
 }
 
+function findLatestSourcePsdPath(
+  primaryPsdPath: string | undefined,
+  attachments: AttachmentItem[],
+  history: TimelineItem[]
+): string | null {
+  if (primaryPsdPath && primaryPsdPath.toLowerCase().endsWith('.psd') && fs.existsSync(primaryPsdPath)) {
+    return primaryPsdPath
+  }
+  for (const att of attachments) {
+    if (att.sourcePath?.toLowerCase().endsWith('.psd') && fs.existsSync(att.sourcePath)) {
+      return att.sourcePath
+    }
+    if (att.path?.toLowerCase().endsWith('.psd') && fs.existsSync(att.path)) {
+      return att.path
+    }
+  }
+  for (let i = history.length - 1; i >= 0; i--) {
+    const it = history[i]
+    if (it.sourcePsdPath?.toLowerCase().endsWith('.psd') && fs.existsSync(it.sourcePsdPath)) {
+      return it.sourcePsdPath
+    }
+    for (const att of it.attachments || []) {
+      if (att.sourcePath?.toLowerCase().endsWith('.psd') && fs.existsSync(att.sourcePath)) {
+        return att.sourcePath
+      }
+      if (att.path?.toLowerCase().endsWith('.psd') && fs.existsSync(att.path)) {
+        return att.path
+      }
+    }
+  }
+  return null
+}
+
 function summarizeArgs(name: string, args: Record<string, unknown>): string {
   if (name === 'prepare_image_prompt' || name === 'generate_image') {
     const p = String(args.prompt || '').trim()
@@ -91,6 +138,19 @@ function summarizeArgs(name: string, args: Record<string, unknown>): string {
   if (name === 'list_workspace_files') {
     return args.query ? `filter: ${String(args.query)}` : '*'
   }
+  if (name === 'adobe_run_jsx' || name === 'adobe_screenshot') {
+    return String(args.app || 'photoshop')
+  }
+  if (name === 'adobe_place_image') {
+    return `${String(args.app || 'photoshop')} · ${path.basename(String(args.image_path || ''))}`
+  }
+  if (name === 'illustrator_draw_shapes') {
+    const n = Array.isArray(args.shapes) ? args.shapes.length : 0
+    return `${String(args.layer_name || 'Aritsia Shapes')} (${n})`
+  }
+  if (name === 'photoshop_modify_layers') {
+    return `${String(args.action || '')}${args.layer_name ? ` · ${String(args.layer_name)}` : ''}`
+  }
   return ''
 }
 
@@ -100,8 +160,13 @@ export async function executeSafeAgentTool(
   rawArgs: string,
   ctx: AgentToolContext
 ): Promise<ToolExecutionOutput> {
-  const allowed = getAllowedToolNames(ctx.controlMode)
-  if (!allowed.includes(toolName)) {
+  const allowed = getAllowedToolNames(ctx.controlMode, {
+    enableAdobeTools: ctx.settings.enableAdobeTools ?? true
+  })
+  const isExternalMcp =
+    ctx.controlMode !== 'read_only' && Boolean(ctx.mcpManager?.hasTool(toolName))
+
+  if (!allowed.includes(toolName) && !isExternalMcp) {
     const errMsg = `Permission denied: tool "${toolName}" is not permitted in control mode "${ctx.controlMode}".`
     return { ok: false, summary: errMsg, payload: { ok: false, error: errMsg } }
   }
@@ -468,6 +533,41 @@ export async function executeSafeAgentTool(
           })
         }
 
+        // Item #12: In Auto-Generate mode, automatically merge into a new non-destructive PSD copy when a source PSD is linked
+        let autoMergedPsdPath: string | undefined
+        if (
+          ctx.controlMode === 'auto_generate' &&
+          (ctx.settings.autoMergePsdInAutoMode ?? true) &&
+          images.length > 0
+        ) {
+          const sourcePsd = findLatestSourcePsdPath(
+            ctx.primaryPsdPath,
+            sourceAttachments,
+            ctx.history
+          )
+          if (sourcePsd) {
+            try {
+              const psdDir = path.dirname(sourcePsd)
+              const stem = path.basename(sourcePsd, path.extname(sourcePsd))
+              const d = new Date()
+              const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`
+              const targetPsdPath = path.join(psdDir, `${stem}_aritsia_${stamp}.psd`)
+              const mergeRes = await ctx.python.call<{ outputPath?: string }>('merge_image_into_psd', {
+                source_psd_path: sourcePsd,
+                image_path: images[0].path,
+                target_psd_path: targetPsdPath,
+                mode: 'save_as',
+                layer_name: 'Aritsia Auto',
+                placement: 'fit_canvas',
+                opacity: 255
+              })
+              autoMergedPsdPath = mergeRes?.outputPath || targetPsdPath
+            } catch {
+              // Non-fatal: still deliver generated images even if PSD merge encounters an issue
+            }
+          }
+        }
+
         ctx.emitText({
           requestId: ctx.requestId,
           sessionId: ctx.sessionId,
@@ -478,20 +578,23 @@ export async function executeSafeAgentTool(
             model: genParams.model,
             images,
             params: genParams,
-            iterationRound
+            iterationRound,
+            autoMergedPsdPath
           }
         })
 
         output = {
           ok: true,
-          summary: `${images.length} image(s) · ${genParams.model}${iterationRound ? ` · R${iterationRound}` : ''}`,
+          summary: `${images.length} image(s) · ${genParams.model}${iterationRound ? ` · R${iterationRound}` : ''}${autoMergedPsdPath ? ` · PSD: ${path.basename(autoMergedPsdPath)}` : ''}`,
           payload: {
             ok: true,
             model: genParams.model,
             imageCount: images.length,
             iterationRound,
+            autoMergedPsdPath,
             images: images.map((im) => ({
               fileName: path.basename(im.path),
+              path: im.path,
               width: im.width,
               height: im.height,
               revisedPrompt: im.revisedPrompt
@@ -499,10 +602,103 @@ export async function executeSafeAgentTool(
             instruction:
               ctx.controlMode === 'accelerate'
                 ? `Round ${iterationRound} image has been delivered to the user for review. Summarize this round briefly and wait for user review feedback or "End Iteration".`
-                : 'The generated image has been displayed to the user in the timeline. Summarize briefly.'
+                : autoMergedPsdPath
+                  ? `The generated image has been displayed and automatically merged into a new PSD copy: ${autoMergedPsdPath}. Summarize briefly.`
+                  : 'The generated image has been displayed to the user in the timeline. Summarize briefly.'
           }
         }
       }
+    } else if (toolName === 'adobe_run_jsx') {
+      const appTarget = args.app === 'illustrator' ? 'illustrator' : 'photoshop'
+      const script = String(args.script || '').trim()
+      if (!script) throw new Error('script is required')
+      const res = await runAdobeJsx(appTarget, script)
+      output = {
+        ok: res.ok,
+        summary: res.ok ? `JSX ok (${appTarget})` : res.error || 'JSX failed',
+        payload: { ok: res.ok, app: appTarget, data: res.data, error: res.error }
+      }
+    } else if (toolName === 'adobe_screenshot') {
+      const appTarget = args.app === 'illustrator' ? 'illustrator' : 'photoshop'
+      const maxDim =
+        typeof args.max_dimension === 'number' && Number.isFinite(args.max_dimension)
+          ? Math.round(args.max_dimension)
+          : 1280
+      const res = await adobeScreenshot(appTarget, ctx.generatedDir, maxDim)
+      output = {
+        ok: res.ok,
+        summary: res.ok
+          ? `${appTarget} snapshot ${res.width || '?'}×${res.height || '?'}`
+          : res.error || 'Screenshot failed',
+        payload: {
+          ok: res.ok,
+          app: appTarget,
+          imagePath: res.imagePath,
+          width: res.width,
+          height: res.height,
+          error: res.error
+        }
+      }
+    } else if (toolName === 'illustrator_inspect_document') {
+      const maxItems =
+        typeof args.max_items_per_layer === 'number' ? Math.round(args.max_items_per_layer) : 50
+      const res = await illustratorInspectDocument(maxItems)
+      output = {
+        ok: res.ok,
+        summary: res.ok ? 'Inspected Illustrator document' : res.error || 'Inspect failed',
+        payload: { ok: res.ok, document: res.data, error: res.error }
+      }
+    } else if (toolName === 'illustrator_draw_shapes') {
+      const layerName = typeof args.layer_name === 'string' ? args.layer_name : undefined
+      const shapes = Array.isArray(args.shapes)
+        ? (args.shapes as Array<Record<string, unknown>>)
+        : []
+      const res = await illustratorDrawShapes(layerName, shapes)
+      output = {
+        ok: res.ok,
+        summary: res.ok ? `Drew ${shapes.length} shape(s) in Illustrator` : res.error || 'Draw failed',
+        payload: { ok: res.ok, data: res.data, error: res.error }
+      }
+    } else if (toolName === 'photoshop_inspect_document') {
+      const maxDepth = typeof args.max_depth === 'number' ? Math.round(args.max_depth) : 6
+      const res = await photoshopInspectDocument(maxDepth)
+      output = {
+        ok: res.ok,
+        summary: res.ok ? 'Inspected Photoshop document' : res.error || 'Inspect failed',
+        payload: { ok: res.ok, document: res.data, error: res.error }
+      }
+    } else if (toolName === 'photoshop_modify_layers') {
+      const res = await photoshopModifyLayers(args)
+      output = {
+        ok: res.ok,
+        summary: res.ok ? `Photoshop: ${String(args.action || 'modified')}` : res.error || 'Modify failed',
+        payload: { ok: res.ok, data: res.data, error: res.error }
+      }
+    } else if (toolName === 'adobe_place_image') {
+      const appTarget = args.app === 'illustrator' ? 'illustrator' : 'photoshop'
+      const requestedPath = String(args.image_path || '').trim()
+      if (!requestedPath) throw new Error('image_path is required')
+      const candidatePath = path.isAbsolute(requestedPath)
+        ? requestedPath
+        : path.resolve(ws?.primaryFolder || '', requestedPath)
+      if (!isPathInsideAllowedRoots(candidatePath, allowedRoots)) {
+        throw new Error('Access denied: image_path is outside allowed workspace/generated roots.')
+      }
+      const res = await adobePlaceImage(
+        appTarget,
+        candidatePath,
+        typeof args.layer_name === 'string' ? args.layer_name : undefined,
+        args.fit_canvas !== false
+      )
+      output = {
+        ok: res.ok,
+        summary: res.ok
+          ? `Placed ${path.basename(candidatePath)} in ${appTarget}`
+          : res.error || 'Place failed',
+        payload: { ok: res.ok, data: res.data, error: res.error }
+      }
+    } else if (isExternalMcp && ctx.mcpManager) {
+      output = await ctx.mcpManager.callTool(toolName, args)
     } else {
       throw new Error(`Unknown tool: ${toolName}`)
     }

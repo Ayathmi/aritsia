@@ -28,15 +28,61 @@ export class PythonRuntimeManager {
     return app.getAppPath()
   }
 
-  private getRuntimeDir(): string {
-    return path.join(this.getInstallDir(), 'python-runtime')
+  private getRuntimeDirsToCheck(): string[] {
+    const dirs: string[] = []
+    if (app.isPackaged) {
+      // Pre-unpacked directory inside resources (ideal for macOS .app bundles)
+      dirs.push(path.join(process.resourcesPath, 'python-runtime'))
+      // Alongside executable (Windows NSIS extraction target)
+      dirs.push(path.join(this.getInstallDir(), 'python-runtime'))
+      // Writable fallback for read-only app bundles (e.g., /Applications/Aritsia.app on macOS)
+      dirs.push(path.join(app.getPath('userData'), 'python-runtime'))
+    } else {
+      dirs.push(path.join(app.getAppPath(), 'python-runtime'))
+    }
+    return dirs
   }
 
-  private getBundledArchivePath(): string {
-    if (app.isPackaged) {
-      return path.join(process.resourcesPath, 'python-runtime.zip')
+  private getExtractionTargetDir(): string {
+    if (!app.isPackaged) {
+      return path.join(app.getAppPath(), 'python-runtime')
     }
-    return path.join(app.getAppPath(), 'resources', 'python-runtime.zip')
+    if (process.platform === 'win32') {
+      return path.join(this.getInstallDir(), 'python-runtime')
+    }
+    // On macOS / Linux, extract to writable userData so read-only /Applications mounts never fail
+    return path.join(app.getPath('userData'), 'python-runtime')
+  }
+
+  private findPythonInDir(runtimeDir: string): string | null {
+    const candidates =
+      process.platform === 'win32'
+        ? [path.join(runtimeDir, 'python.exe')]
+        : [
+            path.join(runtimeDir, 'bin', 'python3'),
+            path.join(runtimeDir, 'bin', 'python'),
+            path.join(runtimeDir, 'python', 'bin', 'python3'),
+            path.join(runtimeDir, 'python3'),
+            path.join(runtimeDir, 'python')
+          ]
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c
+    }
+    return null
+  }
+
+  private getBundledArchivePaths(): string[] {
+    const base = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources')
+    if (process.platform === 'darwin') {
+      return [
+        path.join(base, 'python-runtime-mac.tar.gz'),
+        path.join(base, 'python-runtime.tar.gz')
+      ]
+    }
+    return [
+      path.join(base, 'python-runtime.zip'),
+      path.join(base, 'python-runtime.tar.gz')
+    ]
   }
 
   private getWorkerScriptPath(): string {
@@ -51,34 +97,51 @@ export class PythonRuntimeManager {
   }
 
   /**
-   * Ensures the offline bundled Python environment is extracted under <installDir>/python-runtime.
-   * Never downloads anything from the network at runtime.
+   * Ensures the offline bundled Python environment is ready across Windows & macOS/Linux.
+   * Never downloads Python over the network at runtime.
    */
   public ensureExtracted(): string {
-    const runtimeDir = this.getRuntimeDir()
-    const pythonExe = path.join(runtimeDir, 'python.exe')
-    if (fs.existsSync(pythonExe)) {
-      return pythonExe
+    for (const dir of this.getRuntimeDirsToCheck()) {
+      const found = this.findPythonInDir(dir)
+      if (found) return found
     }
 
-    const archivePath = this.getBundledArchivePath()
-    if (!fs.existsSync(archivePath)) {
-      throw new Error(
-        `Offline Python runtime not found at ${pythonExe} and bundled archive missing at ${archivePath}`
-      )
+    const archivePath = this.getBundledArchivePaths().find((p) => fs.existsSync(p))
+    if (archivePath) {
+      const targetDir = this.getExtractionTargetDir()
+      fs.mkdirSync(targetDir, { recursive: true })
+
+      if (process.platform === 'win32') {
+        execFileSync('tar.exe', ['-xf', archivePath, '-C', targetDir], {
+          windowsHide: true,
+          timeout: 180_000
+        })
+      } else if (archivePath.endsWith('.zip')) {
+        try {
+          execFileSync('unzip', ['-oq', archivePath, '-d', targetDir], { timeout: 180_000 })
+        } catch {
+          execFileSync('tar', ['-xf', archivePath, '-C', targetDir], { timeout: 180_000 })
+        }
+      } else {
+        execFileSync('tar', ['-xzf', archivePath, '-C', targetDir], { timeout: 180_000 })
+      }
+
+      const extractedExe = this.findPythonInDir(targetDir)
+      if (extractedExe) return extractedExe
     }
 
-    fs.mkdirSync(runtimeDir, { recursive: true })
-    // Windows 10/11 includes bsdtar (tar.exe) capable of extracting zip archives offline
-    execFileSync('tar.exe', ['-xf', archivePath, '-C', runtimeDir], {
-      windowsHide: true,
-      timeout: 120_000
-    })
-
-    if (!fs.existsSync(pythonExe)) {
-      throw new Error(`Python extraction completed but python.exe not found in ${runtimeDir}`)
+    // Fallback on macOS/Linux when running without a bundled native runtime archive
+    if (process.platform !== 'win32') {
+      const sysCandidates = ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3']
+      for (const candidate of sysCandidates) {
+        if (fs.existsSync(candidate)) return candidate
+      }
+      return 'python3'
     }
-    return pythonExe
+
+    throw new Error(
+      `Offline Python runtime not found in ${this.getRuntimeDirsToCheck().join(', ')}`
+    )
   }
 
   public async start(): Promise<PythonRuntimeStatus> {

@@ -156,11 +156,10 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
 
   return (
     <div
-      className="w-[354px] bg-[#16161b] border border-white/[0.11] rounded-[20px] shadow-panel p-2 z-50 animate-ag-fade-up"
+      className="w-[348px] bg-[#16161b] border border-white/[0.11] rounded-2xl shadow-panel p-3.5 z-50 animate-ag-fade-up"
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="rounded-[13px] bg-[#0e0e12] border border-white/[0.06] p-3">
-        <div className="flex items-center justify-between mb-2">
+      <div className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-white">
             <Layers className="w-3.5 h-3.5 text-ag-secondary" />
             <span>{t(locale, 'psdLayersTitle')}</span>
@@ -225,6 +224,5 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
           </button>
         </div>
       </div>
-    </div>
   )
 }

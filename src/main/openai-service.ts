@@ -9,11 +9,17 @@ import type {
   ImageGenEvent,
   ImageGenerationParams,
   IterationGoal,
+  McpToolInfo,
   TextStreamEvent,
   TimelineItem,
   TokenUsageInfo
 } from '@shared/types'
-import { normalizeBaseUrl, resolveModelProfile } from '@shared/models'
+import {
+  getDefaultImageBaseUrl,
+  normalizeBaseUrl,
+  OFFICIAL_OPENAI_BASE_URL,
+  resolveModelProfile
+} from '@shared/models'
 import {
   buildModeSystemInstruction,
   getChatCompletionsTools,
@@ -93,8 +99,11 @@ export interface FetchModelsResult {
   all: string[]
 }
 
-export async function fetchOpenAIModels(config: ApiEndpointConfig): Promise<FetchModelsResult> {
-  const baseUrl = normalizeBaseUrl(config.useCustomBaseUrl, config.customBaseUrl)
+export async function fetchOpenAIModels(
+  config: ApiEndpointConfig,
+  fallbackBaseUrl: string = OFFICIAL_OPENAI_BASE_URL
+): Promise<FetchModelsResult> {
+  const baseUrl = normalizeBaseUrl(config.useCustomBaseUrl, config.customBaseUrl, fallbackBaseUrl)
   const key = config.apiKey.trim()
   if (!key) {
     throw new Error('API key is empty')
@@ -112,16 +121,35 @@ export async function fetchOpenAIModels(config: ApiEndpointConfig): Promise<Fetc
     throw new Error(await parseErrorResponse(res))
   }
 
-  const json = (await res.json()) as { data?: Array<{ id: string }> }
-  const ids = (json.data || []).map((m) => m.id).filter(Boolean)
+  const json = (await res.json()) as {
+    data?: Array<{ id?: string; model?: string } | string>
+    models?: Array<{ id?: string; name?: string } | string>
+  }
+  const rawList = Array.isArray(json.data)
+    ? json.data
+    : Array.isArray(json.models)
+      ? json.models
+      : Array.isArray(json)
+        ? (json as Array<unknown>)
+        : []
+  const ids = rawList
+    .map((m) => {
+      if (typeof m === 'string') return m
+      if (m && typeof m === 'object') {
+        const obj = m as Record<string, unknown>
+        return String(obj.id || obj.model || obj.name || '')
+      }
+      return ''
+    })
+    .filter(Boolean)
   return { all: ids }
 }
 
 const ART_SYSTEM_PROMPT = `You are Aritsia, a professional game art AI co-pilot embedded in a desktop art studio client.
 Help artists analyze PSD layers, sketches, color palettes, lighting, anatomy, silhouette, materials, and game-ready compositions.
-When drafting prompts for OpenAI image generation models (like gpt-image-1 / gpt-image-1.5), provide clear, detailed, well-structured visual prompts (subject, pose, framing, lighting, palette, rendering style, clean edges/transparency when requested) so the artist can right-click and extract the prompt directly into Image Generation mode.`
+When drafting prompts for image generation models (such as GPT-Image, Doubao Seedream, Bailian Wan, or SCNet models), provide clear, detailed, well-structured visual prompts (subject, pose, framing, lighting, palette, rendering style, clean edges/transparency when requested) so the artist or automated tools can execute them directly.`
 
-function resolveEffectiveTextConfig(settings: AppSettings) {
+export function resolveEffectiveTextConfig(settings: AppSettings) {
   return {
     apiKey: settings.textApi.apiKey.trim(),
     apiType: settings.textApi.apiType,
@@ -129,14 +157,23 @@ function resolveEffectiveTextConfig(settings: AppSettings) {
   }
 }
 
-function resolveEffectiveImageConfig(settings: AppSettings) {
+export function resolveEffectiveImageConfig(settings: AppSettings) {
+  const defaultProviderUrl = getDefaultImageBaseUrl(settings.imageApi.apiType)
   const apiKey = settings.useSameApiKey
     ? settings.textApi.apiKey.trim()
     : settings.imageApi.apiKey.trim()
+  // Item #1: When "Use Text Model API Key" is enabled, synchronize custom Base URL settings too
+  const useCustomBaseUrl = settings.useSameApiKey
+    ? settings.textApi.useCustomBaseUrl
+    : settings.imageApi.useCustomBaseUrl
+  const customBaseUrl = settings.useSameApiKey
+    ? settings.textApi.customBaseUrl
+    : settings.imageApi.customBaseUrl
+
   return {
     apiKey,
     apiType: settings.imageApi.apiType,
-    baseUrl: normalizeBaseUrl(settings.imageApi.useCustomBaseUrl, settings.imageApi.customBaseUrl)
+    baseUrl: normalizeBaseUrl(useCustomBaseUrl, customBaseUrl, defaultProviderUrl)
   }
 }
 
@@ -167,6 +204,7 @@ export interface StreamTextParams {
   reasoningEffort?: string
   controlMode?: ControlMode
   activeGoal?: IterationGoal | null
+  mcpTools?: McpToolInfo[]
   history: TimelineItem[]
   generatedDir: string
   signal: AbortSignal
@@ -271,8 +309,11 @@ async function executeResponsesTextStream(
   }
 
   const profile = resolveModelProfile(params.model, params.settings.modelProfiles)
-  const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? 'medium').trim()
-  const tools = getResponsesApiTools(mode)
+  const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? '').trim()
+  const tools = getResponsesApiTools(mode, {
+    enableAdobeTools: params.settings.enableAdobeTools ?? true,
+    mcpTools: params.mcpTools
+  })
 
   params.emit({
     requestId: params.requestId,
@@ -292,7 +333,7 @@ async function executeResponsesTextStream(
   let totalOutputTokens = 0
   let totalReasoningTokens = 0
 
-  const MAX_TOOL_ROUNDS = 6
+  const MAX_TOOL_ROUNDS = 10
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     const body: Record<string, unknown> = {
@@ -633,8 +674,11 @@ async function executeChatCompletionsStream(
   }
 
   const profile = resolveModelProfile(params.model, params.settings.modelProfiles)
-  const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? 'medium').trim()
-  const tools = getChatCompletionsTools(mode)
+  const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? '').trim()
+  const tools = getChatCompletionsTools(mode, {
+    enableAdobeTools: params.settings.enableAdobeTools ?? true,
+    mcpTools: params.mcpTools
+  })
 
   params.emit({
     requestId: params.requestId,
@@ -652,7 +696,7 @@ async function executeChatCompletionsStream(
   let totalOutputTokens = 0
   let totalReasoningTokens = 0
 
-  const MAX_TOOL_ROUNDS = 6
+  const MAX_TOOL_ROUNDS = 10
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     const body: Record<string, unknown> = {
@@ -909,10 +953,19 @@ export async function runImageGenerationWithRetry(
 
   const { result } = await withAutoRetry(
     async () => {
-      if (cfg.apiType === 'responses') {
-        return await executeResponsesImageGeneration(req, cfg.baseUrl, cfg.apiKey)
+      switch (cfg.apiType) {
+        case 'responses':
+          return await executeResponsesImageGeneration(req, cfg.baseUrl, cfg.apiKey)
+        case 'volcengine':
+          return await executeVolcengineImageGeneration(req, cfg.baseUrl, cfg.apiKey)
+        case 'bailian':
+          return await executeBailianImageGeneration(req, cfg.baseUrl, cfg.apiKey)
+        case 'scnet':
+          return await executeScnetImageGeneration(req, cfg.baseUrl, cfg.apiKey)
+        case 'images':
+        default:
+          return await executeImagesApiGeneration(req, cfg.baseUrl, cfg.apiKey)
       }
-      return await executeImagesApiGeneration(req, cfg.baseUrl, cfg.apiKey)
     },
     {
       signal: req.signal,
@@ -1153,4 +1206,363 @@ async function executeResponsesImageGeneration(
     throw new Error('Responses API completed without returning an image_generation_call result')
   }
   return results
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function collectValidAttachmentDataUris(attachments?: AttachmentItem[]): string[] {
+  const uris: string[] = []
+  for (const att of attachments || []) {
+    const p =
+      att.selection?.submissionMode === 'inpaint_mask'
+        ? att.path
+        : att.selection?.extractedPath || att.path
+    if (p && fs.existsSync(p)) {
+      uris.push(fileToDataUri(p))
+    }
+  }
+  return uris
+}
+
+async function extractImagesFromGenericResponse(
+  json: Record<string, unknown>,
+  generatedDir: string,
+  signal?: AbortSignal
+): Promise<GeneratedImageItem[]> {
+  const candidates: Array<{ url?: string; b64?: string; revisedPrompt?: string }> = []
+
+  // 1. OpenAI / Volcengine style: { data: [{ url, b64_json, revised_prompt }] }
+  if (Array.isArray(json.data)) {
+    for (const item of json.data as Array<Record<string, unknown>>) {
+      if (!item || typeof item !== 'object') continue
+      candidates.push({
+        url: typeof item.url === 'string' ? item.url : undefined,
+        b64: typeof item.b64_json === 'string' ? item.b64_json : undefined,
+        revisedPrompt: typeof item.revised_prompt === 'string' ? item.revised_prompt : undefined
+      })
+    }
+  }
+
+  // 2. DashScope / SCNet style: { output: { results, choices, image_url } }
+  const output = json.output as Record<string, unknown> | undefined
+  if (output && typeof output === 'object') {
+    if (Array.isArray(output.results)) {
+      for (const r of output.results as Array<Record<string, unknown>>) {
+        if (!r || typeof r !== 'object') continue
+        candidates.push({
+          url: typeof r.url === 'string' ? r.url : typeof r.image_url === 'string' ? r.image_url : undefined,
+          b64: typeof r.b64_json === 'string' ? r.b64_json : typeof r.b64 === 'string' ? r.b64 : undefined,
+          revisedPrompt: typeof r.actual_prompt === 'string' ? r.actual_prompt : undefined
+        })
+      }
+    }
+    if (Array.isArray(output.choices)) {
+      for (const ch of output.choices as Array<Record<string, unknown>>) {
+        const msg = ch?.message as Record<string, unknown> | undefined
+        const content = msg?.content
+        if (Array.isArray(content)) {
+          for (const part of content as Array<Record<string, unknown>>) {
+            if (typeof part?.image === 'string') {
+              candidates.push({ url: part.image })
+            } else if (typeof part?.image_url === 'string') {
+              candidates.push({ url: part.image_url })
+            }
+          }
+        }
+      }
+    }
+    if (typeof output.image_url === 'string') {
+      candidates.push({ url: output.image_url })
+    }
+    if (typeof output.url === 'string') {
+      candidates.push({ url: output.url })
+    }
+  }
+
+  const saved: GeneratedImageItem[] = []
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i]
+    let savedPath: string | null = null
+    if (c.b64) {
+      savedPath = saveBase64Image(c.b64, generatedDir, 'gen')
+    } else if (c.url) {
+      if (c.url.startsWith('data:')) {
+        savedPath = saveBase64Image(c.url, generatedDir, 'gen')
+      } else {
+        savedPath = await downloadImageToFile(c.url, generatedDir, signal)
+      }
+    }
+    if (savedPath) {
+      saved.push({
+        id: `img_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+        path: savedPath,
+        revisedPrompt: c.revisedPrompt
+      })
+    }
+  }
+  return saved
+}
+
+/**
+ * Volcengine Ark Image Generation (Doubao Seedream / Seedance):
+ * POST {baseUrl}/images/generations (default https://ark.cn-beijing.volces.com/api/v3/images/generations)
+ */
+async function executeVolcengineImageGeneration(
+  req: GenerateImagesParams,
+  baseUrl: string,
+  apiKey: string
+): Promise<GeneratedImageItem[]> {
+  const { params, generatedDir, signal } = req
+  const targetCount = Math.max(1, Math.min(10, params.n || 1))
+  const refUris = collectValidAttachmentDataUris(params.attachments)
+  const out: GeneratedImageItem[] = []
+
+  // Some Seedream models return 1 image per request; loop cleanly until targetCount is met
+  let remaining = targetCount
+  let guard = 0
+  while (remaining > 0 && guard < targetCount) {
+    guard++
+    const body: Record<string, unknown> = {
+      model: params.model,
+      prompt: params.prompt,
+      response_format: 'url'
+    }
+    if (params.size && params.size !== 'auto') {
+      body.size = params.size
+    }
+    if (refUris.length === 1) {
+      body.image = refUris[0]
+    } else if (refUris.length > 1) {
+      body.image = refUris
+    }
+
+    const res = await fetch(`${baseUrl}/images/generations`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body),
+      signal
+    })
+
+    if (!res.ok) {
+      throw new Error(await parseErrorResponse(res))
+    }
+
+    const json = (await res.json()) as Record<string, unknown>
+    const batch = await extractImagesFromGenericResponse(json, generatedDir, signal)
+    if (batch.length === 0) {
+      throw new Error('Volcengine Ark returned no image data')
+    }
+    out.push(...batch)
+    remaining = targetCount - out.length
+  }
+
+  return out.slice(0, targetCount)
+}
+
+/**
+ * Alibaba Cloud Bailian (DashScope) Image Generation (Wan / Wanx / HappyHorse / Qwen-Image):
+ * - Multimodal sync/async endpoint: {baseUrl}/services/aigc/multimodal-generation/generation
+ * - Text-to-image async endpoint:   {baseUrl}/services/aigc/text2image/image-synthesis
+ * - Task polling endpoint:          {baseUrl}/tasks/{task_id}
+ */
+async function executeBailianImageGeneration(
+  req: GenerateImagesParams,
+  baseUrl: string,
+  apiKey: string
+): Promise<GeneratedImageItem[]> {
+  const { params, generatedDir, signal } = req
+  const refUris = collectValidAttachmentDataUris(params.attachments)
+  const modelLower = (params.model || '').toLowerCase()
+  const useMultimodal =
+    refUris.length > 0 ||
+    modelLower.includes('wan2.6-image') ||
+    modelLower.includes('wan2.7-image') ||
+    modelLower.includes('qwen-image')
+
+  const parameters: Record<string, unknown> = {
+    n: Math.max(1, Math.min(4, params.n || 1))
+  }
+  if (params.size && params.size !== 'auto') {
+    // DashScope uses W*H format (e.g. 1024*1024)
+    parameters.size = params.size.replace(/x/i, '*')
+  }
+
+  let endpoint: string
+  let body: Record<string, unknown>
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json'
+  }
+
+  if (useMultimodal) {
+    endpoint = `${baseUrl}/services/aigc/multimodal-generation/generation`
+    const contentParts: Array<Record<string, unknown>> = refUris.map((uri) => ({ image: uri }))
+    contentParts.push({ text: params.prompt })
+    body = {
+      model: params.model,
+      input: {
+        messages: [
+          {
+            role: 'user',
+            content: contentParts
+          }
+        ]
+      },
+      parameters
+    }
+  } else {
+    endpoint = `${baseUrl}/services/aigc/text2image/image-synthesis`
+    headers['X-DashScope-Async'] = 'enable'
+    body = {
+      model: params.model,
+      input: {
+        prompt: params.prompt
+      },
+      parameters
+    }
+  }
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal
+  })
+
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res))
+  }
+
+  let json = (await res.json()) as Record<string, unknown>
+  const outputObj = json.output as Record<string, unknown> | undefined
+  const taskId = typeof outputObj?.task_id === 'string' ? outputObj.task_id : ''
+
+  // If async task_id returned, poll until SUCCEEDED/FAILED
+  if (taskId) {
+    const pollDeadline = Date.now() + 180_000
+    while (Date.now() < pollDeadline) {
+      await sleepAbortable(2000, signal)
+      const pollRes = await fetch(`${baseUrl}/tasks/${encodeURIComponent(taskId)}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${apiKey}`
+        },
+        signal
+      })
+      if (!pollRes.ok) {
+        throw new Error(await parseErrorResponse(pollRes))
+      }
+      json = (await pollRes.json()) as Record<string, unknown>
+      const outStatus = String((json.output as Record<string, unknown> | undefined)?.task_status || '').toUpperCase()
+      if (outStatus === 'SUCCEEDED') {
+        break
+      }
+      if (outStatus === 'FAILED' || outStatus === 'CANCELED') {
+        const msg =
+          (json.output as Record<string, unknown> | undefined)?.message ||
+          json.message ||
+          `DashScope task ${outStatus}`
+        throw new Error(String(msg))
+      }
+    }
+  }
+
+  const saved = await extractImagesFromGenericResponse(json, generatedDir, signal)
+  if (saved.length === 0) {
+    throw new Error('Alibaba Bailian (DashScope) completed without returning image URLs')
+  }
+  return saved
+}
+
+/**
+ * SCNet (国家超算互联网) Image Generation:
+ * Default POST https://api.scnet.cn/api/llm/v1/images/generations
+ * Primary payload: { model, input: { prompt, image? }, parameters: { size?, n } }
+ * Automatic fallback to OpenAI-compat flat JSON if custom gateway expects { model, prompt, size, n }.
+ */
+async function executeScnetImageGeneration(
+  req: GenerateImagesParams,
+  baseUrl: string,
+  apiKey: string
+): Promise<GeneratedImageItem[]> {
+  const { params, generatedDir, signal } = req
+  const refUris = collectValidAttachmentDataUris(params.attachments)
+  const n = Math.max(1, Math.min(4, params.n || 1))
+
+  const input: Record<string, unknown> = { prompt: params.prompt }
+  if (refUris.length === 1) input.image = refUris[0]
+  else if (refUris.length > 1) input.images = refUris
+
+  const parameters: Record<string, unknown> = { n }
+  if (params.size && params.size !== 'auto') {
+    parameters.size = params.size
+  }
+
+  let res = await fetch(`${baseUrl}/images/generations`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      model: params.model,
+      input,
+      parameters
+    }),
+    signal
+  })
+
+  // Fallback for OpenAI-style SCNet proxy endpoints if structured input is rejected with 400/422
+  if (!res.ok && (res.status === 400 || res.status === 422)) {
+    const fallbackBody: Record<string, unknown> = {
+      model: params.model,
+      prompt: params.prompt,
+      n
+    }
+    if (params.size && params.size !== 'auto') fallbackBody.size = params.size
+    if (refUris.length > 0) fallbackBody.image = refUris[0]
+
+    const retryRes = await fetch(`${baseUrl}/images/generations`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(fallbackBody),
+      signal
+    })
+    if (retryRes.ok) {
+      res = retryRes
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res))
+  }
+
+  const json = (await res.json()) as Record<string, unknown>
+  const saved = await extractImagesFromGenericResponse(json, generatedDir, signal)
+  if (saved.length === 0) {
+    throw new Error('SCNet image endpoint returned no image URLs or data')
+  }
+  return saved
 }

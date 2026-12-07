@@ -22,7 +22,7 @@ import {
   type TimelineQueueState
 } from '@shared/timelineQueue'
 
-export type MainViewMode = 'workspace' | 'stats'
+export type MainViewMode = 'workspace' | 'stats' | 'settings'
 
 export interface ActiveImageTask {
   requestId: string
@@ -55,6 +55,7 @@ interface AppState {
   activeWorkspaceId: string | null
   activeSessionId: string | null
   mainView: MainViewMode
+  previousMainView: 'workspace' | 'stats'
 
   // Composer state (per active session UX)
   composerMode: ComposerMode
@@ -100,7 +101,7 @@ interface AppState {
   openWorkspaceHome: (workspaceId: string) => void
 
   // Sessions
-  createSession: (kind: 'flow' | 'chat', workspaceId?: string) => Promise<Session | null>
+  createSession: (kind?: 'flow' | 'chat', workspaceId?: string) => Promise<Session | null>
   selectSession: (sessionId: string) => void
   renameSession: (sessionId: string, newTitle: string) => Promise<void>
   deleteSession: (sessionId: string) => Promise<void>
@@ -120,8 +121,10 @@ interface AppState {
     entry: { mode: 'save_as' | 'overwrite' | 'export_png'; outputPath: string }
   ) => Promise<void>
 
-  // Views & Settings Modal
+  // Views & Full-Screen Settings
   setMainView: (view: MainViewMode) => void
+  openSettingsView: () => void
+  closeSettingsView: () => void
   setSettingsModalOpen: (open: boolean) => void
   showToast: (msg: string) => void
 
@@ -129,6 +132,7 @@ interface AppState {
   setComposerMode: (mode: ComposerMode) => void
   setControlMode: (mode: ControlMode) => Promise<void>
   endIterationGoal: (sessionId: string) => Promise<void>
+  referenceOriginalImages: (sessionId: string) => void
   setComposerPrompt: (text: string) => void
   extractPromptToComposer: (selectedText: string) => void
   addAttachments: (items: AttachmentItem[]) => void
@@ -169,11 +173,25 @@ function findPrimaryPsd(attachments: AttachmentItem[], existing?: string): strin
   return existing
 }
 
-function summarizeTitle(prompt: string, attachments: AttachmentItem[], kind: 'flow' | 'chat'): string {
+function summarizeTitle(prompt: string, attachments: AttachmentItem[], _kind?: 'flow' | 'chat'): string {
   const cleaned = prompt.trim().replace(/\s+/g, ' ')
   if (cleaned) return cleaned.slice(0, 32)
   if (attachments.length > 0) return attachments[0].name.slice(0, 32)
-  return kind === 'flow' ? 'Art Flow' : 'Chat'
+  return 'Session'
+}
+
+function captureOriginalSourceAttachments(
+  existing: AttachmentItem[] | undefined,
+  incoming: AttachmentItem[]
+): AttachmentItem[] | undefined {
+  if (existing && existing.length > 0) return existing
+  if (incoming.length === 0) return existing
+  return incoming.map((att) => ({
+    ...att,
+    selection: undefined,
+    selectionMaskDataUrl: undefined,
+    selectionDraftOptions: undefined
+  }))
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -185,6 +203,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeWorkspaceId: null,
   activeSessionId: null,
   mainView: 'workspace',
+  previousMainView: 'workspace',
 
   composerMode: 'text',
   composerPrompt: '',
@@ -323,14 +342,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
   },
 
-  createSession: async (kind, workspaceId) => {
+  createSession: async (kind = 'chat', workspaceId) => {
     const st = get()
     const targetWsId = workspaceId || st.activeWorkspaceId || st.workspaces[0]?.id
     if (!targetWsId) {
       set({ workspaceModalOpen: true })
       return null
     }
-    const sess = await window.aritsia.session.create({ workspaceId: targetWsId, kind })
+    const sess = await window.aritsia.session.create({ workspaceId: targetWsId, kind: kind || 'chat' })
     set((prev) => ({
       sessions: [sess, ...prev.sessions],
       activeWorkspaceId: targetWsId,
@@ -458,8 +477,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     }))
   },
 
-  setMainView: (view) => set({ mainView: view }),
-  setSettingsModalOpen: (open) => set({ settingsModalOpen: open }),
+  setMainView: (view) =>
+    set((st) => ({
+      mainView: view,
+      settingsModalOpen: view === 'settings',
+      previousMainView:
+        view === 'settings'
+          ? st.mainView === 'stats'
+            ? 'stats'
+            : 'workspace'
+          : view
+    })),
+
+  openSettingsView: () =>
+    set((st) => ({
+      previousMainView: st.mainView === 'stats' ? 'stats' : 'workspace',
+      mainView: 'settings',
+      settingsModalOpen: true
+    })),
+
+  closeSettingsView: () =>
+    set((st) => ({
+      mainView: st.previousMainView || 'workspace',
+      settingsModalOpen: false
+    })),
+
+  setSettingsModalOpen: (open) => {
+    if (open) get().openSettingsView()
+    else get().closeSettingsView()
+  },
 
   showToast: (msg) => {
     if (toastTimer) clearTimeout(toastTimer)
@@ -501,6 +547,41 @@ export const useAppStore = create<AppState>((set, get) => ({
     }))
     const locale = st.settings?.locale ?? 'zh_CN'
     st.showToast(t(locale, 'endIterationToast'))
+  },
+
+  referenceOriginalImages: (sessionId) => {
+    const st = get()
+    const sess = st.sessions.find((s) => s.id === sessionId)
+    if (!sess) return
+    let originals = sess.originalSourceAttachments || []
+    if (originals.length === 0) {
+      for (const it of sess.items) {
+        if (it.role === 'user' && it.attachments && it.attachments.length > 0) {
+          originals = it.attachments.map((att) => ({
+            ...att,
+            selection: undefined,
+            selectionMaskDataUrl: undefined,
+            selectionDraftOptions: undefined
+          }))
+          break
+        }
+      }
+    }
+    const locale = st.settings?.locale ?? 'zh_CN'
+    if (originals.length === 0) {
+      st.showToast(t(locale, 'noOriginalImageToast'))
+      return
+    }
+    const existingPaths = new Set(st.composerAttachments.map((a) => a.path))
+    const toAdd = originals
+      .filter((a) => !existingPaths.has(a.path))
+      .map((a) => ({ ...a, id: `att_orig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` }))
+    if (toAdd.length > 0) {
+      set((prev) => ({
+        composerAttachments: [...prev.composerAttachments, ...toAdd]
+      }))
+    }
+    st.showToast(t(locale, 'originalImageAttachedToast'))
   },
 
   setComposerPrompt: (text) => set({ composerPrompt: text }),
@@ -548,7 +629,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     let session = st.sessions.find((s) => s.id === st.activeSessionId)
     if (!session) {
-      const created = await st.createSession('flow')
+      const created = await st.createSession('chat')
       if (!created) return
       session = created
     }
@@ -605,9 +686,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       controlMode: effectiveControlMode,
       iterationGoal: nextGoal,
       status: session.status === 'error' ? 'active' : session.status,
-      stage: session.kind === 'flow' ? 'd' : session.stage,
       title: !session.started ? summarizeTitle(promptText, attachments, session.kind) : session.title,
       primaryPsdPath: findPrimaryPsd(attachments, session.primaryPsdPath),
+      originalSourceAttachments: captureOriginalSourceAttachments(
+        session.originalSourceAttachments,
+        attachments
+      ),
       items: [...session.items, userItem, assistantPlaceholder]
     }
 
@@ -638,15 +722,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     await window.aritsia.session.save(updatedSession)
 
+    const resolvedEffort =
+      updatedSession.selectedReasoningEffort !== undefined
+        ? updatedSession.selectedReasoningEffort
+        : st.settings.reasoningEffort
+
     void window.aritsia.openai.sendText({
       requestId,
       workspaceId: updatedSession.workspaceId,
       sessionId: updatedSession.id,
       itemId: assistantItemId,
       model,
-      reasoningEffort: updatedSession.selectedReasoningEffort || st.settings.reasoningEffort,
+      reasoningEffort: resolvedEffort,
       controlMode: effectiveControlMode,
       imageModel: updatedSession.selectedImageModel || st.settings.defaultImageModel,
+      primaryPsdPath: updatedSession.primaryPsdPath,
       imageDefaults: {
         size: st.imageSize,
         quality: st.imageQuality,
@@ -667,7 +757,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     let session = st.sessions.find((s) => s.id === st.activeSessionId)
     if (!session) {
-      const created = await st.createSession('flow')
+      const created = await st.createSession('chat')
       if (!created) return
       session = created
     }
@@ -722,9 +812,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       started: true,
       hasError: false,
       status: session.status === 'error' ? 'active' : session.status,
-      stage: session.kind === 'flow' ? 'f' : session.stage,
       title: !session.started ? summarizeTitle(promptText, attachments, session.kind) : session.title,
-      primaryPsdPath: sourcePsdPath
+      primaryPsdPath: sourcePsdPath,
+      originalSourceAttachments: captureOriginalSourceAttachments(
+        session.originalSourceAttachments,
+        attachments
+      )
     }
 
     set((prev) => ({
@@ -1020,7 +1113,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         imageParams: gr.params,
         iterationRound: gr.iterationRound,
         originPromptItemId,
-        sourcePsdPath: session.primaryPsdPath
+        sourcePsdPath: session.primaryPsdPath,
+        mergedHistory: gr.autoMergedPsdPath
+          ? [
+              {
+                mode: 'save_as',
+                outputPath: gr.autoMergedPsdPath,
+                timestamp: Date.now()
+              }
+            ]
+          : undefined
       }
 
       const { items: nextItems, queue: nextQueue } = enqueueImageResult(
@@ -1031,7 +1133,6 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const updatedSess: Session = {
         ...session,
-        stage: session.kind === 'flow' ? 'g' : session.stage,
         items: nextItems
       }
       set((prev) => ({
@@ -1041,6 +1142,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           [ev.sessionId]: nextQueue
         }
       }))
+      if (gr.autoMergedPsdPath) {
+        const locale = st.settings?.locale ?? 'zh_CN'
+        st.showToast(t(locale, 'autoMergedPsdToast'))
+      }
       void window.aritsia.session.save(updatedSess)
       return
     }

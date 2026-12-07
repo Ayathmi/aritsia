@@ -8,6 +8,8 @@ import type {
   ImageGenEvent,
   ImageGenerationParams,
   IterationGoal,
+  McpServerConfig,
+  McpServerRuntimeState,
   PythonRuntimeStatus,
   Session,
   StatsOverview,
@@ -17,8 +19,10 @@ import type {
   Workspace,
   WorkspaceFileEntry
 } from '@shared/types'
+import type { ModelVendor } from '@shared/models'
 
 export const aritsiaApi = {
+  platform: process.platform,
   // File drag-and-drop path resolution for Electron 32+ (contextIsolation safe)
   getPathForFile: (file: File): string => {
     try {
@@ -65,7 +69,23 @@ export const aritsiaApi = {
     pickArtFiles: (defaultPath?: string): Promise<string[]> =>
       ipcRenderer.invoke('dialog:pickArtFiles', defaultPath),
     pickPsdFile: (defaultPath?: string): Promise<string | null> =>
-      ipcRenderer.invoke('dialog:pickPsdFile', defaultPath)
+      ipcRenderer.invoke('dialog:pickPsdFile', defaultPath),
+    pickMcpbFile: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickMcpbFile')
+  },
+
+  logo: {
+    getVendorUrl: (vendor: ModelVendor): Promise<string | null> =>
+      ipcRenderer.invoke('logo:getVendorUrl', vendor)
+  },
+
+  mcp: {
+    importMcpb: (mcpbPath: string): Promise<McpServerConfig> =>
+      ipcRenderer.invoke('mcp:importMcpb', mcpbPath),
+    listStates: (): Promise<McpServerRuntimeState[]> => ipcRenderer.invoke('mcp:listStates'),
+    testServer: (config: McpServerConfig): Promise<McpServerRuntimeState> =>
+      ipcRenderer.invoke('mcp:testServer', config),
+    syncServers: (configs: McpServerConfig[]): Promise<McpServerRuntimeState[]> =>
+      ipcRenderer.invoke('mcp:syncServers', configs)
   },
 
   shell: {
@@ -96,9 +116,10 @@ export const aritsiaApi = {
 
   openai: {
     fetchModels: (
-      config: ApiEndpointConfig
+      config: ApiEndpointConfig,
+      fallbackBaseUrl?: string
     ): Promise<{ all: string[]; textModels: string[]; imageModels: string[] }> =>
-      ipcRenderer.invoke('openai:fetchModels', config),
+      ipcRenderer.invoke('openai:fetchModels', config, fallbackBaseUrl),
 
     sendText: (payload: {
       requestId: string
@@ -109,6 +130,7 @@ export const aritsiaApi = {
       reasoningEffort?: string
       controlMode?: ControlMode
       imageModel?: string
+      primaryPsdPath?: string
       imageDefaults?: {
         size: string
         quality: ImageGenerationParams['quality']

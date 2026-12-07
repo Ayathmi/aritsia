@@ -89,19 +89,18 @@ export const WorkspaceModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/72 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[556px] p-2 rounded-[24px] bg-[#141418] border border-white/[0.11] shadow-panel animate-ag-fade-up">
-        <div className="rounded-[16px] bg-[#0e0e12] border border-white/[0.06] p-5">
-          <div className="flex items-center justify-between mb-5">
-            <h3 className="text-[17px] font-medium text-white">
-              {editing ? t(locale, 'editWorkspaceTitle') : t(locale, 'createWorkspaceTitle')}
-            </h3>
-            <button
-              onClick={close}
-              className="p-1.5 rounded-[10px] text-ag-muted hover:text-white hover:bg-white/[0.06] transition"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+      <div className="w-full max-w-[544px] rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel p-5 animate-ag-fade-up">
+        <div className="flex items-center justify-between mb-5">
+          <h3 className="text-[17px] font-medium text-white">
+            {editing ? t(locale, 'editWorkspaceTitle') : t(locale, 'createWorkspaceTitle')}
+          </h3>
+          <button
+            onClick={close}
+            className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06] transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
 
         <div className="space-y-4">
           <div>
@@ -226,7 +225,6 @@ export const WorkspaceModal: React.FC = () => {
               {t(locale, 'confirm')}
             </button>
           </div>
-        </div>
         </div>
       </div>
     </div>

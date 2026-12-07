@@ -98,8 +98,8 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/72 backdrop-blur-sm flex items-center justify-center p-5">
-      <div className="w-full max-w-[840px] max-h-[86vh] p-2 rounded-[24px] bg-[#141418] border border-white/[0.11] shadow-panel flex flex-col gap-2 overflow-hidden animate-ag-fade-up">
-        <div className="px-4 py-2.5 rounded-[14px] bg-[#0e0e12] border border-white/[0.06] flex items-center justify-between shrink-0">
+      <div className="w-full max-w-[840px] max-h-[86vh] rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
+        <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2 text-white">
             <Film className="w-4 h-4 text-ag-secondary" />
             <h3 className="text-[15.5px] font-medium">{t(locale, 'gifModalTitle')}</h3>
@@ -107,13 +107,13 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-[10px] text-ag-muted hover:text-white hover:bg-white/[0.06]"
+            className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06]"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto rounded-[16px] bg-[#0d0d10] border border-white/[0.06] p-5">
+        <div className="flex-1 overflow-y-auto p-5">
           {loading ? (
             <div className="py-20 flex flex-col items-center gap-3 text-ag-secondary">
               <Loader2 className="w-6 h-6 animate-spin text-ag-accent" />
@@ -209,7 +209,7 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
           ) : null}
         </div>
 
-        <div className="px-3 py-1.5 flex items-center justify-between shrink-0">
+        <div className="px-4 py-2.5 border-t border-white/[0.07] flex items-center justify-between shrink-0">
           <button
             onClick={handleReassemble}
             disabled={chosenFrames.length === 0}

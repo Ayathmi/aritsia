@@ -6,7 +6,10 @@ import path from 'path'
 import readline from 'readline'
 
 const rootDir = path.resolve(__dirname, '..')
-const pythonExe = path.join(rootDir, 'python-runtime', 'python.exe')
+const pythonExe =
+  process.platform === 'win32'
+    ? path.join(rootDir, 'python-runtime', 'python.exe')
+    : path.join(rootDir, 'python-runtime', 'bin', 'python3')
 const workerScript = path.join(rootDir, 'python', 'aritsia_worker.py')
 
 describe('Bundled offline Python JSON-RPC worker', () => {

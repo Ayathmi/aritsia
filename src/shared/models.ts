@@ -1,14 +1,27 @@
-import type { ModelProfile, ReasoningEffortLevel } from './types'
+import type { ImageApiType, ModelProfile, ReasoningEffortLevel } from './types'
 
 /**
- * OpenAI model filtering, context window table, vendor recognition, and reasoning model helpers.
- * Per specification:
- * - Image model list ONLY shows models whose name contains "image" (case-insensitive).
- * - Text model list EXCLUDES models whose name contains "image".
+ * Multi-provider image model recognition & filtering:
+ * Supports OpenAI (image), Volcengine Ark (seedream/seedance), Alibaba Bailian (wan/wanx/happyhorse),
+ * and SCNet (qwen-image/flux/sdxl/kolors).
  */
+const IMAGE_MODEL_KEYWORDS = [
+  'image',
+  'seedream',
+  'seedance',
+  'wanx',
+  'wan2.',
+  'wan-2',
+  'happyhorse',
+  'flux',
+  'kolors',
+  'sdxl',
+  'stable-diffusion'
+]
 
 export function isImageModelId(modelId: string): boolean {
-  return modelId.toLowerCase().includes('image')
+  const lower = (modelId || '').toLowerCase()
+  return IMAGE_MODEL_KEYWORDS.some((kw) => lower.includes(kw))
 }
 
 const EXCLUDED_NON_CHAT_PATTERNS = [
@@ -39,7 +52,7 @@ export function filterTextModels(allModelIds: string[]): string[] {
   return unique
     .filter((id) => {
       const lower = id.toLowerCase()
-      if (lower.includes('image')) return false
+      if (isImageModelId(lower)) return false
       if (EXCLUDED_NON_CHAT_PATTERNS.some((p) => lower.includes(p))) return false
       return true
     })
@@ -68,12 +81,12 @@ export type ModelVendor =
   | 'anthropic'
   | 'gemini'
   | 'step'
+  | 'doubao'
+  | 'bailian'
   | 'unknown'
 
 /**
  * Automatic model vendor recognition via case-insensitive substring matching.
- * Supports: DeepSeek, GLM, Kimi, MiniMax, Qwen, ChatGPT (GPT), Anthropic (claude),
- * Gemini (Gemini), Step / 阶跃星辰 (step).
  */
 export function detectModelVendor(modelId: string): ModelVendor {
   const lower = (modelId || '').toLowerCase()
@@ -86,7 +99,28 @@ export function detectModelVendor(modelId: string): ModelVendor {
   if (lower.includes('claude')) return 'anthropic'
   if (lower.includes('gemini')) return 'gemini'
   if (lower.includes('step')) return 'step'
+  if (lower.includes('doubao') || lower.includes('seedream') || lower.includes('seedance')) {
+    return 'doubao'
+  }
+  if (lower.includes('wan') || lower.includes('happyhorse') || lower.includes('bailian')) {
+    return 'bailian'
+  }
   return 'unknown'
+}
+
+/** Public LobeHub static dark PNG icon slug mapping per vendor */
+export const VENDOR_LOGO_SLUGS: Record<Exclude<ModelVendor, 'unknown'>, string> = {
+  chatgpt: 'openai',
+  anthropic: 'claude-color',
+  gemini: 'gemini-color',
+  deepseek: 'deepseek-color',
+  glm: 'zhipu-color',
+  kimi: 'kimi-color',
+  minimax: 'minimax-color',
+  qwen: 'qwen-color',
+  step: 'stepfun-color',
+  doubao: 'doubao-color',
+  bailian: 'bailian-color'
 }
 
 export const DEFAULT_REASONING_LEVELS: ReasoningEffortLevel[] = [
@@ -95,9 +129,23 @@ export const DEFAULT_REASONING_LEVELS: ReasoningEffortLevel[] = [
   { id: 'high', label: 'High', apiValue: 'high' }
 ]
 
-/**
- * Default context window lookup table (in tokens) when user has not overridden via Model Management.
- */
+/** Updated presets per modify_2.md Item #8 */
+export const CONTEXT_LENGTH_PRESETS = [
+  { label: '128K', value: 128_000 },
+  { label: '256K', value: 256_000 },
+  { label: '272K', value: 272_000 },
+  { label: '500K', value: 500_000 },
+  { label: '1M', value: 1_047_576 }
+] as const
+
+export const MAX_OUTPUT_PRESETS = [
+  { label: '16K', value: 16_384 },
+  { label: '64K', value: 65_536 },
+  { label: '128K', value: 128_000 },
+  { label: '256K', value: 256_000 },
+  { label: '384K', value: 384_000 }
+] as const
+
 export function getModelContextLimit(
   modelId: string,
   modelProfiles?: Record<string, ModelProfile>
@@ -129,7 +177,7 @@ export function getModelContextLimit(
 export function getDefaultMaxOutputTokens(modelId: string): number {
   const m = (modelId || '').toLowerCase()
   if (m.includes('gpt-5') || m.includes('o3') || m.includes('o4')) return 128_000
-  if (m.includes('gpt-4.1')) return 32_768
+  if (m.includes('gpt-4.1')) return 65_536
   return 16_384
 }
 
@@ -157,10 +205,32 @@ export function resolveModelProfile(
 }
 
 export const OFFICIAL_OPENAI_BASE_URL = 'https://api.openai.com/v1'
+export const OFFICIAL_VOLCENGINE_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3'
+export const OFFICIAL_BAILIAN_BASE_URL = 'https://dashscope.aliyuncs.com/api/v1'
+export const OFFICIAL_SCNET_BASE_URL = 'https://api.scnet.cn/api/llm/v1'
 
-export function normalizeBaseUrl(useCustom: boolean, customBaseUrl: string): string {
+export function getDefaultImageBaseUrl(apiType: ImageApiType): string {
+  switch (apiType) {
+    case 'volcengine':
+      return OFFICIAL_VOLCENGINE_BASE_URL
+    case 'bailian':
+      return OFFICIAL_BAILIAN_BASE_URL
+    case 'scnet':
+      return OFFICIAL_SCNET_BASE_URL
+    case 'images':
+    case 'responses':
+    default:
+      return OFFICIAL_OPENAI_BASE_URL
+  }
+}
+
+export function normalizeBaseUrl(
+  useCustom: boolean,
+  customBaseUrl: string,
+  fallbackUrl: string = OFFICIAL_OPENAI_BASE_URL
+): string {
   if (!useCustom || !customBaseUrl.trim()) {
-    return OFFICIAL_OPENAI_BASE_URL
+    return fallbackUrl.replace(/\/+$/, '')
   }
   return customBaseUrl.trim().replace(/\/+$/, '')
 }

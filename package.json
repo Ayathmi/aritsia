@@ -1,6 +1,6 @@
 {
   "name": "aritsia",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Aritsia - AI-Assisted Game Art Client",
   "main": "./out/main/index.js",
   "author": "Aritsia Art Dev Club",
@@ -12,8 +12,11 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "prepare:python": "powershell -ExecutionPolicy Bypass -File scripts/prepare-python.ps1",
+    "prepare:python:mac": "bash scripts/prepare-python-mac.sh",
     "prepare:fonts": "powershell -ExecutionPolicy Bypass -File scripts/fetch-fonts.ps1",
     "build:win": "pnpm run build && electron-builder --win --x64",
+    "build:mac": "pnpm run build && electron-builder --mac --arm64 --x64",
+    "build:mac:zip": "pnpm run build && electron-builder --mac zip --arm64 --x64",
     "build:dir": "pnpm run build && electron-builder --win --x64 --dir"
   },
   "dependencies": {

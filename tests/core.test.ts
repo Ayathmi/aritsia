@@ -1,11 +1,17 @@
 import { describe, it, expect } from 'vitest'
 import {
+  CONTEXT_LENGTH_PRESETS,
   detectModelVendor,
   filterImageModels,
   filterTextModels,
+  getDefaultImageBaseUrl,
   getModelContextLimit,
+  MAX_OUTPUT_PRESETS,
   normalizeBaseUrl,
+  OFFICIAL_BAILIAN_BASE_URL,
   OFFICIAL_OPENAI_BASE_URL,
+  OFFICIAL_SCNET_BASE_URL,
+  OFFICIAL_VOLCENGINE_BASE_URL,
   resolveModelProfile
 } from '../src/shared/models'
 import { AUTO_RETRY_DELAYS_MS, withAutoRetry } from '../src/main/retry'
@@ -16,14 +22,18 @@ import {
 } from '../src/shared/timelineQueue'
 import { buildStatsOverview } from '../src/main/usage-store'
 import {
+  ADOBE_READ_TOOLS,
+  ADOBE_WRITE_TOOLS,
   CONTROL_MODE_ORDER,
   getAllowedToolNames,
   getChatCompletionsTools,
   getResponsesApiTools,
   SAFE_AGENT_TOOL_SPECS
 } from '../src/shared/agent-tools'
+import { buildPwshPreviewCommand, parseRawArgsToPairs } from '../src/shared/mcp-utils'
+import { resolveEffectiveImageConfig } from '../src/main/openai-service'
 import { isPathInsideAllowedRoots } from '../src/main/agent-executor'
-import type { TimelineItem, UsageRecord } from '../src/shared/types'
+import type { AppSettings, McpServerConfig, TimelineItem, UsageRecord } from '../src/shared/types'
 
 describe('OpenAI model filtering & endpoints', () => {
   const sampleModels = [
@@ -279,5 +289,123 @@ describe('4-tier Agent control modes & workspace sandbox security', () => {
     // Prefix spoofing (Characters2 starts with Characters) must be blocked
     expect(isPathInsideAllowedRoots('D:\\ArtProject\\Characters2\\secret.psd', roots)).toBe(false)
     expect(isPathInsideAllowedRoots('C:\\Windows\\System32\\cmd.exe', roots)).toBe(false)
+  })
+})
+
+describe('v1.0.3 multi-provider image APIs, presets, Adobe tools, and MCP pwsh preview', () => {
+  it('recognizes Volcengine (Seedream/Seedance), Bailian (Wan/HappyHorse), and SCNet image models', () => {
+    const models = [
+      'gpt-5',
+      'gpt-image-1.5',
+      'doubao-seedream-4-0-250828',
+      'doubao-seedance-1-0-lite',
+      'wanx2.1-t2i-turbo',
+      'wan2.6-image',
+      'happyhorse-v1',
+      'Qwen-Image',
+      'FLUX.1-dev'
+    ]
+    const imgs = filterImageModels(models)
+    expect(imgs).toContain('gpt-image-1.5')
+    expect(imgs).toContain('doubao-seedream-4-0-250828')
+    expect(imgs).toContain('doubao-seedance-1-0-lite')
+    expect(imgs).toContain('wanx2.1-t2i-turbo')
+    expect(imgs).toContain('wan2.6-image')
+    expect(imgs).toContain('happyhorse-v1')
+    expect(imgs).toContain('Qwen-Image')
+    expect(imgs).toContain('FLUX.1-dev')
+    expect(filterTextModels(models)).toEqual(['gpt-5'])
+
+    expect(detectModelVendor('doubao-seedream-4-0')).toBe('doubao')
+    expect(detectModelVendor('wan2.6-image')).toBe('bailian')
+    expect(detectModelVendor('happyhorse-pro')).toBe('bailian')
+  })
+
+  it('resolves official provider URLs and syncs Text Base URL when useSameApiKey is enabled', () => {
+    expect(getDefaultImageBaseUrl('images')).toBe(OFFICIAL_OPENAI_BASE_URL)
+    expect(getDefaultImageBaseUrl('volcengine')).toBe(OFFICIAL_VOLCENGINE_BASE_URL)
+    expect(getDefaultImageBaseUrl('bailian')).toBe(OFFICIAL_BAILIAN_BASE_URL)
+    expect(getDefaultImageBaseUrl('scnet')).toBe(OFFICIAL_SCNET_BASE_URL)
+
+    const baseSettings = {
+      useSameApiKey: true,
+      textApi: {
+        apiKey: 'sk-text-key',
+        apiType: 'responses',
+        useCustomBaseUrl: true,
+        customBaseUrl: 'https://proxy.club.dev/v1/'
+      },
+      imageApi: {
+        apiKey: 'sk-img-key',
+        apiType: 'volcengine',
+        useCustomBaseUrl: false,
+        customBaseUrl: ''
+      }
+    } as unknown as AppSettings
+
+    const synced = resolveEffectiveImageConfig(baseSettings)
+    expect(synced.apiKey).toBe('sk-text-key')
+    expect(synced.baseUrl).toBe('https://proxy.club.dev/v1')
+
+    const independent = resolveEffectiveImageConfig({
+      ...baseSettings,
+      useSameApiKey: false
+    })
+    expect(independent.apiKey).toBe('sk-img-key')
+    expect(independent.baseUrl).toBe(OFFICIAL_VOLCENGINE_BASE_URL)
+  })
+
+  it('uses updated Context Length and Max Output token presets', () => {
+    expect(CONTEXT_LENGTH_PRESETS.map((p) => p.label)).toEqual([
+      '128K',
+      '256K',
+      '272K',
+      '500K',
+      '1M'
+    ])
+    expect(MAX_OUTPUT_PRESETS.map((p) => p.label)).toEqual(['16K', '64K', '128K', '256K', '384K'])
+  })
+
+  it('gates Adobe read/write tools per control mode and respects enableAdobeTools toggle', () => {
+    const fillTools = getAllowedToolNames('fill_prompt', { enableAdobeTools: true })
+    for (const r of ADOBE_READ_TOOLS) expect(fillTools).toContain(r)
+    for (const w of ADOBE_WRITE_TOOLS) expect(fillTools).not.toContain(w)
+
+    const autoTools = getAllowedToolNames('auto_generate', { enableAdobeTools: true })
+    for (const r of ADOBE_READ_TOOLS) expect(autoTools).toContain(r)
+    for (const w of ADOBE_WRITE_TOOLS) expect(autoTools).toContain(w)
+
+    const disabledAdobe = getAllowedToolNames('accelerate', { enableAdobeTools: false })
+    for (const r of ADOBE_READ_TOOLS) expect(disabledAdobe).not.toContain(r)
+    for (const w of ADOBE_WRITE_TOOLS) expect(disabledAdobe).not.toContain(w)
+  })
+
+  it('parses CLI args into option+value pairs and builds live pwsh command preview with MCPB placeholders', () => {
+    const pairs = parseRawArgsToPairs(['-y', '--port', '3000', '--dir=C:\\My Art', '${__dirname}/index.js'])
+    expect(pairs.map((p) => [p.option, p.value])).toEqual([
+      ['-y', ''],
+      ['--port', '3000'],
+      ['--dir', 'C:\\My Art'],
+      ['', '${__dirname}/index.js']
+    ])
+
+    const server: McpServerConfig = {
+      id: 'mcp_1',
+      name: 'demo',
+      enabled: true,
+      source: 'mcpb',
+      bundleDir: 'D:\\Aritsia\\mcp\\demo',
+      command: 'node',
+      args: [
+        { id: '1', option: '--config', value: '${__dirname}/cfg.json' },
+        { id: '2', option: '--token', value: '${user_config.api_token}' }
+      ],
+      env: [{ id: 'e1', key: 'API_KEY', value: "sec'ret" }],
+      userConfigValues: { api_token: 'tok 123' }
+    }
+
+    const preview = buildPwshPreviewCommand(server)
+    expect(preview).toContain("$env:API_KEY = 'sec''ret'")
+    expect(preview).toContain("& node --config D:\\Aritsia\\mcp\\demo/cfg.json --token 'tok 123'")
   })
 })

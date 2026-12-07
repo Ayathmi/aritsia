@@ -53,25 +53,24 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/72 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[636px] p-2 rounded-[24px] bg-[#141418] border border-white/[0.11] shadow-panel flex flex-col max-h-[80vh] animate-ag-fade-up">
-        <div className="rounded-[16px] bg-[#0e0e12] border border-white/[0.06] p-4 flex flex-col min-h-0 flex-1">
-          <div className="flex items-center justify-between mb-3.5">
-            <h3 className="text-[16px] font-medium text-white">{t(locale, 'workspaceFilesTitle')}</h3>
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={loadFiles}
-                className="p-1.5 rounded-[10px] text-ag-muted hover:text-white hover:bg-white/[0.06] transition"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              </button>
-              <button
-                onClick={onClose}
-                className="p-1.5 rounded-[10px] text-ag-muted hover:text-white hover:bg-white/[0.06] transition"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <div className="w-full max-w-[624px] rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel p-4 flex flex-col max-h-[80vh] animate-ag-fade-up">
+        <div className="flex items-center justify-between mb-3.5">
+          <h3 className="text-[16px] font-medium text-white">{t(locale, 'workspaceFilesTitle')}</h3>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={loadFiles}
+              className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06] transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06] transition"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
+        </div>
 
         <div className="relative mb-3">
           <Search className="w-3.5 h-3.5 text-ag-muted absolute left-3 top-1/2 -translate-y-1/2" />
@@ -145,7 +144,6 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
           >
             {t(locale, 'confirm')} ({chosenPaths.length})
           </button>
-        </div>
         </div>
       </div>
     </div>

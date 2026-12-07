@@ -11,16 +11,19 @@ import type {
   ImageGenerationParams,
   ImageInspectResult,
   IterationGoal,
+  McpServerConfig,
   PsdInspectResult,
   Session,
   StatsRange,
   TextStreamEvent,
   TimelineItem
 } from '@shared/types'
-import { filterImageModels, filterTextModels } from '@shared/models'
+import { filterImageModels, filterTextModels, type ModelVendor } from '@shared/models'
 import { StorageManager } from './storage'
 import { UsageStore } from './usage-store'
 import { PythonRuntimeManager } from './python-runtime'
+import { McpClientManager, importMcpbBundle } from './mcp-manager'
+import { fetchVendorLogoPath } from './vendor-logos'
 import {
   fetchOpenAIModels,
   runImageGenerationWithRetry,
@@ -46,7 +49,8 @@ function sendToRenderer(channel: string, payload: unknown): void {
 export function registerIpcHandlers(
   storage: StorageManager,
   usageStore: UsageStore,
-  python: PythonRuntimeManager
+  python: PythonRuntimeManager,
+  mcpManager: McpClientManager
 ): void {
   // --- Window controls (frameless Antigravity chrome) ---
   ipcMain.handle('window:minimize', () => {
@@ -88,7 +92,11 @@ export function registerIpcHandlers(
   ipcMain.handle('settings:get', () => storage.getSettings())
 
   ipcMain.handle('settings:update', (_ev, patch: Partial<AppSettings>) => {
-    return storage.updateSettings(patch)
+    const updated = storage.updateSettings(patch)
+    if (patch.mcpServers !== undefined) {
+      void mcpManager.syncServers(updated.mcpServers || [])
+    }
+    return updated
   })
 
   ipcMain.handle('settings:migrateStorage', async (_ev, newRoot: string) => {
@@ -131,6 +139,39 @@ export function registerIpcHandlers(
       filters: [{ name: 'Photoshop Document (*.psd)', extensions: ['psd'] }]
     })
     return res.canceled ? null : res.filePaths[0] || null
+  })
+
+  ipcMain.handle('dialog:pickMcpbFile', async () => {
+    const win = getMainWindow()
+    const res = await dialog.showOpenDialog(win ?? undefined!, {
+      properties: ['openFile'],
+      filters: [
+        { name: 'MCP Bundle (*.mcpb, *.dxt, *.zip)', extensions: ['mcpb', 'dxt', 'zip'] }
+      ]
+    })
+    return res.canceled ? null : res.filePaths[0] || null
+  })
+
+  // --- Public Vendor Logo Fetcher & Local Cache (Item #9) ---
+  ipcMain.handle('logo:getVendorUrl', async (_ev, vendor: ModelVendor) => {
+    return await fetchVendorLogoPath(vendor, storage.getCacheDir())
+  })
+
+  // --- MCP Integration Manager (Item #5) ---
+  ipcMain.handle('mcp:importMcpb', async (_ev, mcpbPath: string) => {
+    return importMcpbBundle(mcpbPath, storage.getStorageRoot())
+  })
+
+  ipcMain.handle('mcp:listStates', () => {
+    return mcpManager.getStates(storage.getSettings().mcpServers || [])
+  })
+
+  ipcMain.handle('mcp:testServer', async (_ev, serverConfig: McpServerConfig) => {
+    return await mcpManager.testServer(serverConfig)
+  })
+
+  ipcMain.handle('mcp:syncServers', async (_ev, serverConfigs: McpServerConfig[]) => {
+    return await mcpManager.syncServers(serverConfigs)
   })
 
   ipcMain.handle('shell:revealPath', (_ev, targetPath: string) => {
@@ -184,15 +225,18 @@ export function registerIpcHandlers(
     return true
   })
 
-  // --- OpenAI Models ---
-  ipcMain.handle('openai:fetchModels', async (_ev, config: ApiEndpointConfig) => {
-    const { all } = await fetchOpenAIModels(config)
-    return {
-      all,
-      textModels: filterTextModels(all),
-      imageModels: filterImageModels(all)
+  // --- OpenAI & Multi-Provider Models ---
+  ipcMain.handle(
+    'openai:fetchModels',
+    async (_ev, config: ApiEndpointConfig, fallbackBaseUrl?: string) => {
+      const { all } = await fetchOpenAIModels(config, fallbackBaseUrl)
+      return {
+        all,
+        textModels: filterTextModels(all),
+        imageModels: filterImageModels(all)
+      }
     }
-  })
+  )
 
   // --- OpenAI Streaming Text Request (Responses API / Chat Completions API) ---
   ipcMain.handle(
@@ -208,6 +252,7 @@ export function registerIpcHandlers(
         reasoningEffort?: string
         controlMode?: ControlMode
         imageModel?: string
+        primaryPsdPath?: string
         imageDefaults?: {
           size: string
           quality: ImageGenerationParams['quality']
@@ -228,6 +273,7 @@ export function registerIpcHandlers(
       const startedAt = Date.now()
       const emit = (ev: TextStreamEvent) => sendToRenderer('openai:textEvent', ev)
       const controlMode: ControlMode = payload.controlMode || settings.controlMode || 'read_only'
+      const mcpTools = mcpManager.getAllDiscoveredTools()
 
       const toolCtx: AgentToolContext = {
         requestId: payload.requestId,
@@ -244,12 +290,14 @@ export function registerIpcHandlers(
         },
         settings,
         history: payload.history,
+        primaryPsdPath: payload.primaryPsdPath,
         currentGoal: payload.activeGoal ?? null,
         generatedDir,
         signal: controller.signal,
         storage,
         usageStore,
         python,
+        mcpManager,
         emitText: emit,
         generatedCountThisTurn: 0
       }
@@ -264,6 +312,7 @@ export function registerIpcHandlers(
           reasoningEffort: payload.reasoningEffort,
           controlMode,
           activeGoal: payload.activeGoal ?? null,
+          mcpTools,
           history: payload.history,
           generatedDir,
           signal: controller.signal,

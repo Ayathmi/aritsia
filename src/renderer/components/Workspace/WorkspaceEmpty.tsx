@@ -1,5 +1,5 @@
 import React from 'react'
-import { FolderPlus, Sparkles, MessageSquarePlus, FolderOpen } from 'lucide-react'
+import { FolderPlus, MessageSquarePlus, FolderOpen } from 'lucide-react'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { Composer } from '../Chat/Composer'
@@ -48,21 +48,13 @@ export const WorkspaceEmpty: React.FC = () => {
           {t(locale, 'workspaceReadyTitle')}
         </h2>
 
-        <div className="flex items-center gap-3 flex-wrap justify-center">
-          <button
-            onClick={() => createSession('flow', activeWs.id)}
-            className="px-6 py-2.5 rounded-full bg-white text-[#09090b] font-medium text-[13.5px] hover:bg-white/90 transition flex items-center gap-2"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>{t(locale, 'startEditingBtn')}</span>
-          </button>
-
+        <div className="flex items-center justify-center">
           <button
             onClick={() => createSession('chat', activeWs.id)}
-            className="px-5 py-2.5 rounded-full bg-ag-elevated hover:bg-ag-hover border border-white/10 text-ag-text text-[13.5px] transition flex items-center gap-2"
+            className="px-6 py-2.5 rounded-full bg-white text-[#09090b] font-medium text-[13.5px] hover:bg-white/90 transition flex items-center gap-2"
           >
-            <MessageSquarePlus className="w-4 h-4 text-ag-secondary" />
-            <span>{t(locale, 'startWarmupChatBtn')}</span>
+            <MessageSquarePlus className="w-4 h-4" />
+            <span>{t(locale, 'startNewSessionBtn')}</span>
           </button>
         </div>
       </div>

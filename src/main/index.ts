@@ -4,6 +4,7 @@ import { pathToFileURL } from 'url'
 import { StorageManager } from './storage'
 import { UsageStore } from './usage-store'
 import { PythonRuntimeManager } from './python-runtime'
+import { McpClientManager } from './mcp-manager'
 import { registerIpcHandlers } from './ipc'
 
 // Register custom scheme for rendering local art assets (PNG/PSD previews/generated images) securely
@@ -21,15 +22,18 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWindow: BrowserWindow | null = null
 let pythonRuntime: PythonRuntimeManager | null = null
+let mcpManager: McpClientManager | null = null
 
 function createMainWindow(): BrowserWindow {
+  const isMac = process.platform === 'darwin'
   const win = new BrowserWindow({
     width: 1400,
     height: 900,
     minWidth: 1024,
     minHeight: 680,
-    frame: false,
-    titleBarStyle: 'hidden',
+    frame: isMac,
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    ...(isMac ? { trafficLightPosition: { x: 12, y: 10 } } : {}),
     backgroundColor: '#09090b',
     show: false,
     icon: path.join(app.getAppPath(), 'build', 'icon.png'),
@@ -94,13 +98,22 @@ if (!gotLock) {
     const storage = new StorageManager()
     const usageStore = new UsageStore(() => storage.getUsageFilePath())
     pythonRuntime = new PythonRuntimeManager()
+    mcpManager = new McpClientManager()
 
     // Warm up offline Python worker asynchronously so app window opens instantaneously
     pythonRuntime.start().catch((err) => {
       console.error('[Aritsia] Python worker warmup warning:', err)
     })
 
-    registerIpcHandlers(storage, usageStore, pythonRuntime)
+    // Connect any enabled MCP servers asynchronously
+    const initialSettings = storage.getSettings()
+    if (initialSettings.mcpServers && initialSettings.mcpServers.length > 0) {
+      mcpManager.syncServers(initialSettings.mcpServers).catch((err) => {
+        console.error('[Aritsia] MCP startup sync warning:', err)
+      })
+    }
+
+    registerIpcHandlers(storage, usageStore, pythonRuntime, mcpManager)
     mainWindow = createMainWindow()
 
     app.on('activate', () => {
@@ -117,6 +130,7 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
+    mcpManager?.stopAll()
     pythonRuntime?.stop()
   })
 }

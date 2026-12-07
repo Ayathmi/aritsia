@@ -621,9 +621,9 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[1120px] h-[88vh] p-2 rounded-[24px] bg-[#141418] border border-white/[0.11] shadow-panel flex flex-col gap-2 overflow-hidden animate-ag-fade-up">
+      <div className="w-full max-w-[1120px] h-[88vh] rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
         {/* Header */}
-        <div className="px-4 py-2 rounded-[14px] bg-[#0e0e12] border border-white/[0.06] flex items-center justify-between shrink-0">
+        <div className="px-4 py-2.5 border-b border-white/[0.07] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <h3 className="text-[15.5px] font-medium text-white">{t(locale, 'selTitle')}</h3>
             <span className="text-[12px] text-ag-muted">
@@ -687,10 +687,10 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
           </div>
         </div>
 
-        {/* Body: Concentric Left Tool Card + Concentric Canvas Card */}
-        <div className="flex-1 flex gap-2 min-h-0">
+        {/* Body */}
+        <div className="flex-1 flex min-h-0">
           {/* Left Tool Controls */}
-          <div className="w-[266px] shrink-0 rounded-[16px] border border-white/[0.06] bg-[#0e0e12] p-3.5 overflow-y-auto no-scrollbar space-y-4">
+          <div className="w-[266px] shrink-0 border-r border-white/[0.07] bg-[#0e0e12] p-3.5 overflow-y-auto no-scrollbar space-y-4">
             <div>
               <div className="text-[11px] uppercase tracking-wider text-ag-muted mb-2">Tools</div>
               <div className="space-y-1">
@@ -799,9 +799,6 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                       />
                     </div>
                   )}
-                  <p className="text-[11px] text-ag-muted leading-snug">
-                    {t(locale, 'selStabilizerNote')}
-                  </p>
                 </div>
               </div>
             )}
@@ -844,7 +841,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
           </div>
 
           {/* Interactive Canvas */}
-          <div className="flex-1 rounded-[16px] border border-white/[0.06] bg-[#09090b] overflow-auto flex items-center justify-center p-6">
+          <div className="flex-1 bg-[#09090b] overflow-auto flex items-center justify-center p-6">
             <div
               className="relative bg-checkerboard rounded-lg shadow-[0_0_0_1px_rgba(255,255,255,0.12)] overflow-hidden"
               style={{
@@ -875,7 +872,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-3 py-1.5 flex items-center justify-end gap-2.5 shrink-0">
+        <div className="px-4 py-2.5 border-t border-white/[0.07] flex items-center justify-end gap-2.5 shrink-0">
           <button
             onClick={handleClosePreserveDraft}
             className="px-4 py-2 rounded-lg text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.06]"

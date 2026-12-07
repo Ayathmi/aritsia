@@ -64,10 +64,11 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
   const activeProfile =
     mode === 'text' ? resolveModelProfile(selectedModel, modelProfiles) : null
 
-  const activeEffortLabel = activeProfile?.supportsReasoning
-    ? activeProfile.reasoningLevels.find((l) => l.apiValue === selectedReasoningEffort)?.label ||
-      selectedReasoningEffort
-    : null
+  const activeEffortLabel =
+    activeProfile?.supportsReasoning && selectedReasoningEffort
+      ? activeProfile.reasoningLevels.find((l) => l.apiValue === selectedReasoningEffort)?.label ||
+        selectedReasoningEffort
+      : null
 
   const hoveredProfile =
     mode === 'text' && hoveredModel ? resolveModelProfile(hoveredModel, modelProfiles) : null
@@ -130,73 +131,69 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
         <ChevronDown className="w-3 h-3 text-ag-muted shrink-0" />
       </button>
 
-      {/* Concentric Main Model Popover: outer rounded-[18px] -> inner rounded-[12px] list tray -> rounded-[8px] rows */}
+      {/* Clean single-layer Model Popover (Item #2) */}
       {open && (
         <div
           onMouseLeave={scheduleClearHover}
-          className="absolute bottom-full left-0 mb-2 w-[274px] bg-[#16161b] border border-white/[0.11] rounded-[18px] shadow-panel p-1.5 z-50 animate-ag-fade-up"
+          className="absolute bottom-full left-0 mb-2 w-[274px] bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1.5 z-50 animate-ag-fade-up"
         >
           <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-ag-muted tracking-wide">
             {t(locale, 'modelMenuTitle')}
           </div>
 
-          <div className="rounded-[12px] bg-[#0e0e12] border border-white/[0.05] p-1">
-            {/* Scrollable List: NO scrollbar, dynamic top/bottom feathering! */}
-            <div
-              ref={listRef}
-              onScroll={updateScrollEdges}
-              style={maskStyle}
-              className="max-h-[260px] overflow-y-auto no-scrollbar space-y-0.5"
-            >
-              {models.length === 0 ? (
-                <div className="px-2.5 py-3 text-[12px] text-ag-muted text-center">
-                  {t(locale, 'noModelsFound')}
-                </div>
-              ) : (
-                models.map((m) => {
-                  const isSelected = m === selectedModel
-                  const profile =
-                    mode === 'text' ? resolveModelProfile(m, modelProfiles) : null
-                  const hasReasoning = Boolean(
-                    mode === 'text' &&
-                      profile?.supportsReasoning &&
-                      profile.reasoningLevels.length > 0
-                  )
+          <div
+            ref={listRef}
+            onScroll={updateScrollEdges}
+            style={maskStyle}
+            className="max-h-[260px] overflow-y-auto no-scrollbar space-y-0.5"
+          >
+            {models.length === 0 ? (
+              <div className="px-2.5 py-3 text-[12px] text-ag-muted text-center">
+                {t(locale, 'noModelsFound')}
+              </div>
+            ) : (
+              models.map((m) => {
+                const isSelected = m === selectedModel
+                const profile = mode === 'text' ? resolveModelProfile(m, modelProfiles) : null
+                const hasReasoning = Boolean(
+                  mode === 'text' &&
+                    profile?.supportsReasoning &&
+                    profile.reasoningLevels.length > 0
+                )
 
-                  return (
-                    <button
-                      key={m}
-                      type="button"
-                      onMouseEnter={(e) => handleRowEnter(m, e.currentTarget)}
-                      onClick={() => {
-                        onSelect(m, undefined)
-                        setOpen(false)
-                      }}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-[12.5px] text-left transition ${
-                        isSelected
-                          ? 'bg-white/[0.1] text-white'
-                          : hoveredModel === m
-                            ? 'bg-white/[0.06] text-white'
-                            : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <VendorIcon modelId={m} isImage={mode === 'image'} className="w-3.5 h-3.5" />
-                        <span className="truncate">{m}</span>
-                      </div>
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onMouseEnter={(e) => handleRowEnter(m, e.currentTarget)}
+                    onClick={() => {
+                      onSelect(m, undefined)
+                      setOpen(false)
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12.5px] text-left transition ${
+                      isSelected
+                        ? 'bg-white/[0.1] text-white'
+                        : hoveredModel === m
+                          ? 'bg-white/[0.06] text-white'
+                          : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <VendorIcon modelId={m} isImage={mode === 'image'} className="w-3.5 h-3.5" />
+                      <span className="truncate">{m}</span>
+                    </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        {isSelected && <Check className="w-3.5 h-3.5 text-white" />}
-                        {hasReasoning && <ChevronRight className="w-3.5 h-3.5 text-ag-muted" />}
-                      </div>
-                    </button>
-                  )
-                })
-              )}
-            </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isSelected && <Check className="w-3.5 h-3.5 text-white" />}
+                      {hasReasoning && <ChevronRight className="w-3.5 h-3.5 text-ag-muted" />}
+                    </div>
+                  </button>
+                )
+              })
+            )}
           </div>
 
-          {/* Rightward Hover Flyout Popover for Text Model Reasoning Effort */}
+          {/* Rightward Hover Flyout Popover for Text Model Reasoning Effort (Item #8: Unselected default option) */}
           {hoveredModel &&
             hoveredProfile &&
             hoveredProfile.supportsReasoning &&
@@ -209,12 +206,29 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
                 style={{
                   bottom: Math.max(0, Math.min(200, -hoveredRowTop - 20))
                 }}
-                className="absolute left-full ml-1.5 w-[184px] bg-[#16161b] border border-white/[0.11] rounded-[16px] shadow-panel p-1.5 z-50"
+                className="absolute left-full ml-1.5 w-[184px] bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1.5 z-50"
               >
                 <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-ag-muted">
                   {t(locale, 'reasoningMenuTitle')}
                 </div>
-                <div className="rounded-[11px] bg-[#0e0e12] border border-white/[0.05] p-1 space-y-0.5">
+                <div className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelect(hoveredModel, '')
+                      setOpen(false)
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-left transition ${
+                      hoveredModel === selectedModel && !selectedReasoningEffort
+                        ? 'bg-white/[0.11] text-white font-medium'
+                        : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
+                    }`}
+                  >
+                    <span className="truncate">{t(locale, 'reasoningEffortNone')}</span>
+                    {hoveredModel === selectedModel && !selectedReasoningEffort && (
+                      <Check className="w-3 h-3 text-white shrink-0" />
+                    )}
+                  </button>
                   {hoveredProfile.reasoningLevels.map((lvl) => {
                     const active =
                       hoveredModel === selectedModel &&
@@ -227,7 +241,7 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
                           onSelect(hoveredModel, lvl.apiValue)
                           setOpen(false)
                         }}
-                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] text-left transition ${
+                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-left transition ${
                           active
                             ? 'bg-white/[0.11] text-white font-medium'
                             : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'

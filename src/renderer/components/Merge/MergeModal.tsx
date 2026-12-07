@@ -140,20 +140,19 @@ export const MergeModal: React.FC<MergeModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/72 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[616px] p-2 rounded-[24px] bg-[#141418] border border-white/[0.11] shadow-panel animate-ag-fade-up">
-        <div className="rounded-[16px] bg-[#0e0e12] border border-white/[0.06] p-5">
-          <div className="flex items-center justify-between mb-5">
-            <div className="flex items-center gap-2 text-white">
-              <Layers className="w-4 h-4 text-ag-secondary" />
-              <h3 className="text-[16.5px] font-medium">{t(locale, 'mergeTitle')}</h3>
-            </div>
-            <button
-              onClick={onClose}
-              className="p-1.5 rounded-[10px] text-ag-muted hover:text-white hover:bg-white/[0.06]"
-            >
-              <X className="w-4 h-4" />
-            </button>
+      <div className="w-full max-w-[600px] rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel p-5 animate-ag-fade-up">
+        <div className="flex items-center justify-between mb-5">
+          <div className="flex items-center gap-2 text-white">
+            <Layers className="w-4 h-4 text-ag-secondary" />
+            <h3 className="text-[16.5px] font-medium">{t(locale, 'mergeTitle')}</h3>
           </div>
+          <button
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
 
         {/* Mode Selection Cards */}
         <div className="space-y-2 mb-5">
@@ -333,7 +332,6 @@ export const MergeModal: React.FC<MergeModalProps> = ({
                   : t(locale, 'mergeExecute')}
             </span>
           </button>
-        </div>
         </div>
       </div>
     </div>

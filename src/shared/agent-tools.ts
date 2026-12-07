@@ -1,4 +1,4 @@
-import type { ControlMode } from './types'
+import type { ControlMode, McpToolInfo } from './types'
 
 export const CONTROL_MODE_ORDER: readonly ControlMode[] = [
   'read_only',
@@ -54,8 +54,7 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
       properties: {
         prompt: {
           type: 'string',
-          description:
-            'Pure image-generation visual prompt/description (no conversational filler).'
+          description: 'Pure image-generation visual prompt/description (no conversational filler).'
         },
         size: {
           type: 'string',
@@ -91,14 +90,13 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   generate_image: {
     name: 'generate_image',
     description:
-      'Directly invoke the configured Image Generation model to generate or edit an image using a pure visual prompt and optional reference/selection attachments from this conversation. Returns the generated image metadata.',
+      'Directly invoke the configured Image Generation model to generate or edit an image using a pure visual prompt and optional reference/selection attachments from this conversation.',
     parameters: {
       type: 'object',
       properties: {
         prompt: {
           type: 'string',
-          description:
-            'Detailed, pure visual prompt for the image generation model.'
+          description: 'Detailed, pure visual prompt for the image generation model.'
         },
         size: {
           type: 'string',
@@ -113,7 +111,7 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
         background: {
           type: 'string',
           enum: ['auto', 'transparent', 'opaque'],
-          description: 'Optional background setting ("transparent" for isolated game sprites/assets).'
+          description: 'Optional background setting.'
         },
         n: {
           type: 'integer',
@@ -124,7 +122,7 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
         use_source_images: {
           type: 'boolean',
           description:
-            'If true (default when user attached images), passes the conversation reference/selection images to the image model for image-to-image / edit generation.'
+            'If true (default when user attached images or masks), passes conversation reference/selection images to the image model.'
         }
       },
       required: ['prompt'],
@@ -151,28 +149,263 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
       required: ['title', 'criteria'],
       additionalProperties: false
     }
+  },
+
+  // --- Adobe Photoshop & Illustrator Creative Automation Tools (Item #7) ---
+  adobe_run_jsx: {
+    name: 'adobe_run_jsx',
+    description:
+      'Execute an ExtendScript (.jsx) script directly inside running Adobe Photoshop or Adobe Illustrator. Assign your return value to `result` (string or JSON-serializable object) to inspect execution output.',
+    parameters: {
+      type: 'object',
+      properties: {
+        app: {
+          type: 'string',
+          enum: ['photoshop', 'illustrator'],
+          description: 'Target Adobe Creative Cloud application.'
+        },
+        script: {
+          type: 'string',
+          description:
+            'ExtendScript (ES3 JSX) source code. Set variable `result` to return data.'
+        }
+      },
+      required: ['app', 'script'],
+      additionalProperties: false
+    }
+  },
+  adobe_screenshot: {
+    name: 'adobe_screenshot',
+    description:
+      'Capture a visual PNG snapshot of the currently open Adobe Photoshop or Adobe Illustrator active document canvas (or screen window fallback) so you can inspect the live artwork.',
+    parameters: {
+      type: 'object',
+      properties: {
+        app: {
+          type: 'string',
+          enum: ['photoshop', 'illustrator'],
+          description: 'Adobe application to capture.'
+        },
+        max_dimension: {
+          type: 'integer',
+          minimum: 256,
+          maximum: 2048,
+          description: 'Optional max width/height in pixels for the exported preview.'
+        }
+      },
+      required: ['app'],
+      additionalProperties: false
+    }
+  },
+  illustrator_inspect_document: {
+    name: 'illustrator_inspect_document',
+    description:
+      'Read-only: Inspect the active Adobe Illustrator document metadata, artboards, full hierarchical layer tree, and page item objects (paths, shapes, text frames, positions, sizes, fill/stroke colors).',
+    parameters: {
+      type: 'object',
+      properties: {
+        max_items_per_layer: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 200,
+          description: 'Maximum page items to report per layer (default 50).'
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  illustrator_draw_shapes: {
+    name: 'illustrator_draw_shapes',
+    description:
+      'Programmatically draw vector artwork inside the active Adobe Illustrator document (optionally on a new/named layer): rectangles, ellipses, polygons, polylines/paths, and text labels with RGB fill/stroke colors.',
+    parameters: {
+      type: 'object',
+      properties: {
+        layer_name: {
+          type: 'string',
+          description: 'Optional target layer name (created if missing).'
+        },
+        shapes: {
+          type: 'array',
+          description: 'List of vector shapes to draw in Illustrator document coordinates.',
+          items: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', enum: ['rect', 'ellipse', 'path', 'text'] },
+              name: { type: 'string' },
+              x: { type: 'number' },
+              y: { type: 'number' },
+              width: { type: 'number' },
+              height: { type: 'number' },
+              points: {
+                type: 'array',
+                items: {
+                  type: 'array',
+                  items: { type: 'number' },
+                  minItems: 2,
+                  maxItems: 2
+                }
+              },
+              closed: { type: 'boolean' },
+              text: { type: 'string' },
+              fontSize: { type: 'number' },
+              fillRgb: {
+                type: 'array',
+                items: { type: 'number' },
+                minItems: 3,
+                maxItems: 3
+              },
+              strokeRgb: {
+                type: 'array',
+                items: { type: 'number' },
+                minItems: 3,
+                maxItems: 3
+              },
+              strokeWidth: { type: 'number' },
+              opacity: { type: 'number' }
+            },
+            required: ['type']
+          }
+        }
+      },
+      required: ['shapes'],
+      additionalProperties: false
+    }
+  },
+  photoshop_inspect_document: {
+    name: 'photoshop_inspect_document',
+    description:
+      'Read-only: Inspect the active Adobe Photoshop document metadata (name, size, DPI, color mode), full hierarchical layers & layer sets, visibility, opacity, blend modes, bounds, and text layer contents.',
+    parameters: {
+      type: 'object',
+      properties: {
+        max_depth: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 10,
+          description: 'Max layer group traversal depth (default 6).'
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  photoshop_modify_layers: {
+    name: 'photoshop_modify_layers',
+    description:
+      'Modify layers inside the active Adobe Photoshop document: toggle visibility, set opacity/blend mode, rename, create a new layer, or apply non-destructive adjustments (gaussian_blur, hue_saturation, brightness_contrast).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'create_layer',
+            'set_properties',
+            'gaussian_blur',
+            'brightness_contrast',
+            'hue_saturation'
+          ]
+        },
+        layer_name: {
+          type: 'string',
+          description: 'Target layer name (or new layer name when action is create_layer).'
+        },
+        new_name: { type: 'string' },
+        visible: { type: 'boolean' },
+        opacity: { type: 'number', minimum: 0, maximum: 100 },
+        blend_mode: { type: 'string' },
+        radius: { type: 'number', description: 'Blur radius in pixels for gaussian_blur.' },
+        brightness: { type: 'number', minimum: -150, maximum: 150 },
+        contrast: { type: 'number', minimum: -50, maximum: 100 },
+        hue: { type: 'number', minimum: -180, maximum: 180 },
+        saturation: { type: 'number', minimum: -100, maximum: 100 },
+        lightness: { type: 'number', minimum: -100, maximum: 100 }
+      },
+      required: ['action'],
+      additionalProperties: false
+    }
+  },
+  adobe_place_image: {
+    name: 'adobe_place_image',
+    description:
+      'Place a generated or workspace image file directly into the active Adobe Photoshop or Adobe Illustrator document as a new layer/placed artwork.',
+    parameters: {
+      type: 'object',
+      properties: {
+        app: {
+          type: 'string',
+          enum: ['photoshop', 'illustrator']
+        },
+        image_path: {
+          type: 'string',
+          description: 'Absolute path to a workspace or generated PNG/JPG image.'
+        },
+        layer_name: {
+          type: 'string',
+          description: 'Optional name for the newly placed layer.'
+        },
+        fit_canvas: {
+          type: 'boolean',
+          description: 'Scale placed artwork to match active document canvas dimensions.'
+        }
+      },
+      required: ['app', 'image_path'],
+      additionalProperties: false
+    }
   }
 }
 
-/**
- * Strictly returns ONLY the permitted safe tools for the active control mode.
- * Zero shell/command execution or destructive file tools exist at any tier.
- */
-export function getAllowedToolNames(mode: ControlMode): string[] {
+export const ADOBE_READ_TOOLS = [
+  'adobe_screenshot',
+  'illustrator_inspect_document',
+  'photoshop_inspect_document'
+] as const
+
+export const ADOBE_WRITE_TOOLS = [
+  'adobe_run_jsx',
+  'illustrator_draw_shapes',
+  'photoshop_modify_layers',
+  'adobe_place_image'
+] as const
+
+export function getAllowedToolNames(
+  mode: ControlMode,
+  options?: { enableAdobeTools?: boolean }
+): string[] {
+  const adobeEnabled = options?.enableAdobeTools ?? true
   switch (mode) {
     case 'read_only':
       return []
     case 'fill_prompt':
-      return ['list_workspace_files', 'inspect_art_file', 'prepare_image_prompt']
+      return [
+        'list_workspace_files',
+        'inspect_art_file',
+        'prepare_image_prompt',
+        ...(adobeEnabled ? [...ADOBE_READ_TOOLS] : [])
+      ]
     case 'auto_generate':
-      return ['list_workspace_files', 'inspect_art_file', 'generate_image']
+      return [
+        'list_workspace_files',
+        'inspect_art_file',
+        'generate_image',
+        ...(adobeEnabled ? [...ADOBE_READ_TOOLS, ...ADOBE_WRITE_TOOLS] : [])
+      ]
     case 'accelerate':
-      return ['list_workspace_files', 'inspect_art_file', 'set_iteration_goal', 'generate_image']
+      return [
+        'list_workspace_files',
+        'inspect_art_file',
+        'set_iteration_goal',
+        'generate_image',
+        ...(adobeEnabled ? [...ADOBE_READ_TOOLS, ...ADOBE_WRITE_TOOLS] : [])
+      ]
   }
 }
 
-export function getResponsesApiTools(mode: ControlMode): Array<Record<string, unknown>> {
-  return getAllowedToolNames(mode).map((name) => {
+export function getResponsesApiTools(
+  mode: ControlMode,
+  options?: { enableAdobeTools?: boolean; mcpTools?: McpToolInfo[] }
+): Array<Record<string, unknown>> {
+  const builtIn = getAllowedToolNames(mode, options).map((name) => {
     const spec = SAFE_AGENT_TOOL_SPECS[name]
     return {
       type: 'function',
@@ -181,20 +414,33 @@ export function getResponsesApiTools(mode: ControlMode): Array<Record<string, un
       parameters: spec.parameters
     }
   })
+
+  // External MCP tools are exposed only outside read_only mode
+  const external =
+    mode !== 'read_only' && options?.mcpTools
+      ? options.mcpTools.map((mt) => ({
+          type: 'function',
+          name: mt.qualifiedName,
+          description: `[MCP:${mt.serverName}] ${mt.description || mt.name}`,
+          parameters: mt.inputSchema || { type: 'object', properties: {} }
+        }))
+      : []
+
+  return [...builtIn, ...external]
 }
 
-export function getChatCompletionsTools(mode: ControlMode): Array<Record<string, unknown>> {
-  return getAllowedToolNames(mode).map((name) => {
-    const spec = SAFE_AGENT_TOOL_SPECS[name]
-    return {
-      type: 'function',
-      function: {
-        name: spec.name,
-        description: spec.description,
-        parameters: spec.parameters
-      }
+export function getChatCompletionsTools(
+  mode: ControlMode,
+  options?: { enableAdobeTools?: boolean; mcpTools?: McpToolInfo[] }
+): Array<Record<string, unknown>> {
+  return getResponsesApiTools(mode, options).map((tool) => ({
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters
     }
-  })
+  }))
 }
 
 export function buildModeSystemInstruction(
@@ -206,23 +452,23 @@ export function buildModeSystemInstruction(
       return `Control Mode: Read-Only. Do NOT claim to invoke tools or generate images directly. Provide clear analysis and pure image-generation prompts so the artist can highlight and extract them manually.`
 
     case 'fill_prompt':
-      return `Control Mode: Fill Prompt. You have read-only workspace inspection tools and the "prepare_image_prompt" tool.
-When you have crafted a ready-to-use image prompt for the artist, call "prepare_image_prompt" with ONLY the pure visual prompt (no markdown headers or chat chatter inside the prompt field) so Aritsia switches to Image Mode and fills the composer input box for the user to review/edit and send manually.`
+      return `Control Mode: Fill Prompt. You have read-only inspection tools (workspace & Adobe inspect/screenshot) and "prepare_image_prompt".
+When you have crafted a ready-to-use image prompt, call "prepare_image_prompt" with ONLY the pure visual prompt so Aritsia switches to Image Mode and fills the input box without auto-sending.`
 
     case 'auto_generate':
-      return `Control Mode: Auto Generate. You have read-only workspace inspection tools and the "generate_image" tool.
-When the artist asks you to create, modify, render, or iterate on artwork, directly call "generate_image" with a carefully crafted pure visual prompt (and use_source_images=true if editing attached artwork/selections). Do not ask the user to copy-paste prompts manually. After the tool returns, briefly summarize the result.`
+      return `Control Mode: Auto Generate. You have inspection tools, "generate_image" (which automatically saves merged PSD copies when a source PSD is linked), and Adobe Photoshop/Illustrator automation tools (JSX execution, document inspection, drawing, layer modification, placing images).
+When asked to create, edit, or draw artwork, directly execute the appropriate tools without asking the user to copy-paste prompts manually.`
 
     case 'accelerate': {
       const goalContext =
         activeGoal && activeGoal.status !== 'ended'
-          ? `\nActive Iteration Goal: "${activeGoal.title}" (Completed rounds so far: ${activeGoal.currentRound}; Criteria: ${activeGoal.criteria.join('; ')}). Incorporate the user's latest review feedback to refine the prompt and run the next generation round.`
+          ? `\nActive Iteration Goal: "${activeGoal.title}" (Completed rounds so far: ${activeGoal.currentRound}; Criteria: ${activeGoal.criteria.join('; ')}). Incorporate the user's latest review feedback and any newly drawn mask/reference image to refine the prompt and run the next generation round.`
           : `\nNo active iteration goal yet. First call "set_iteration_goal" to lay out the visual Goal and concrete criteria, then call "generate_image" for Round 1.`
-      return `Control Mode: Accelerate (Goal-Driven Multi-Round Iteration). You have safe read-only workspace inspection tools, "set_iteration_goal", and "generate_image".
+      return `Control Mode: Accelerate (Goal-Driven Multi-Round Iteration). You have workspace & Adobe tools, "set_iteration_goal", and "generate_image".
 Workflow for each turn:
 1. Establish or update the Goal using "set_iteration_goal" when starting or when the user pivots direction.
-2. Call "generate_image" ONCE for this iteration round using the refined visual prompt.
-3. Immediately after "generate_image" finishes, present a concise review note explaining what was generated in this round and invite the user's feedback (or to click "End Iteration" if satisfied). Never run multiple back-to-back generation rounds without pausing for user review.${goalContext}`
+2. Call "generate_image" ONCE for this iteration round using the refined visual prompt (respecting any edited mask or original full reference image provided by the user).
+3. Immediately after "generate_image" finishes, present a concise review summary and wait for user review feedback or "End Iteration". Never run back-to-back generation rounds without pausing for user review.${goalContext}`
     }
   }
 }

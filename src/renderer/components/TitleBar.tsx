@@ -28,9 +28,14 @@ export const TitleBar: React.FC = () => {
   const activeSession = sessions.find((s) => s.id === activeSessionId)
   const canSwitchWs = !activeSession || !activeSession.started
   const locale = settings?.locale ?? 'zh_CN'
+  const isMac = window.aritsia.platform === 'darwin'
 
   return (
-    <header className="h-[34px] shrink-0 bg-ag-sidebar flex items-center justify-between pl-3 pr-0 select-none app-drag z-40">
+    <header
+      className={`h-[34px] shrink-0 bg-ag-sidebar flex items-center justify-between select-none app-drag z-40 ${
+        isMac ? 'pl-[78px] pr-3' : 'pl-3 pr-0'
+      }`}
+    >
       {/* Left: Minimal Antigravity brand & breadcrumb */}
       <div className="flex items-center gap-3 app-no-drag min-w-0">
         <div className="flex items-center gap-2">
@@ -143,38 +148,44 @@ export const TitleBar: React.FC = () => {
         )}
       </div>
 
-      {/* Right: Subtle language switcher + crisp Antigravity window controls */}
+      {/* Right: Subtle language switcher + Windows/Linux window controls (macOS uses native traffic lights) */}
       <div className="flex items-center h-full app-no-drag">
         <button
           onClick={() => setLocale(locale === 'zh_CN' ? 'en_US' : 'zh_CN')}
-          className="h-6 px-2 mr-1.5 rounded-md hover:bg-white/[0.07] text-[11px] text-ag-secondary hover:text-white flex items-center gap-1 transition"
+          className={`h-6 px-2 rounded-md hover:bg-white/[0.07] text-[11px] text-ag-secondary hover:text-white flex items-center gap-1 transition ${
+            isMac ? '' : 'mr-1.5'
+          }`}
           title="Switch Language / 切换语言"
         >
           <Globe className="w-3 h-3 opacity-75" />
           <span>{locale === 'zh_CN' ? '中文' : 'EN'}</span>
         </button>
 
-        <button
-          onClick={() => window.aritsia.window.minimize()}
-          className="h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-white/[0.07] hover:text-white transition"
-          aria-label="Minimize"
-        >
-          <Minus className="w-3.5 h-3.5" />
-        </button>
-        <button
-          onClick={() => window.aritsia.window.maximizeToggle()}
-          className="h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-white/[0.07] hover:text-white transition"
-          aria-label="Maximize"
-        >
-          {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
-        </button>
-        <button
-          onClick={() => window.aritsia.window.close()}
-          className="h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-[#e53935] hover:text-white transition"
-          aria-label="Close"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        {!isMac && (
+          <>
+            <button
+              onClick={() => window.aritsia.window.minimize()}
+              className="h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-white/[0.07] hover:text-white transition"
+              aria-label="Minimize"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => window.aritsia.window.maximizeToggle()}
+              className="h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-white/[0.07] hover:text-white transition"
+              aria-label="Maximize"
+            >
+              {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
+            </button>
+            <button
+              onClick={() => window.aritsia.window.close()}
+              className="h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-[#e53935] hover:text-white transition"
+              aria-label="Close"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
       </div>
     </header>
   )

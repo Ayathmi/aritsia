@@ -18,11 +18,13 @@ export function sanitizeFsName(name: string, fallback = 'untitled'): string {
 }
 
 export function getDefaultStorageRoot(): string {
-  // Windows LocalLow\aritsia per spec, with graceful fallback to Roaming/userData
-  const localLow = path.join(os.homedir(), 'AppData', 'LocalLow')
-  if (fs.existsSync(localLow)) {
-    return path.join(localLow, 'aritsia')
+  if (process.platform === 'win32') {
+    const localLow = path.join(os.homedir(), 'AppData', 'LocalLow')
+    if (fs.existsSync(localLow)) {
+      return path.join(localLow, 'aritsia')
+    }
   }
+  // On macOS: ~/Library/Application Support/aritsia; Linux: ~/.config/aritsia; Windows fallback: Roaming\aritsia
   return path.join(app.getPath('appData'), 'aritsia')
 }
 
@@ -51,8 +53,11 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
       strength: 55
     },
     applyPsdStylesByDefault: true,
-    reasoningEffort: 'medium',
+    reasoningEffort: '',
     controlMode: 'read_only',
+    autoMergePsdInAutoMode: true,
+    enableAdobeTools: true,
+    mcpServers: [],
     cachedTextModels: [],
     cachedImageModels: [],
     modelProfiles: {}
@@ -74,17 +79,19 @@ function copyDirRecursiveSync(src: string, dest: string): void {
   }
 }
 
-function rewritePathStringsDeep<T>(obj: T, oldRoot: string, newRoot: string): T {
+export function rewritePathStringsDeep<T>(obj: T, oldRoot: string, newRoot: string): T {
   const oldNorm = path.resolve(oldRoot)
   const newNorm = path.resolve(newRoot)
-  const oldNormLower = oldNorm.toLowerCase()
+  const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin'
+  const oldCmp = caseInsensitive ? oldNorm.toLowerCase() : oldNorm
 
   const walk = (val: unknown): unknown => {
     if (typeof val === 'string') {
-      const candidate = val.replace(/\//g, '\\')
-      if (candidate.toLowerCase().startsWith(oldNormLower)) {
+      const candidate = process.platform === 'win32' ? val.replace(/\//g, path.sep) : val
+      const candidateCmp = caseInsensitive ? candidate.toLowerCase() : candidate
+      if (candidateCmp.startsWith(oldCmp)) {
         const suffix = candidate.slice(oldNorm.length)
-        if (suffix === '' || suffix.startsWith('\\')) {
+        if (suffix === '' || suffix.startsWith(path.sep) || suffix.startsWith('/')) {
           return newNorm + suffix
         }
       }
@@ -208,6 +215,7 @@ export class StorageManager {
         imageApi: { ...defaults.imageApi, ...(parsed.imageApi || {}) },
         stabilizer: { ...defaults.stabilizer, ...(parsed.stabilizer || {}) },
         modelProfiles: { ...(parsed.modelProfiles || {}) },
+        mcpServers: Array.isArray(parsed.mcpServers) ? parsed.mcpServers : [],
         storageRoot: this.storageRoot
       }
     } catch {
@@ -230,6 +238,10 @@ export class StorageManager {
         patch.modelProfiles !== undefined
           ? patch.modelProfiles
           : this.settings.modelProfiles,
+      mcpServers:
+        patch.mcpServers !== undefined
+          ? patch.mcpServers
+          : this.settings.mcpServers,
       storageRoot: this.storageRoot
     }
     this.writeJsonAtomic(path.join(this.storageRoot, 'config.json'), this.settings)

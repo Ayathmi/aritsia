@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Prepares an offline, relocatable Python 3.12 runtime for macOS (arm64 or x86_64)
+# with Pillow, psd-tools, numpy, scipy, and aggdraw pre-installed into resources/python-runtime-mac.tar.gz.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+ARCH="${1:-$(uname -m)}"
+
+if [[ "$ARCH" == "arm64" || "$ARCH" == "aarch64" ]]; then
+  PBS_ARCH="aarch64-apple-darwin"
+else
+  PBS_ARCH="x86_64-apple-darwin"
+fi
+
+PY_TAG="20250409"
+PY_VER="3.12.10"
+ARCHIVE_NAME="cpython-${PY_VER}+${PY_TAG}-${PBS_ARCH}-install_only_stripped.tar.gz"
+DOWNLOAD_URL="https://github.com/astral-sh/python-build-standalone/releases/download/${PY_TAG}/${ARCHIVE_NAME}"
+
+WORK_DIR="${PROJECT_ROOT}/build/mac-python-stage"
+OUT_ARCHIVE="${PROJECT_ROOT}/resources/python-runtime-mac.tar.gz"
+
+echo "[Aritsia] Preparing offline macOS Python ${PY_VER} (${PBS_ARCH})..."
+rm -rf "$WORK_DIR"
+mkdir -p "$WORK_DIR" "${PROJECT_ROOT}/resources"
+
+curl -fsSL "$DOWNLOAD_URL" -o "${WORK_DIR}/${ARCHIVE_NAME}"
+tar -xzf "${WORK_DIR}/${ARCHIVE_NAME}" -C "$WORK_DIR"
+
+PY_BIN="${WORK_DIR}/python/bin/python3"
+chmod +x "$PY_BIN"
+
+echo "[Aritsia] Installing Pillow, psd-tools, numpy, scipy, aggdraw..."
+"$PY_BIN" -m pip install --no-cache-dir --upgrade pip
+"$PY_BIN" -m pip install --no-cache-dir pillow psd-tools numpy scipy aggdraw
+
+echo "[Aritsia] Packing ${OUT_ARCHIVE}..."
+rm -rf "${PROJECT_ROOT}/python-runtime"
+mv "${WORK_DIR}/python" "${PROJECT_ROOT}/python-runtime"
+tar -czf "$OUT_ARCHIVE" -C "${PROJECT_ROOT}/python-runtime" .
+rm -rf "$WORK_DIR"
+
+echo "[Aritsia] Ready: ${OUT_ARCHIVE}"

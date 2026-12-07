@@ -12,7 +12,8 @@ import {
   FolderOpen,
   Upload,
   ChevronDown,
-  Check
+  Check,
+  Image as ImageIcon
 } from 'lucide-react'
 import type { AttachmentItem, ImageGenerationParams, Session } from '@shared/types'
 import { isSupportedArtFile } from '@shared/models'
@@ -24,6 +25,7 @@ import { SelectionEditorModal } from '../Selection/SelectionEditorModal'
 import { WorkspaceFilePicker } from '../Workspace/WorkspaceFilePicker'
 import { ModelSelectorPopover } from './ModelSelectorPopover'
 import { ControlModeSelector } from './ControlModeSelector'
+import { NumberInput } from '../ui/NumberInput'
 
 interface ComposerProps {
   session: Session | null
@@ -68,51 +70,49 @@ const OptionPill: React.FC<OptionPillProps> = ({
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute bottom-full left-0 mb-2 min-w-[148px] bg-[#16161b] border border-white/[0.11] rounded-[16px] shadow-panel p-1.5 z-50 animate-ag-fade-up">
-            <div className="rounded-[11px] bg-[#0e0e12] border border-white/[0.05] p-1 space-y-0.5 max-h-[240px] overflow-y-auto no-scrollbar">
-              {options.map((opt) => {
-                const active = opt.value === value
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => {
-                      onChange(opt.value)
-                      setOpen(false)
-                    }}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] text-left transition ${
-                      active
-                        ? 'bg-white/[0.1] text-white font-medium'
-                        : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
-                    }`}
-                  >
-                    <span className="whitespace-nowrap">{opt.label}</span>
-                    {active && <Check className="w-3 h-3 text-white shrink-0" />}
-                  </button>
-                )
-              })}
+          <div className="absolute bottom-full left-0 mb-2 min-w-[148px] bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1 z-50 animate-ag-fade-up space-y-0.5 max-h-[240px] overflow-y-auto no-scrollbar">
+            {options.map((opt) => {
+              const active = opt.value === value
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => {
+                    onChange(opt.value)
+                    setOpen(false)
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-left transition ${
+                    active
+                      ? 'bg-white/[0.1] text-white font-medium'
+                      : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
+                  }`}
+                >
+                  <span className="whitespace-nowrap">{opt.label}</span>
+                  {active && <Check className="w-3 h-3 text-white shrink-0" />}
+                </button>
+              )
+            })}
 
-              {onCustomClick && customOptionLabel && (
-                <>
-                  <div className="my-1 border-t border-white/[0.07]" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpen(false)
-                      onCustomClick()
-                    }}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] text-left transition ${
-                      !isPreset
-                        ? 'bg-white/[0.1] text-white font-medium'
-                        : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
-                    }`}
-                  >
-                    <span>{customOptionLabel}</span>
-                    {!isPreset && <Check className="w-3 h-3 text-white shrink-0" />}
-                  </button>
-                </>
-              )}
-            </div>
+            {onCustomClick && customOptionLabel && (
+              <>
+                <div className="my-1 border-t border-white/[0.07]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false)
+                    onCustomClick()
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-left transition ${
+                    !isPreset
+                      ? 'bg-white/[0.1] text-white font-medium'
+                      : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
+                  }`}
+                >
+                  <span>{customOptionLabel}</span>
+                  {!isPreset && <Check className="w-3 h-3 text-white shrink-0" />}
+                </button>
+              </>
+            )}
           </div>
         </>
       )}
@@ -144,6 +144,7 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
   const sendTextMessage = useAppStore((s) => s.sendTextMessage)
   const sendImageGeneration = useAppStore((s) => s.sendImageGeneration)
   const abortSessionTasks = useAppStore((s) => s.abortSessionTasks)
+  const referenceOriginalImages = useAppStore((s) => s.referenceOriginalImages)
   const showToast = useAppStore((s) => s.showToast)
 
   const locale = settings.locale
@@ -155,8 +156,8 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
   const [gifModalAttachment, setGifModalAttachment] = useState<AttachmentItem | null>(null)
   const [selectionAttachment, setSelectionAttachment] = useState<AttachmentItem | null>(null)
   const [customSizeOpen, setCustomSizeOpen] = useState(false)
-  const [customW, setCustomW] = useState('1024')
-  const [customH, setCustomH] = useState('1024')
+  const [customW, setCustomW] = useState(1024)
+  const [customH, setCustomH] = useState(1024)
   const [dragOver, setDragOver] = useState(false)
   const [importing, setImporting] = useState(false)
 
@@ -203,7 +204,11 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
       ? session?.selectedTextModel || settings.defaultTextModel
       : session?.selectedImageModel || settings.defaultImageModel
 
-  const currentEffort = session?.selectedReasoningEffort || settings.reasoningEffort || 'medium'
+  // Item #8: Default reasoning effort is unselected (''), never forced to 'medium'
+  const currentEffort =
+    session?.selectedReasoningEffort !== undefined
+      ? session.selectedReasoningEffort
+      : (settings.reasoningEffort ?? '')
   const currentControlMode = session?.controlMode || settings.controlMode || 'read_only'
 
   const importFilePaths = async (paths: string[]) => {
@@ -291,18 +296,18 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
   const openCustomSizeModal = () => {
     const match = /^(\d+)x(\d+)$/i.exec(imageSize)
     if (match) {
-      setCustomW(match[1])
-      setCustomH(match[2])
+      setCustomW(Number(match[1]) || 1024)
+      setCustomH(Number(match[2]) || 1024)
     } else {
-      setCustomW('1024')
-      setCustomH('1024')
+      setCustomW(1024)
+      setCustomH(1024)
     }
     setCustomSizeOpen(true)
   }
 
   const applyCustomSize = () => {
-    const w = Math.max(256, Math.min(4096, Math.round(Number(customW) || 1024)))
-    const h = Math.max(256, Math.min(4096, Math.round(Number(customH) || 1024)))
+    const w = Math.max(256, Math.min(4096, Math.round(customW || 1024)))
+    const h = Math.max(256, Math.min(4096, Math.round(customH || 1024)))
     setImageOptions({ size: `${w}x${h}` })
     setCustomSizeOpen(false)
   }
@@ -362,15 +367,12 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
       onDrop={handleDrop}
       className="px-4 pb-3.5 pt-1.5 shrink-0 relative"
     >
-      {/* Wider, sleeker Concentric Nested Antigravity Composer */}
+      {/* Clean single-layer Antigravity Composer (Item #2) */}
       <div
-        className={`w-full max-w-[980px] mx-auto rounded-[20px] p-1.5 bg-[#131317] border transition-all shadow-composer ${
-          dragOver
-            ? 'border-white/40 ring-1 ring-white/25'
-            : 'border-white/[0.09]'
+        className={`w-full max-w-[980px] mx-auto rounded-2xl bg-[#16161b] border transition-all shadow-composer ${
+          dragOver ? 'border-white/40 ring-1 ring-white/25' : 'border-white/[0.09]'
         }`}
       >
-        <div className="rounded-[15px] bg-[#18181d] border border-white/[0.06]">
         {dragOver && (
           <div className="px-4 py-2 text-[12px] text-white/90 border-b border-ag-border flex items-center gap-2">
             <Upload className="w-3.5 h-3.5" />
@@ -587,6 +589,19 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
                       <FolderOpen className="w-3.5 h-3.5 text-ag-secondary" />
                       <span>{t(locale, 'browseWorkspaceFiles')}</span>
                     </button>
+                    {session && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachMenuOpen(false)
+                          referenceOriginalImages(session.id)
+                        }}
+                        className="w-full px-3 py-2 text-left text-[12.5px] text-ag-accent hover:bg-white/[0.06] flex items-center gap-2 border-t border-white/[0.06] mt-1 pt-2"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>{t(locale, 'referenceOriginalBtn')}</span>
+                      </button>
+                    )}
                   </div>
                 </>
               )}
@@ -671,7 +686,7 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
           </div>
 
           {/* Right Side: Control Mode Pill + Send/Generate button strictly separated & never overlapping */}
-          <div className="shrink-0 flex items-center gap-1.5 pl-2 bg-[#18181d] relative z-10">
+          <div className="shrink-0 flex items-center gap-1.5 pl-2 bg-[#16161b] relative z-10">
             <ControlModeSelector
               value={currentControlMode}
               onChange={(mode) => void setControlMode(mode)}
@@ -709,72 +724,67 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
             )}
           </div>
         </div>
-        </div>
       </div>
 
-      {/* Custom Size Dialog (Concentric nested card) */}
+      {/* Custom Size Dialog — Single rounded card + Custom NumberInput (Items #2 & #6) */}
       {customSizeOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-[376px] p-2 rounded-[24px] bg-[#15151a] border border-white/[0.11] shadow-panel animate-ag-fade-up">
-            <div className="rounded-[16px] bg-[#0e0e12] border border-white/[0.06] p-5">
-              <div className="flex items-center justify-between mb-4">
-                <h4 className="text-[15px] font-medium text-white">
-                  {t(locale, 'customSizeTitle')}
-                </h4>
-                <button
-                  type="button"
-                  onClick={() => setCustomSizeOpen(false)}
-                  className="p-1 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06]"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+          <div className="w-full max-w-[360px] rounded-2xl bg-[#15151a] border border-white/[0.11] shadow-panel p-5 animate-ag-fade-up">
+            <div className="flex items-center justify-between mb-4">
+              <h4 className="text-[15px] font-medium text-white">
+                {t(locale, 'customSizeTitle')}
+              </h4>
+              <button
+                type="button"
+                onClick={() => setCustomSizeOpen(false)}
+                className="p-1 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 mb-5">
+              <div>
+                <label className="block text-[12px] text-ag-secondary mb-1.5">
+                  {t(locale, 'customWidthLabel')}
+                </label>
+                <NumberInput
+                  min={256}
+                  max={4096}
+                  step={64}
+                  value={customW}
+                  onChange={setCustomW}
+                  className="w-full"
+                />
               </div>
-              <div className="grid grid-cols-2 gap-3 mb-5">
-                <div>
-                  <label className="block text-[12px] text-ag-secondary mb-1.5">
-                    {t(locale, 'customWidthLabel')}
-                  </label>
-                  <input
-                    type="number"
-                    min={256}
-                    max={4096}
-                    step={64}
-                    value={customW}
-                    onChange={(e) => setCustomW(e.target.value)}
-                    className="w-full px-3 py-2 rounded-[10px] bg-[#16161b] border border-white/[0.08] text-[13px] text-white focus:outline-none focus:border-white/30"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] text-ag-secondary mb-1.5">
-                    {t(locale, 'customHeightLabel')}
-                  </label>
-                  <input
-                    type="number"
-                    min={256}
-                    max={4096}
-                    step={64}
-                    value={customH}
-                    onChange={(e) => setCustomH(e.target.value)}
-                    className="w-full px-3 py-2 rounded-[10px] bg-[#16161b] border border-white/[0.08] text-[13px] text-white focus:outline-none focus:border-white/30"
-                  />
-                </div>
+              <div>
+                <label className="block text-[12px] text-ag-secondary mb-1.5">
+                  {t(locale, 'customHeightLabel')}
+                </label>
+                <NumberInput
+                  min={256}
+                  max={4096}
+                  step={64}
+                  value={customH}
+                  onChange={setCustomH}
+                  className="w-full"
+                />
               </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCustomSizeOpen(false)}
-                  className="px-3.5 py-1.5 rounded-[10px] text-[12.5px] text-ag-secondary hover:text-white hover:bg-white/[0.06]"
-                >
-                  {t(locale, 'cancel')}
-                </button>
-                <button
-                  type="button"
-                  onClick={applyCustomSize}
-                  className="px-4 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90"
-                >
-                  {t(locale, 'confirm')}
-                </button>
-              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCustomSizeOpen(false)}
+                className="px-3.5 py-1.5 rounded-lg text-[12.5px] text-ag-secondary hover:text-white hover:bg-white/[0.06]"
+              >
+                {t(locale, 'cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={applyCustomSize}
+                className="px-4 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90"
+              >
+                {t(locale, 'confirm')}
+              </button>
             </div>
           </div>
         </div>

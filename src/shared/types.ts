@@ -2,10 +2,10 @@ export type Locale = 'zh_CN' | 'en_US'
 
 /**
  * 4-tier Agent Permission & Control Modes (ascending permissions top -> bottom):
- * 0: 'read_only'     - 只读: manual prompt extraction only, no tools exposed
- * 1: 'fill_prompt'   - 帮我填写: model can inspect workspace & prepare prompt in Image Mode without auto-sending
- * 2: 'auto_generate' - 自动生成: model can directly dispatch image generation without manual sending
- * 3: 'accelerate'    - 加速模式: model sets Goal, runs multi-round auto image generation with per-round user review until "结束迭代"
+ * 0: 'read_only'     - 只读
+ * 1: 'fill_prompt'   - 帮我填写
+ * 2: 'auto_generate' - 自动生成
+ * 3: 'accelerate'    - 加速模式
  */
 export type ControlMode = 'read_only' | 'fill_prompt' | 'auto_generate' | 'accelerate'
 
@@ -27,7 +27,7 @@ export interface ToolCallRecord {
 }
 
 export type TextApiType = 'responses' | 'chat_completions'
-export type ImageApiType = 'images' | 'responses'
+export type ImageApiType = 'images' | 'responses' | 'volcengine' | 'bailian' | 'scnet'
 
 export interface ApiEndpointConfig {
   apiKey: string
@@ -62,6 +62,59 @@ export interface ModelProfile {
   reasoningLevels: ReasoningEffortLevel[]
 }
 
+export interface McpArgPair {
+  id: string
+  option: string // e.g. "--port" or "-y" (may be blank for positional arg)
+  value: string  // e.g. "3000" or "@scope/pkg" (may be blank for boolean flag)
+}
+
+export interface McpEnvPair {
+  id: string
+  key: string
+  value: string
+}
+
+export interface McpUserConfigField {
+  key: string
+  type: string
+  title: string
+  description?: string
+  required?: boolean
+  sensitive?: boolean
+  defaultValue?: string
+}
+
+export interface McpServerConfig {
+  id: string
+  name: string
+  displayName?: string
+  description?: string
+  enabled: boolean
+  source: 'custom' | 'mcpb'
+  bundleDir?: string
+  command: string
+  args: McpArgPair[]
+  env: McpEnvPair[]
+  userConfigSchema?: McpUserConfigField[]
+  userConfigValues?: Record<string, string>
+}
+
+export interface McpToolInfo {
+  serverId: string
+  serverName: string
+  name: string
+  qualifiedName: string
+  description: string
+  inputSchema: Record<string, unknown>
+}
+
+export interface McpServerRuntimeState {
+  serverId: string
+  connected: boolean
+  tools: McpToolInfo[]
+  error?: string
+}
+
 export interface AppSettings {
   locale: Locale
   onboardingCompleted: boolean
@@ -73,8 +126,12 @@ export interface AppSettings {
   storageRoot: string
   stabilizer: BrushStabilizerConfig
   applyPsdStylesByDefault: boolean
+  /** Empty string = no reasoning tier selected by default */
   reasoningEffort: string
   controlMode: ControlMode
+  autoMergePsdInAutoMode: boolean
+  enableAdobeTools: boolean
+  mcpServers: McpServerConfig[]
   cachedTextModels: string[]
   cachedImageModels: string[]
   modelProfiles: Record<string, ModelProfile>
@@ -179,9 +236,7 @@ export interface AttachmentItem {
   id: string
   kind: 'image' | 'psd' | 'psd_layer' | 'gif_frame' | 'selection'
   name: string
-  /** File path sent to AI (for PSD parent, this is previewPath; for extracted layers/selections, the extracted PNG) */
   path: string
-  /** Original source file path (e.g. original .psd or .gif or base image before selection) */
   sourcePath: string
   mimeType: string
   width?: number
@@ -198,9 +253,7 @@ export interface AttachmentItem {
   psdLayerName?: string
   psdApplyStyles?: boolean
   selection?: SelectionExtractInfo
-  /** Persisted full-resolution selection mask PNG data URL so selection remains editable before submission */
   selectionMaskDataUrl?: string
-  /** Persisted selection editor options */
   selectionDraftOptions?: {
     submissionMode: 'extract' | 'inpaint_mask'
     cropToSelection: boolean
@@ -226,13 +279,11 @@ export interface GeneratedImageItem {
 export interface ImageGenerationParams {
   model: string
   prompt: string
-  /** 'auto' or 'WxH' (e.g. '1024x1024', '1536x1024', '1024x1536', or custom 'WxH') */
   size: string
   quality: 'auto' | 'low' | 'medium' | 'high'
   background: 'auto' | 'transparent' | 'opaque'
   n: number
   inputFidelity?: 'low' | 'high'
-  /** Attachments actually submitted (extracted selection temp file if selection made, else full image) */
   attachments: AttachmentItem[]
 }
 
@@ -257,9 +308,7 @@ export interface TimelineItem {
   error?: string
   retryAttempt?: number
   retryDelayMs?: number
-  /** Link to the text prompt turn that led to this image generation (for Retry -> Step d) */
   originPromptItemId?: string
-  /** Associated source PSD path if available in this flow for quick merge */
   sourcePsdPath?: string
   mergedHistory?: Array<{
     mode: 'save_as' | 'overwrite' | 'export_png'
@@ -273,30 +322,21 @@ export interface Session {
   workspaceId: string
   kind: SessionKind
   title: string
-  /** Folder name under <storageRoot>/chat/<workspaceName>/<folderName> */
   folderName: string
   status: FlowStatus
   stage: FlowStage
-  /** True once first message/task has been sent — permanently binds session to its workspace */
   started: boolean
-  /** White dot indicator: completed while user is not viewing it */
   unreadDone: boolean
-  /** Red dot indicator: error occurred */
   hasError: boolean
-  /** Temporary per-session model overrides (apply on next send) */
   selectedTextModel: string
   selectedImageModel: string
-  /** Temporary per-session reasoning effort override (apiValue from model profile) */
   selectedReasoningEffort?: string
-  /** Active permission / control mode for this session */
   controlMode?: ControlMode
-  /** Active iterative Goal state when in Accelerate Mode (Tier 3) */
   iterationGoal?: IterationGoal | null
-  /** Responses API state continuation */
+  /** Original full unmasked source attachments preserved for quick re-reference during Accelerate Mode */
+  originalSourceAttachments?: AttachmentItem[]
   lastResponseId?: string
-  /** Latest known context usage (input + output of last turn or cumulative prompt context) */
   contextUsedTokens: number
-  /** Primary source PSD linked to this Flow (for merge action) */
   primaryPsdPath?: string
   createdAt: number
   updatedAt: number
@@ -311,13 +351,11 @@ export interface UsageRecord {
   sessionId: string
   model: string
   success: boolean
-  // Text fields
   inputTokens?: number
   outputTokens?: number
   reasoningTokens?: number
   totalTokens?: number
   tokensPerSecond?: number
-  // Image fields
   imageCount?: number
   durationMs?: number
   error?: string
@@ -332,7 +370,7 @@ export interface StatsBucketPoint {
   textOutputSpeed: number
   imageRequests: number
   imagesObtained: number
-  imageSuccessRate: number // 0..100
+  imageSuccessRate: number
 }
 
 export interface StatsOverview {
@@ -391,7 +429,6 @@ export interface TextStreamEvent {
   retryAttempt?: number
   retryDelayMs?: number
   error?: string
-  // Structured agent tool event payloads
   toolCall?: ToolCallRecord
   filledPrompt?: {
     prompt: string
@@ -407,6 +444,7 @@ export interface TextStreamEvent {
     images: GeneratedImageItem[]
     params: ImageGenerationParams
     iterationRound?: number
+    autoMergedPsdPath?: string
   }
   goal?: IterationGoal
 }

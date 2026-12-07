@@ -7,6 +7,7 @@ import {
   AlertCircle,
   Columns2,
   Wand2,
+  Crop,
   CheckCircle2
 } from 'lucide-react'
 import type { GeneratedImageItem, TimelineItem } from '@shared/types'
@@ -18,13 +19,21 @@ interface GeneratedImageCardProps {
   onOpenMerge: (item: TimelineItem, image: GeneratedImageItem) => void
   onOpenLightbox: (path: string) => void
   onEditGenerated: (image: GeneratedImageItem) => void
+  onMaskGenerated: (image: GeneratedImageItem) => void
 }
 
+/**
+ * Item #10 hierarchy:
+ * - 1 outer rounded rectangle for the image generation step
+ * - Flat text metadata & full scrollable prompt placed directly inside
+ * - 1 nested rounded rectangle specifically framing the generated image
+ */
 export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
   item,
   onOpenMerge,
   onOpenLightbox,
-  onEditGenerated
+  onEditGenerated,
+  onMaskGenerated
 }) => {
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
   const retryImageResult = useAppStore((s) => s.retryImageResult)
@@ -39,12 +48,11 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
   const sourceRefPath = sourceRefAtt?.selection?.extractedPath || sourceRefAtt?.path
 
   return (
-    <div className="animate-ag-fade-up rounded-[22px] p-2 bg-[#141418] border border-white/[0.09] space-y-2">
-      <div className="rounded-[15px] bg-[#0e0e12] border border-white/[0.06] overflow-hidden">
-        {/* Header */}
-        <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center justify-between gap-2 bg-white/[0.015]">
+    <div className="animate-ag-fade-up rounded-2xl bg-[#111216] border border-white/[0.08] p-4 space-y-3">
+      {/* Flat Header */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 text-[12px]">
-          <Sparkles className="w-3.5 h-3.5 text-ag-accent" />
+          <Sparkles className="w-3.5 h-3.5 text-ag-accent shrink-0" />
           <span className="text-white font-medium">{item.model || 'Image Generation'}</span>
           {item.iterationRound ? (
             <span className="px-2 py-0.5 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-200 text-[10.5px] font-medium">
@@ -58,7 +66,7 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1 flex-wrap">
           {sourceRefPath && activeImage && (
             <button
               type="button"
@@ -74,36 +82,45 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
             </button>
           )}
           {activeImage && (
-            <button
-              type="button"
-              onClick={() => onEditGenerated(activeImage)}
-              className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-white hover:bg-white/[0.06] flex items-center gap-1 transition"
-            >
-              <Wand2 className="w-3.5 h-3.5" />
-              <span>{t(locale, 'attachAsRefBtn')}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => onMaskGenerated(activeImage)}
+                className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-white hover:bg-white/[0.06] flex items-center gap-1 transition"
+              >
+                <Crop className="w-3.5 h-3.5" />
+                <span>{t(locale, 'drawMaskScopeBtn')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onEditGenerated(activeImage)}
+                className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-white hover:bg-white/[0.06] flex items-center gap-1 transition"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span>{t(locale, 'attachAsRefBtn')}</span>
+              </button>
+            </>
           )}
         </div>
       </div>
 
-      {/* Prompt summary */}
+      {/* Flat Full Scrollable Prompt (Item #10: never truncated with line-clamp) */}
       {item.content && (
-        <div className="px-4 py-2 text-[12px] text-ag-secondary border-b border-ag-border/60 line-clamp-2">
+        <div className="max-h-[168px] overflow-y-auto pr-1 text-[12.5px] leading-relaxed text-ag-secondary whitespace-pre-wrap break-words select-text">
           {item.content}
         </div>
       )}
 
-      {/* Body: Error OR Image(s) Preview */}
+      {/* Body: Error OR 1 Nested Rounded Rectangle around the Generated Image */}
       {item.error ? (
-        <div className="p-4 flex items-start gap-2.5 text-[12.5px] text-red-300 bg-red-500/5">
+        <div className="py-2 flex items-start gap-2.5 text-[12.5px] text-red-300">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span className="break-all">{item.error}</span>
         </div>
       ) : activeImage ? (
-        <div className="p-4 space-y-3">
+        <div className="space-y-3">
           {compareMode && sourceRefPath ? (
-            /* Before / After interactive slider comparison */
-            <div className="relative rounded-xl overflow-hidden bg-checkerboard border border-ag-border max-h-[460px] flex items-center justify-center select-none">
+            <div className="relative rounded-xl overflow-hidden bg-checkerboard border border-white/[0.08] max-h-[460px] flex items-center justify-center select-none">
               <img
                 src={window.aritsia.toFileUrl(activeImage.path)}
                 alt="Generated"
@@ -142,7 +159,7 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
             <button
               type="button"
               onClick={() => onOpenLightbox(activeImage.path)}
-              className="w-full rounded-xl overflow-hidden bg-checkerboard border border-ag-border hover:border-ag-borderStrong flex items-center justify-center transition"
+              className="w-full rounded-xl overflow-hidden bg-checkerboard border border-white/[0.08] hover:border-white/[0.18] flex items-center justify-center transition"
             >
               <img
                 src={window.aritsia.toFileUrl(activeImage.path)}
@@ -176,7 +193,7 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
             </div>
           )}
 
-          {/* Merged history badges */}
+          {/* Merged history badges (including auto-merged PSD copies from Item #12) */}
           {item.mergedHistory && item.mergedHistory.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {item.mergedHistory.map((m, idx) => (
@@ -187,7 +204,7 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-300 hover:bg-emerald-500/20 transition"
                 >
                   <CheckCircle2 className="w-3 h-3" />
-                  <span className="truncate max-w-[260px]">
+                  <span className="truncate max-w-[300px]">
                     {m.mode === 'export_png' ? 'PNG' : 'PSD'} · {m.outputPath.split(/[\\/]/).pop()}
                   </span>
                 </button>
@@ -197,10 +214,9 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
         </div>
       ) : null}
 
-      {/* Action Bar: Merge (Step h), Highlighted Retry Image (Step f), Non-highlighted Re-analyze (Step d) */}
-      <div className="px-4 py-3 border-t border-white/[0.06] bg-white/[0.015] flex items-center justify-between gap-2 flex-wrap">
+      {/* Flat Action Bar */}
+      <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2">
-          {/* Highlighted Retry Button -> Step f (default retry target per requests.md!) */}
           <button
             type="button"
             onClick={() => retryImageResult(item, 'f')}
@@ -210,7 +226,6 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
             <span>{t(locale, 'retryImageBtn')}</span>
           </button>
 
-          {/* Non-highlighted Secondary Retry Button -> Step d (Re-analyze request with text AI!) */}
           <button
             type="button"
             onClick={() => retryImageResult(item, 'd')}
@@ -221,7 +236,6 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
           </button>
         </div>
 
-        {/* Merge / Export (Step h) */}
         {activeImage && (
           <button
             type="button"
@@ -232,7 +246,6 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
             <span>{t(locale, 'mergeBtn')}</span>
           </button>
         )}
-      </div>
       </div>
     </div>
   )
