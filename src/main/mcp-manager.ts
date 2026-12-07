@@ -5,15 +5,65 @@ import type {
   McpEnvPair,
   McpServerConfig,
   McpServerRuntimeState,
+  McpTerminalShell,
   McpToolInfo,
   McpUserConfigField
 } from '@shared/types'
 import {
   flattenMcpArgs,
+  getDefaultMcpShell,
   parseRawArgsToPairs,
   resolveMcpEnv,
   resolveMcpTemplate
 } from '@shared/mcp-utils'
+
+/**
+ * Item #21: Detect installed terminal shells on the host OS so each MCP server
+ * can select its preferred terminal (default: pwsh on Windows, bash on macOS/Linux).
+ */
+export function detectAvailableShells(): McpTerminalShell[] {
+  const candidates: Array<{ shell: McpTerminalShell; probe: string }> =
+    process.platform === 'win32'
+      ? [
+          { shell: 'pwsh', probe: 'pwsh' },
+          { shell: 'powershell', probe: 'powershell.exe' },
+          { shell: 'cmd', probe: 'cmd.exe' },
+          { shell: 'bash', probe: 'bash.exe' }
+        ]
+      : [
+          { shell: 'bash', probe: '/bin/bash' },
+          { shell: 'zsh', probe: '/bin/zsh' },
+          { shell: 'sh', probe: '/bin/sh' },
+          { shell: 'pwsh', probe: 'pwsh' }
+        ]
+
+  const found: McpTerminalShell[] = []
+  for (const c of candidates) {
+    if (c.probe.startsWith('/')) {
+      if (fs.existsSync(c.probe)) found.push(c.shell)
+      continue
+    }
+    try {
+      const locator = process.platform === 'win32' ? 'where.exe' : 'which'
+      execFileSync(locator, [c.probe], { stdio: 'ignore', windowsHide: true, timeout: 2500 })
+      found.push(c.shell)
+    } catch {
+      // not installed
+    }
+  }
+
+  const def = getDefaultMcpShell(process.platform)
+  if (!found.includes(def)) found.unshift(def)
+  else {
+    // Move platform default to first position
+    const idx = found.indexOf(def)
+    if (idx > 0) {
+      found.splice(idx, 1)
+      found.unshift(def)
+    }
+  }
+  return found
+}
 
 interface JsonRpcResponse {
   jsonrpc?: string
@@ -158,6 +208,7 @@ export function importMcpbBundle(mcpbFilePath: string, storageRoot: string): Mcp
     command,
     args,
     env,
+    terminalShell: getDefaultMcpShell(process.platform),
     userConfigSchema,
     userConfigValues
   }
@@ -221,7 +272,7 @@ class McpStdioClient {
     await this.request('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
-      clientInfo: { name: 'Aritsia', version: '1.0.3' }
+      clientInfo: { name: 'Aritsia', version: '1.0.4' }
     })
 
     // 2. notifications/initialized

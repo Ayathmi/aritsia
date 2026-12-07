@@ -12,7 +12,11 @@ import {
   ArrowRight,
   Crop,
   Image as ImageIcon,
-  X
+  X,
+  Activity,
+  Archive,
+  ChevronRight,
+  Loader2
 } from 'lucide-react'
 import type { AttachmentItem, GeneratedImageItem, Session, TimelineItem, Workspace } from '@shared/types'
 import { getModelContextLimit } from '@shared/models'
@@ -21,6 +25,7 @@ import { useAppStore } from '../../store/useAppStore'
 import { MessageItem } from './MessageItem'
 import { GeneratedImageCard } from './GeneratedImageCard'
 import { Composer } from './Composer'
+import { SubAgentTreePopover } from './SubAgentTreePopover'
 import { MergeModal } from '../Merge/MergeModal'
 import { SelectionEditorModal } from '../Selection/SelectionEditorModal'
 
@@ -34,6 +39,12 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const activeTextTasks = useAppStore((s) => s.activeTextTasks)
   const activeImageTasks = useAppStore((s) => s.activeImageTasks)
   const timelineQueues = useAppStore((s) => s.timelineQueues)
+  const activeAgentBySession = useAppStore((s) => s.activeAgentBySession)
+  const compactingSessions = useAppStore((s) => s.compactingSessions)
+  const setActiveSubAgent = useAppStore((s) => s.setActiveSubAgent)
+  const stopSubAgent = useAppStore((s) => s.stopSubAgent)
+  const openTraceView = useAppStore((s) => s.openTraceView)
+  const compactSessionContext = useAppStore((s) => s.compactSessionContext)
   const extractPromptToComposer = useAppStore((s) => s.extractPromptToComposer)
   const endIterationGoal = useAppStore((s) => s.endIterationGoal)
   const referenceOriginalImages = useAppStore((s) => s.referenceOriginalImages)
@@ -44,9 +55,17 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
   const locale = settings.locale
   const isMac = window.aritsia.platform === 'darwin'
-  const activeTextTask = activeTextTasks[session.id]
-  const activeImageTask = activeImageTasks[session.id]
-  const pendingQueuedCount = timelineQueues[session.id]?.pendingImages.length || 0
+  const activeSubAgentId = activeAgentBySession[session.id] || null
+  const activeSubAgent = activeSubAgentId
+    ? (session.subAgents || []).find((sub) => sub.id === activeSubAgentId) || null
+    : null
+  const visibleItems = activeSubAgent ? activeSubAgent.items : session.items
+  const activeTextTask = activeTextTasks[activeSubAgent ? activeSubAgent.id : session.id]
+  const activeImageTask = activeSubAgent ? undefined : activeImageTasks[session.id]
+  const pendingQueuedCount = activeSubAgent
+    ? 0
+    : timelineQueues[session.id]?.pendingImages.length || 0
+  const isCompacting = Boolean(compactingSessions[session.id])
 
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null)
   const [lightboxPath, setLightboxPath] = useState<string | null>(null)
@@ -60,7 +79,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
   useEffect(() => {
     timelineEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [session.items.length, activeImageTask?.partialImagePath])
+  }, [visibleItems.length, activeSubAgent?.id, activeImageTask?.partialImagePath])
 
   // Global keyboard shortcut Ctrl/Cmd+Shift+C for "Extract as Image Prompt"
   useEffect(() => {
@@ -85,9 +104,12 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
     return () => window.removeEventListener('click', close)
   }, [ctxMenu])
 
-  const activeTextModel = session.selectedTextModel || settings.defaultTextModel
+  const activeTextModel =
+    activeSubAgent?.selectedTextModel || session.selectedTextModel || settings.defaultTextModel
   const contextLimit = getModelContextLimit(activeTextModel, settings.modelProfiles)
-  const contextUsed = session.contextUsedTokens || 0
+  const contextUsed = activeSubAgent
+    ? activeSubAgent.contextUsedTokens || 0
+    : session.contextUsedTokens || 0
   const contextPct = Math.min(100, Math.round((contextUsed / Math.max(1, contextLimit)) * 100))
 
   const handleCopyText = async () => {
@@ -165,13 +187,72 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-ag-bg relative">
-      {/* Clean Top Session Telemetry Bar (Item #13: Flow badges/steppers removed) */}
+      {/* Clean Top Session Telemetry Bar with SubAgent Tree Switcher, Trace Button, Context Label & Compaction */}
       <div className="px-5 py-2 border-b border-white/[0.06] bg-ag-bg flex items-center justify-between gap-3 shrink-0 flex-wrap">
-        <div className="text-[12.5px] font-medium text-ag-secondary truncate max-w-[420px]">
-          {session.title}
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          {/* Root Session Title (click returns to Root when inspecting a SubAgent) */}
+          <button
+            type="button"
+            onClick={() => activeSubAgent && setActiveSubAgent(session.id, null)}
+            className={`text-[12.5px] font-medium truncate max-w-[260px] transition ${
+              activeSubAgent
+                ? 'text-ag-muted hover:text-white cursor-pointer'
+                : 'text-ag-secondary cursor-default'
+            }`}
+            title={session.title}
+          >
+            {session.title}
+          </button>
+
+          {/* Active SubAgent Breadcrumb + Stop button */}
+          {activeSubAgent && (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <ChevronRight className="w-3.5 h-3.5 text-ag-muted shrink-0" />
+              <span className="text-[12.5px] font-medium text-white truncate max-w-[200px]">
+                {activeSubAgent.title}
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 ${
+                  activeSubAgent.mode === 'continuable'
+                    ? 'bg-sky-500/15 text-sky-300 border border-sky-400/20'
+                    : 'bg-purple-500/15 text-purple-300 border border-purple-400/20'
+                }`}
+              >
+                {activeSubAgent.mode === 'continuable'
+                  ? t(locale, 'subAgentModeContinuable')
+                  : t(locale, 'subAgentModeInstant')}
+              </span>
+              {activeSubAgent.status !== 'stopped' && (
+                <button
+                  type="button"
+                  onClick={() => void stopSubAgent(session.id, activeSubAgent.id)}
+                  className="h-6 px-2 rounded-md bg-red-500/15 hover:bg-red-500/30 border border-red-400/30 text-red-200 text-[11px] flex items-center gap-1 transition shrink-0"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>{t(locale, 'subAgentStopBtn')}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Item #8: SubAgent Tree Popover button right next to title */}
+          <SubAgentTreePopover
+            session={session}
+            activeSubAgentId={activeSubAgent?.id ?? null}
+          />
+
+          {/* Item #9: Fullscreen Trajectory Trace Page button */}
+          <button
+            type="button"
+            onClick={openTraceView}
+            className="h-7 px-2.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1.5 transition shrink-0"
+          >
+            <Activity className="w-3.5 h-3.5 text-sky-400" />
+            <span>{t(locale, 'traceViewBtn')}</span>
+          </button>
         </div>
 
-        <div className="flex items-center gap-3.5 text-[11.5px]">
+        <div className="flex items-center gap-3 text-[11.5px]">
           {activeTextTask && activeTextTask.liveTokensPerSecond > 0 && (
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-ag-accent/12 border border-ag-accent/25 text-ag-accent">
               <Gauge className="w-3.5 h-3.5" />
@@ -181,29 +262,54 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             </div>
           )}
 
-          {/* Context Occupancy Monitor: strictly used/total */}
+          {/* Item #18: Context Occupancy Monitor with explicit "上下文占用" text */}
           <div
             className="flex items-center gap-2 text-ag-secondary"
-            title={t(locale, 'contextOccupancy')}
+            title={t(locale, 'contextOccupancyLabel')}
           >
             <Database className="w-3.5 h-3.5 text-ag-muted" />
-            <span className="tabular-nums">
+            <span className="text-ag-muted">{t(locale, 'contextOccupancyLabel')}</span>
+            <span className="tabular-nums text-white/90">
               {contextUsed.toLocaleString()} / {contextLimit.toLocaleString()}
             </span>
             <div className="w-14 h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all ${
-                  contextPct > 85 ? 'bg-red-400' : contextPct > 65 ? 'bg-amber-300' : 'bg-ag-accent'
+                  contextPct >= (settings.compactionThresholdPercent || 90)
+                    ? 'bg-red-400'
+                    : contextPct > 65
+                      ? 'bg-amber-300'
+                      : 'bg-ag-accent'
                 }`}
                 style={{ width: `${Math.max(2, contextPct)}%` }}
               />
             </div>
           </div>
+
+          {/* Item #19: Manual Context Compaction Trigger (Root or Continuable SubAgent) */}
+          {(!activeSubAgent || activeSubAgent.mode === 'continuable') && (
+            <button
+              type="button"
+              disabled={isCompacting || visibleItems.length < 4}
+              onClick={() => void compactSessionContext(session.id)}
+              title={t(locale, 'compactNowBtn')}
+              className="h-7 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11px] text-ag-secondary hover:text-white disabled:opacity-35 flex items-center gap-1.5 transition shrink-0"
+            >
+              {isCompacting ? (
+                <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
+              ) : (
+                <Archive className="w-3 h-3 text-emerald-400/80" />
+              )}
+              <span>
+                {isCompacting ? t(locale, 'compactingStatus') : t(locale, 'compactNowBtn')}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Accelerate Mode (Tier 3) Iteration Goal Banner — Single rounded card + Mid-Step Mask & Original Image Ref (Items #2 & #11) */}
-      {session.iterationGoal && (
+      {/* Accelerate Mode (Tier 3) Iteration Goal Banner (Root Session) */}
+      {!activeSubAgent && session.iterationGoal && (
         <div className="px-4 pt-2.5 shrink-0">
           <div className="w-full max-w-[980px] mx-auto rounded-2xl bg-[#111216] border border-white/[0.09] px-4 py-3 flex items-start justify-between gap-4 flex-wrap">
             <div className="min-w-0 flex-1 space-y-1.5">
@@ -305,19 +411,21 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       {/* Unified Timeline Stream */}
       <div className="flex-1 overflow-y-auto px-4 py-5">
         <div className="w-full max-w-[980px] mx-auto space-y-6">
-          {session.items.length === 0 && !activeImageTask && (
+          {visibleItems.length === 0 && !activeImageTask && (
             <div className="py-16 text-center space-y-3 animate-ag-fade-up">
               <div className="w-11 h-11 mx-auto rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-center text-white/85">
                 <Sparkles className="w-5 h-5" />
               </div>
-              <h3 className="text-[18px] font-medium text-white">{session.title}</h3>
+              <h3 className="text-[18px] font-medium text-white">
+                {activeSubAgent ? activeSubAgent.title : session.title}
+              </h3>
               <p className="text-[13px] text-ag-secondary max-w-[460px] mx-auto leading-relaxed">
-                {t(locale, 'sessionEmptyHero')}
+                {activeSubAgent?.role || t(locale, 'sessionEmptyHero')}
               </p>
             </div>
           )}
 
-          {session.items.map((item) =>
+          {visibleItems.map((item) =>
             item.role === 'image_result' ? (
               <GeneratedImageCard
                 key={item.id}
@@ -406,6 +514,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         session={session}
         workspaceId={workspace.id}
         primaryFolder={workspace.primaryFolder}
+        activeSubAgent={activeSubAgent}
       />
 
       {/* Clean Single-Layer Selection Context Menu (Item #2 + macOS shortcut hints) */}

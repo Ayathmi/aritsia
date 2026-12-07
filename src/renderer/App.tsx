@@ -10,6 +10,7 @@ import { WorkspaceModal } from './components/Workspace/WorkspaceModal'
 import { ConversationView } from './components/Chat/ConversationView'
 import { StatsView } from './components/Stats/StatsView'
 import { SettingsView } from './components/Settings/SettingsView'
+import { TraceViewer } from './components/Trace/TraceViewer'
 
 type OnboardingStep = 'splash' | 'wizard' | 'welcome'
 
@@ -74,9 +75,14 @@ export const App: React.FC = () => {
           </div>
         </div>
       ) : mainView === 'settings' ? (
-        /* Full-Screen Settings View with Top-Left Back Button (Item #3) */
+        /* Full-Screen Settings View with Top-Left Back Button */
         <div className="flex-1 flex min-h-0 overflow-hidden bg-ag-bg">
           <SettingsView />
+        </div>
+      ) : mainView === 'trace' && activeSession ? (
+        /* Item #9: Full-Screen Trajectory Trace Page (NOT a floating window/modal) */
+        <div className="flex-1 flex min-h-0 overflow-hidden bg-ag-bg">
+          <TraceViewer session={activeSession} />
         </div>
       ) : (
         <div className="flex-1 flex min-h-0 overflow-hidden bg-ag-sidebar">

@@ -12,7 +12,8 @@ import type {
   McpToolInfo,
   TextStreamEvent,
   TimelineItem,
-  TokenUsageInfo
+  TokenUsageInfo,
+  TraceEvent
 } from '@shared/types'
 import {
   getDefaultImageBaseUrl,
@@ -25,6 +26,7 @@ import {
   getChatCompletionsTools,
   getResponsesApiTools
 } from '@shared/agent-tools'
+import { pruneHistoryForPrompt } from './compaction'
 import { withAutoRetry } from './retry'
 
 function guessMimeType(filePath: string): string {
@@ -149,7 +151,18 @@ const ART_SYSTEM_PROMPT = `You are Aritsia, a professional game art AI co-pilot 
 Help artists analyze PSD layers, sketches, color palettes, lighting, anatomy, silhouette, materials, and game-ready compositions.
 When drafting prompts for image generation models (such as GPT-Image, Doubao Seedream, Bailian Wan, or SCNet models), provide clear, detailed, well-structured visual prompts (subject, pose, framing, lighting, palette, rendering style, clean edges/transparency when requested) so the artist or automated tools can execute them directly.`
 
-export function resolveEffectiveTextConfig(settings: AppSettings) {
+export function resolveEffectiveTextConfig(settings: AppSettings, providerId?: string) {
+  const targetId = providerId || settings.defaultTextProviderId
+  const provider = targetId
+    ? (settings.providers || []).find((p) => p.id === targetId)
+    : (settings.providers || [])[0]
+  if (provider && provider.apiKey.trim()) {
+    return {
+      apiKey: provider.apiKey.trim(),
+      apiType: provider.textApiType,
+      baseUrl: normalizeBaseUrl(provider.useCustomBaseUrl, provider.customBaseUrl)
+    }
+  }
   return {
     apiKey: settings.textApi.apiKey.trim(),
     apiType: settings.textApi.apiType,
@@ -157,12 +170,21 @@ export function resolveEffectiveTextConfig(settings: AppSettings) {
   }
 }
 
-export function resolveEffectiveImageConfig(settings: AppSettings) {
+export function resolveEffectiveImageConfig(settings: AppSettings, providerId?: string) {
+  const targetId = providerId || settings.defaultImageProviderId
+  const provider = targetId ? (settings.providers || []).find((p) => p.id === targetId) : undefined
+  if (provider && provider.apiKey.trim()) {
+    const defaultProviderUrl = getDefaultImageBaseUrl(provider.imageApiType)
+    return {
+      apiKey: provider.apiKey.trim(),
+      apiType: provider.imageApiType,
+      baseUrl: normalizeBaseUrl(provider.useCustomBaseUrl, provider.customBaseUrl, defaultProviderUrl)
+    }
+  }
   const defaultProviderUrl = getDefaultImageBaseUrl(settings.imageApi.apiType)
   const apiKey = settings.useSameApiKey
     ? settings.textApi.apiKey.trim()
     : settings.imageApi.apiKey.trim()
-  // Item #1: When "Use Text Model API Key" is enabled, synchronize custom Base URL settings too
   const useCustomBaseUrl = settings.useSameApiKey
     ? settings.textApi.useCustomBaseUrl
     : settings.imageApi.useCustomBaseUrl
@@ -198,17 +220,22 @@ export type ToolCallExecutor = (
 export interface StreamTextParams {
   requestId: string
   sessionId: string
+  agentId?: string
   itemId: string
   settings: AppSettings
+  providerId?: string
   model: string
   reasoningEffort?: string
   controlMode?: ControlMode
+  allowSubAgents?: boolean
+  systemPromptOverride?: string
   activeGoal?: IterationGoal | null
   mcpTools?: McpToolInfo[]
   history: TimelineItem[]
   generatedDir: string
   signal: AbortSignal
   emit: (ev: TextStreamEvent) => void
+  onTrace?: (ev: TraceEvent) => void
   executeTool?: ToolCallExecutor
 }
 
@@ -221,22 +248,29 @@ export interface StreamTextOutcome {
 }
 
 export async function runTextStreamWithRetry(params: StreamTextParams): Promise<StreamTextOutcome> {
-  const cfg = resolveEffectiveTextConfig(params.settings)
+  const cfg = resolveEffectiveTextConfig(params.settings, params.providerId)
   if (!cfg.apiKey) {
     throw new Error('Text API key is not configured')
   }
 
+  const emitWrapped = (ev: TextStreamEvent) =>
+    params.emit({
+      ...ev,
+      agentId: ev.agentId ?? params.agentId
+    })
+  const wrappedParams: StreamTextParams = { ...params, emit: emitWrapped }
+
   const { result } = await withAutoRetry(
     async () => {
       if (cfg.apiType === 'responses') {
-        return await executeResponsesTextStream(params, cfg.baseUrl, cfg.apiKey)
+        return await executeResponsesTextStream(wrappedParams, cfg.baseUrl, cfg.apiKey)
       }
-      return await executeChatCompletionsStream(params, cfg.baseUrl, cfg.apiKey)
+      return await executeChatCompletionsStream(wrappedParams, cfg.baseUrl, cfg.apiKey)
     },
     {
       signal: params.signal,
       onRetry: (attempt, delayMs, error) => {
-        params.emit({
+        emitWrapped({
           requestId: params.requestId,
           sessionId: params.sessionId,
           itemId: params.itemId,
@@ -258,7 +292,9 @@ async function executeResponsesTextStream(
   apiKey: string
 ): Promise<StreamTextOutcome> {
   const mode: ControlMode = params.controlMode || 'read_only'
-  const systemText = `${ART_SYSTEM_PROMPT}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
+  const basePrompt = params.systemPromptOverride || ART_SYSTEM_PROMPT
+  const systemText = `${basePrompt}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
+  const traceAgentId = params.agentId || params.sessionId
 
   const inputMessages: Array<Record<string, unknown>> = [
     {
@@ -267,8 +303,27 @@ async function executeResponsesTextStream(
     }
   ]
 
-  for (const item of params.history) {
-    if (item.role === 'user' && item.mode === 'text') {
+  const prunedHistory = pruneHistoryForPrompt(params.history)
+
+  for (const item of prunedHistory) {
+    if (item.compactionSummary?.summary) {
+      inputMessages.push({
+        role: 'developer',
+        content: [
+          {
+            type: 'input_text',
+            text: `[Compacted Earlier Conversation Summary]\n${item.compactionSummary.summary}`
+          }
+        ]
+      })
+      continue
+    }
+    if (item.role === 'system' && item.content.trim()) {
+      inputMessages.push({
+        role: 'developer',
+        content: [{ type: 'input_text', text: item.content }]
+      })
+    } else if (item.role === 'user' && item.mode === 'text') {
       const content: Array<Record<string, unknown>> = []
       if (item.content.trim()) {
         content.push({ type: 'input_text', text: item.content })
@@ -312,6 +367,7 @@ async function executeResponsesTextStream(
   const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? '').trim()
   const tools = getResponsesApiTools(mode, {
     enableAdobeTools: params.settings.enableAdobeTools ?? true,
+    allowSubAgents: params.allowSubAgents ?? true,
     mcpTools: params.mcpTools
   })
 
@@ -390,6 +446,38 @@ async function executeResponsesTextStream(
     }
 
     let reasoningOpen = false
+    let reasoningSpanStart: number | null = null
+    let outputSpanStart: number | null = null
+    const flushReasoningSpan = () => {
+      if (reasoningSpanStart !== null) {
+        const now = Date.now()
+        params.onTrace?.({
+          id: `tr_thk_${now}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'span',
+          agentId: traceAgentId,
+          phase: 'thinking',
+          startAt: reasoningSpanStart,
+          endAt: Math.max(reasoningSpanStart + 50, now),
+          label: `Thinking (${params.model})`
+        })
+        reasoningSpanStart = null
+      }
+    }
+    const flushOutputSpan = () => {
+      if (outputSpanStart !== null) {
+        const now = Date.now()
+        params.onTrace?.({
+          id: `tr_out_${now}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'span',
+          agentId: traceAgentId,
+          phase: 'output',
+          startAt: outputSpanStart,
+          endAt: Math.max(outputSpanStart + 50, now),
+          label: `Output (${params.model})`
+        })
+        outputSpanStart = null
+      }
+    }
     const fnCallByItemId = new Map<
       string,
       { call_id: string; name: string; arguments: string }
@@ -413,7 +501,9 @@ async function executeResponsesTextStream(
       } else if (evType === 'response.output_item.added') {
         const item = ev.item as Record<string, unknown> | undefined
         if (item?.type === 'reasoning') {
+          flushOutputSpan()
           reasoningOpen = true
+          if (reasoningSpanStart === null) reasoningSpanStart = Date.now()
           params.emit({
             requestId: params.requestId,
             sessionId: params.sessionId,
@@ -445,7 +535,9 @@ async function executeResponsesTextStream(
         evType === 'response.reasoning_text.delta'
       ) {
         if (!reasoningOpen) {
+          flushOutputSpan()
           reasoningOpen = true
+          if (reasoningSpanStart === null) reasoningSpanStart = Date.now()
           params.emit({
             requestId: params.requestId,
             sessionId: params.sessionId,
@@ -474,6 +566,7 @@ async function executeResponsesTextStream(
       ) {
         if (reasoningOpen) {
           reasoningOpen = false
+          flushReasoningSpan()
           params.emit({
             requestId: params.requestId,
             sessionId: params.sessionId,
@@ -485,6 +578,7 @@ async function executeResponsesTextStream(
         const item = ev.item as Record<string, unknown> | undefined
         if (item?.type === 'reasoning' && reasoningOpen) {
           reasoningOpen = false
+          flushReasoningSpan()
           params.emit({
             requestId: params.requestId,
             sessionId: params.sessionId,
@@ -519,6 +613,7 @@ async function executeResponsesTextStream(
       } else if (evType === 'response.output_text.delta' || evType === 'response.text.delta') {
         if (reasoningOpen) {
           reasoningOpen = false
+          flushReasoningSpan()
           params.emit({
             requestId: params.requestId,
             sessionId: params.sessionId,
@@ -528,6 +623,7 @@ async function executeResponsesTextStream(
         }
         const delta = String(ev.delta || '')
         if (delta) {
+          if (outputSpanStart === null) outputSpanStart = Date.now()
           if (!firstTokenTime) firstTokenTime = Date.now()
           fullText += delta
           approxChars += delta.length
@@ -558,6 +654,7 @@ async function executeResponsesTextStream(
     }
 
     if (reasoningOpen) {
+      flushReasoningSpan()
       params.emit({
         requestId: params.requestId,
         sessionId: params.sessionId,
@@ -565,6 +662,7 @@ async function executeResponsesTextStream(
         type: 'reasoning_done'
       })
     }
+    flushOutputSpan()
 
     // If no function calls or no tool executor, we're done!
     if (completedFnCalls.length === 0 || !params.executeTool) {
@@ -628,12 +726,25 @@ async function executeChatCompletionsStream(
   apiKey: string
 ): Promise<StreamTextOutcome> {
   const mode: ControlMode = params.controlMode || 'read_only'
-  const systemText = `${ART_SYSTEM_PROMPT}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
+  const basePrompt = params.systemPromptOverride || ART_SYSTEM_PROMPT
+  const systemText = `${basePrompt}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
+  const traceAgentId = params.agentId || params.sessionId
 
   const messages: Array<Record<string, unknown>> = [{ role: 'system', content: systemText }]
 
-  for (const item of params.history) {
-    if (item.role === 'user' && item.mode === 'text') {
+  const prunedHistory = pruneHistoryForPrompt(params.history)
+
+  for (const item of prunedHistory) {
+    if (item.compactionSummary?.summary) {
+      messages.push({
+        role: 'system',
+        content: `[Compacted Earlier Conversation Summary]\n${item.compactionSummary.summary}`
+      })
+      continue
+    }
+    if (item.role === 'system' && item.content.trim()) {
+      messages.push({ role: 'system', content: item.content })
+    } else if (item.role === 'user' && item.mode === 'text') {
       const imgPaths = getSendableAttachmentPaths(item.attachments)
       if (imgPaths.length === 0) {
         if (item.content.trim()) {
@@ -677,6 +788,7 @@ async function executeChatCompletionsStream(
   const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? '').trim()
   const tools = getChatCompletionsTools(mode, {
     enableAdobeTools: params.settings.enableAdobeTools ?? true,
+    allowSubAgents: params.allowSubAgents ?? true,
     mcpTools: params.mcpTools
   })
 
@@ -733,6 +845,38 @@ async function executeChatCompletionsStream(
     }
 
     let reasoningOpen = false
+    let reasoningSpanStart: number | null = null
+    let outputSpanStart: number | null = null
+    const flushReasoningSpan = () => {
+      if (reasoningSpanStart !== null) {
+        const now = Date.now()
+        params.onTrace?.({
+          id: `tr_thk_${now}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'span',
+          agentId: traceAgentId,
+          phase: 'thinking',
+          startAt: reasoningSpanStart,
+          endAt: Math.max(reasoningSpanStart + 50, now),
+          label: `Thinking (${params.model})`
+        })
+        reasoningSpanStart = null
+      }
+    }
+    const flushOutputSpan = () => {
+      if (outputSpanStart !== null) {
+        const now = Date.now()
+        params.onTrace?.({
+          id: `tr_out_${now}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'span',
+          agentId: traceAgentId,
+          phase: 'output',
+          startAt: outputSpanStart,
+          endAt: Math.max(outputSpanStart + 50, now),
+          label: `Output (${params.model})`
+        })
+        outputSpanStart = null
+      }
+    }
     let roundText = ''
     const toolCallsByIdx = new Map<
       number,
@@ -754,7 +898,9 @@ async function executeChatCompletionsStream(
       const reasoningDelta = String(delta.reasoning_content || delta.reasoning || '')
       if (reasoningDelta) {
         if (!reasoningOpen) {
+          flushOutputSpan()
           reasoningOpen = true
+          if (reasoningSpanStart === null) reasoningSpanStart = Date.now()
           params.emit({
             requestId: params.requestId,
             sessionId: params.sessionId,
@@ -780,6 +926,7 @@ async function executeChatCompletionsStream(
       if (contentDelta) {
         if (reasoningOpen) {
           reasoningOpen = false
+          flushReasoningSpan()
           params.emit({
             requestId: params.requestId,
             sessionId: params.sessionId,
@@ -787,6 +934,7 @@ async function executeChatCompletionsStream(
             type: 'reasoning_done'
           })
         }
+        if (outputSpanStart === null) outputSpanStart = Date.now()
         if (!firstTokenTime) firstTokenTime = Date.now()
         roundText += contentDelta
         fullText += contentDelta
@@ -836,6 +984,7 @@ async function executeChatCompletionsStream(
     }
 
     if (reasoningOpen) {
+      flushReasoningSpan()
       params.emit({
         requestId: params.requestId,
         sessionId: params.sessionId,
@@ -843,6 +992,7 @@ async function executeChatCompletionsStream(
         type: 'reasoning_done'
       })
     }
+    flushOutputSpan()
 
     const completedToolCalls = Array.from(toolCallsByIdx.entries())
       .sort((a, b) => a[0] - b[0])
@@ -930,6 +1080,7 @@ export interface GenerateImagesParams {
   sessionId: string
   itemId: string
   settings: AppSettings
+  providerId?: string
   params: ImageGenerationParams
   generatedDir: string
   signal: AbortSignal
@@ -939,7 +1090,7 @@ export interface GenerateImagesParams {
 export async function runImageGenerationWithRetry(
   req: GenerateImagesParams
 ): Promise<GeneratedImageItem[]> {
-  const cfg = resolveEffectiveImageConfig(req.settings)
+  const cfg = resolveEffectiveImageConfig(req.settings, req.providerId)
   if (!cfg.apiKey) {
     throw new Error('Image API key is not configured')
   }

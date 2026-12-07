@@ -13,9 +13,15 @@ import {
   Upload,
   ChevronDown,
   Check,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Lock
 } from 'lucide-react'
-import type { AttachmentItem, ImageGenerationParams, Session } from '@shared/types'
+import type {
+  AttachmentItem,
+  ImageGenerationParams,
+  Session,
+  SubAgentSession
+} from '@shared/types'
 import { isSupportedArtFile } from '@shared/models'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
@@ -31,6 +37,7 @@ interface ComposerProps {
   session: Session | null
   workspaceId: string
   primaryFolder?: string
+  activeSubAgent?: SubAgentSession | null
 }
 
 const PRESET_SIZES = ['auto', '1024x1024', '1536x1024', '1024x1536'] as const
@@ -120,7 +127,12 @@ const OptionPill: React.FC<OptionPillProps> = ({
   )
 }
 
-export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primaryFolder }) => {
+export const Composer: React.FC<ComposerProps> = ({
+  session,
+  workspaceId,
+  primaryFolder,
+  activeSubAgent = null
+}) => {
   const settings = useAppStore((s) => s.settings)!
   const composerMode = useAppStore((s) => s.composerMode)
   const composerPrompt = useAppStore((s) => s.composerPrompt)
@@ -144,6 +156,7 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
   const sendTextMessage = useAppStore((s) => s.sendTextMessage)
   const sendImageGeneration = useAppStore((s) => s.sendImageGeneration)
   const abortSessionTasks = useAppStore((s) => s.abortSessionTasks)
+  const stopSubAgent = useAppStore((s) => s.stopSubAgent)
   const referenceOriginalImages = useAppStore((s) => s.referenceOriginalImages)
   const showToast = useAppStore((s) => s.showToast)
 
@@ -175,34 +188,32 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
     el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden'
   }, [composerPrompt, composerMode])
 
-  const isStreamingText = session ? Boolean(activeTextTasks[session.id]) : false
+  const isInstantSubAgent = activeSubAgent?.mode === 'instant'
+  const effectiveAgentTaskKey = activeSubAgent ? activeSubAgent.id : session?.id || ''
+  const isStreamingText = session
+    ? Boolean(activeTextTasks[effectiveAgentTaskKey]) || activeSubAgent?.status === 'running'
+    : false
   const isGeneratingImg = session ? Boolean(activeImageTasks[session.id]) : false
   const isBusyForCurrentMode = composerMode === 'text' ? isStreamingText : isGeneratingImg
 
-  const textModelList = Array.from(
-    new Set(
-      [
-        session?.selectedTextModel,
-        settings.defaultTextModel,
-        ...(settings.cachedTextModels || []),
-        ...Object.keys(settings.modelProfiles || {})
-      ].filter(Boolean) as string[]
-    )
-  )
-  const imageModelList = Array.from(
-    new Set(
-      [
-        session?.selectedImageModel,
-        settings.defaultImageModel,
-        ...(settings.cachedImageModels || [])
-      ].filter(Boolean) as string[]
-    )
-  )
+  const providers = settings.providers || []
+  const currentProviderId =
+    composerMode === 'text'
+      ? activeSubAgent?.selectedTextProviderId ||
+        session?.selectedTextProviderId ||
+        settings.defaultTextProviderId ||
+        providers[0]?.id ||
+        ''
+      : activeSubAgent?.selectedImageProviderId ||
+        session?.selectedImageProviderId ||
+        settings.defaultImageProviderId ||
+        providers[0]?.id ||
+        ''
 
   const currentModel =
     composerMode === 'text'
-      ? session?.selectedTextModel || settings.defaultTextModel
-      : session?.selectedImageModel || settings.defaultImageModel
+      ? activeSubAgent?.selectedTextModel || session?.selectedTextModel || settings.defaultTextModel
+      : activeSubAgent?.selectedImageModel || session?.selectedImageModel || settings.defaultImageModel
 
   // Item #8: Default reasoning effort is unselected (''), never forced to 'medium'
   const currentEffort =
@@ -247,16 +258,24 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
     }
   }
 
-  const handleModelSelect = async (model: string, reasoningEffort?: string) => {
+  const handleModelSelect = async (
+    model: string,
+    reasoningEffort?: string,
+    providerId?: string
+  ) => {
     if (session) {
       await setSessionModels(
         session.id,
         composerMode === 'text'
           ? {
               selectedTextModel: model,
+              ...(providerId ? { selectedTextProviderId: providerId } : {}),
               ...(reasoningEffort !== undefined ? { selectedReasoningEffort: reasoningEffort } : {})
             }
-          : { selectedImageModel: model }
+          : {
+              selectedImageModel: model,
+              ...(providerId ? { selectedImageProviderId: providerId } : {})
+            }
       )
       showToast(t(locale, 'modelNextTurnHint'))
     } else {
@@ -264,14 +283,19 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
         composerMode === 'text'
           ? {
               defaultTextModel: model,
+              ...(providerId ? { defaultTextProviderId: providerId } : {}),
               ...(reasoningEffort !== undefined ? { reasoningEffort } : {})
             }
-          : { defaultImageModel: model }
+          : {
+              defaultImageModel: model,
+              ...(providerId ? { defaultImageProviderId: providerId } : {})
+            }
       )
     }
   }
 
   const handleSubmit = async () => {
+    if (isInstantSubAgent) return
     if (composerMode === 'text') {
       await sendTextMessage()
     } else {
@@ -367,7 +391,25 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
       onDrop={handleDrop}
       className="px-4 pb-3.5 pt-1.5 shrink-0 relative"
     >
-      {/* Clean single-layer Antigravity Composer (Item #2) */}
+      {/* Clean single-layer Antigravity Composer */}
+      {isInstantSubAgent && activeSubAgent ? (
+        <div className="w-full max-w-[980px] mx-auto rounded-2xl bg-[#141419] border border-white/[0.08] px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-[12.5px] text-ag-secondary min-w-0">
+            <Lock className="w-4 h-4 text-ag-muted shrink-0" />
+            <span className="truncate">{t(locale, 'subAgentInstantLocked')}</span>
+          </div>
+          {session && activeSubAgent.status === 'running' && (
+            <button
+              type="button"
+              onClick={() => void stopSubAgent(session.id, activeSubAgent.id)}
+              className="h-8 px-3 rounded-full bg-red-500/20 hover:bg-red-500/30 border border-red-400/35 text-red-200 text-[12px] flex items-center gap-1.5 transition shrink-0"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              <span>{t(locale, 'subAgentStopBtn')}</span>
+            </button>
+          )}
+        </div>
+      ) : (
       <div
         className={`w-full max-w-[980px] mx-auto rounded-2xl bg-[#16161b] border transition-all shadow-composer ${
           dragOver ? 'border-white/40 ring-1 ring-white/25' : 'border-white/[0.09]'
@@ -635,10 +677,11 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
               </button>
             </div>
 
-            {/* Model Selector Popover (with vendor icons, feathered scroll & rightward reasoning flyout!) */}
+            {/* Model Selector Popover (Multi-provider grouped, sortable, feathered scroll & reasoning flyout) */}
             <ModelSelectorPopover
               mode={composerMode}
-              models={composerMode === 'text' ? textModelList : imageModelList}
+              providers={providers}
+              currentProviderId={currentProviderId}
               selectedModel={currentModel}
               selectedReasoningEffort={currentEffort}
               modelProfiles={settings.modelProfiles || {}}
@@ -695,7 +738,13 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
             {isBusyForCurrentMode && session ? (
               <button
                 type="button"
-                onClick={() => abortSessionTasks(session.id)}
+                onClick={() => {
+                  if (activeSubAgent) {
+                    void stopSubAgent(session.id, activeSubAgent.id)
+                  } else {
+                    void abortSessionTasks(session.id)
+                  }
+                }}
                 className="h-8 px-3 rounded-full bg-red-500/20 hover:bg-red-500/30 border border-red-400/35 text-red-200 text-[12px] flex items-center gap-1.5 transition whitespace-nowrap"
               >
                 <Square className="w-3 h-3 fill-current" />
@@ -725,6 +774,7 @@ export const Composer: React.FC<ComposerProps> = ({ session, workspaceId, primar
           </div>
         </div>
       </div>
+      )}
 
       {/* Custom Size Dialog — Single rounded card + Custom NumberInput (Items #2 & #6) */}
       {customSizeOpen && (

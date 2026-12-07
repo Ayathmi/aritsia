@@ -1,4 +1,8 @@
-import type { McpArgPair, McpServerConfig } from './types'
+import type { McpArgPair, McpServerConfig, McpTerminalShell } from './types'
+
+export function getDefaultMcpShell(platform: string = 'win32'): McpTerminalShell {
+  return platform === 'win32' ? 'pwsh' : 'bash'
+}
 
 /**
  * Resolve `${__dirname}` and `${user_config.<key>}` placeholders in MCPB / custom MCP configs.
@@ -95,27 +99,73 @@ function quotePwshToken(token: string): string {
   return `'${token.replace(/'/g, "''")}'`
 }
 
+function quoteCmdToken(token: string): string {
+  if (!token) return '""'
+  if (/^[A-Za-z0-9._:/\\@-]+$/.test(token)) {
+    return token
+  }
+  return `"${token.replace(/"/g, '\\"')}"`
+}
+
+function quotePosixToken(token: string): string {
+  if (!token) return "''"
+  if (/^[A-Za-z0-9._:/@-]+$/.test(token)) {
+    return token
+  }
+  return `'${token.replace(/'/g, "'\\''")}'`
+}
+
 /**
- * Render a live, non-editable PowerShell (pwsh) command preview for an MCP server configuration.
+ * Item #21: Render a live, non-editable startup command preview for the selected terminal shell
+ * (pwsh / powershell / cmd / bash / zsh / sh).
  */
-export function buildPwshPreviewCommand(server: McpServerConfig): string {
+export function buildShellPreviewCommand(
+  server: McpServerConfig,
+  fallbackShell: McpTerminalShell = 'pwsh'
+): string {
+  const shell: McpTerminalShell = server.terminalShell || fallbackShell
   const cmd = resolveMcpTemplate((server.command || '').trim(), server)
   if (!cmd) {
-    return '# (Enter a startup command to preview pwsh invocation)'
+    return '# (Enter a startup command to preview)'
   }
 
-  const lines: string[] = []
   const envMap = resolveMcpEnv(server)
+  const args = flattenMcpArgs(server)
+
+  if (shell === 'pwsh' || shell === 'powershell') {
+    const lines: string[] = []
+    for (const [k, v] of Object.entries(envMap)) {
+      const safeKey = k.replace(/[^A-Za-z0-9_]/g, '_')
+      const escapedVal = v.replace(/'/g, "''")
+      lines.push(`$env:${safeKey} = '${escapedVal}'`)
+    }
+    const cmdPart = `& ${quotePwshToken(cmd)}`
+    const argParts = args.map((a) => quotePwshToken(a))
+    lines.push([cmdPart, ...argParts].join(' '))
+    return lines.join('\n')
+  }
+
+  if (shell === 'cmd') {
+    const lines: string[] = []
+    for (const [k, v] of Object.entries(envMap)) {
+      const safeKey = k.replace(/[^A-Za-z0-9_]/g, '_')
+      lines.push(`set "${safeKey}=${v.replace(/"/g, '""')}"`)
+    }
+    lines.push([quoteCmdToken(cmd), ...args.map(quoteCmdToken)].join(' '))
+    return lines.join('\n')
+  }
+
+  // bash / zsh / sh
+  const lines: string[] = []
   for (const [k, v] of Object.entries(envMap)) {
     const safeKey = k.replace(/[^A-Za-z0-9_]/g, '_')
-    const escapedVal = v.replace(/'/g, "''")
-    lines.push(`$env:${safeKey} = '${escapedVal}'`)
+    lines.push(`export ${safeKey}=${quotePosixToken(v)}`)
   }
-
-  const args = flattenMcpArgs(server)
-  const cmdPart = `& ${quotePwshToken(cmd)}`
-  const argParts = args.map((a) => quotePwshToken(a))
-  lines.push([cmdPart, ...argParts].join(' '))
-
+  lines.push([quotePosixToken(cmd), ...args.map(quotePosixToken)].join(' '))
   return lines.join('\n')
+}
+
+/** Backward-compatible alias for pwsh preview helper */
+export function buildPwshPreviewCommand(server: McpServerConfig): string {
+  return buildShellPreviewCommand({ ...server, terminalShell: 'pwsh' }, 'pwsh')
 }

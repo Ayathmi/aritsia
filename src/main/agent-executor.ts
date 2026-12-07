@@ -2,20 +2,25 @@ import fs from 'fs'
 import path from 'path'
 import type {
   AppSettings,
+  AskQuestionState,
   AttachmentItem,
   ControlMode,
   ImageGenerationParams,
   ImageInspectResult,
   IterationGoal,
   PsdInspectResult,
+  SubAgentMode,
   TextStreamEvent,
-  TimelineItem
+  TimelineItem,
+  TraceEvent
 } from '@shared/types'
 import { getAllowedToolNames } from '@shared/agent-tools'
 import type { StorageManager } from './storage'
 import type { UsageStore } from './usage-store'
 import type { PythonRuntimeManager } from './python-runtime'
 import type { McpClientManager } from './mcp-manager'
+import { canAgentCommunicate, type SubAgentManager } from './subagent-manager'
+import { waitForUserAsk } from './ask-registry'
 import {
   adobePlaceImage,
   adobeScreenshot,
@@ -25,7 +30,7 @@ import {
   photoshopModifyLayers,
   runAdobeJsx
 } from './adobe-bridge'
-import { runImageGenerationWithRetry } from './openai-service'
+import { runImageGenerationWithRetry, runTextStreamWithRetry } from './openai-service'
 
 /**
  * Strictly validates that a candidate file path resides within one of the allowed workspace/session roots.
@@ -50,8 +55,13 @@ export interface AgentToolContext {
   requestId: string
   workspaceId: string
   sessionId: string
+  /** Active agent executing this tool (root sessionId or SubAgent id) */
+  agentId?: string
   itemId: string
   controlMode: ControlMode
+  textProviderId?: string
+  textModel?: string
+  imageProviderId?: string
   imageModel: string
   imageDefaults: {
     size: string
@@ -69,6 +79,9 @@ export interface AgentToolContext {
   usageStore: UsageStore
   python: PythonRuntimeManager
   mcpManager?: McpClientManager
+  subAgentManager?: SubAgentManager
+  notifyUser?: (title: string, body: string) => void
+  onTrace?: (ev: TraceEvent) => void
   emitText: (ev: TextStreamEvent) => void
   /** Counter of image generations executed in this user turn (guards Tier 3 to 1 round per review) */
   generatedCountThisTurn: number
@@ -78,6 +91,9 @@ export interface ToolExecutionOutput {
   ok: boolean
   summary: string
   payload: Record<string, unknown>
+  previewImages?: string[]
+  outputLog?: string
+  exitCode?: number
 }
 
 function collectLatestReferenceAttachments(history: TimelineItem[]): AttachmentItem[] {
@@ -151,7 +167,28 @@ function summarizeArgs(name: string, args: Record<string, unknown>): string {
   if (name === 'photoshop_modify_layers') {
     return `${String(args.action || '')}${args.layer_name ? ` · ${String(args.layer_name)}` : ''}`
   }
+  if (name === 'ask_user') {
+    const q = String(args.question || '').trim()
+    return q.length > 80 ? `${q.slice(0, 80)}…` : q
+  }
+  if (name === 'spawn_subagent') {
+    return `${String(args.title || 'SubAgent')} (${String(args.mode || 'instant')})`
+  }
+  if (name === 'message_subagent' || name === 'stop_subagent') {
+    return String(args.target_agent_id || '')
+  }
   return ''
+}
+
+function buildRawCommandDisplay(toolName: string, args: Record<string, unknown>): string {
+  if (toolName === 'adobe_run_jsx' && typeof args.script === 'string') {
+    return `adobe_run_jsx(app=${String(args.app || 'photoshop')})\n---\n${args.script}`
+  }
+  try {
+    return `${toolName}(${JSON.stringify(args, null, 2)})`
+  } catch {
+    return `${toolName}(...)`
+  }
 }
 
 export async function executeSafeAgentTool(
@@ -160,15 +197,17 @@ export async function executeSafeAgentTool(
   rawArgs: string,
   ctx: AgentToolContext
 ): Promise<ToolExecutionOutput> {
+  const activeAgentId = ctx.agentId || ctx.sessionId
   const allowed = getAllowedToolNames(ctx.controlMode, {
-    enableAdobeTools: ctx.settings.enableAdobeTools ?? true
+    enableAdobeTools: ctx.settings.enableAdobeTools ?? true,
+    allowSubAgents: Boolean(ctx.subAgentManager)
   })
   const isExternalMcp =
     ctx.controlMode !== 'read_only' && Boolean(ctx.mcpManager?.hasTool(toolName))
 
   if (!allowed.includes(toolName) && !isExternalMcp) {
     const errMsg = `Permission denied: tool "${toolName}" is not permitted in control mode "${ctx.controlMode}".`
-    return { ok: false, summary: errMsg, payload: { ok: false, error: errMsg } }
+    return { ok: false, summary: errMsg, payload: { ok: false, error: errMsg }, exitCode: 1 }
   }
 
   let args: Record<string, unknown> = {}
@@ -178,21 +217,28 @@ export async function executeSafeAgentTool(
     return {
       ok: false,
       summary: 'Invalid tool arguments JSON',
-      payload: { ok: false, error: 'Invalid JSON arguments' }
+      payload: { ok: false, error: 'Invalid JSON arguments' },
+      exitCode: 1
     }
   }
 
   const argsSummary = summarizeArgs(toolName, args)
+  const rawCommand = buildRawCommandDisplay(toolName, args)
+  const startedAt = Date.now()
+
   ctx.emitText({
     requestId: ctx.requestId,
     sessionId: ctx.sessionId,
+    agentId: activeAgentId,
     itemId: ctx.itemId,
     type: 'tool_start',
     toolCall: {
       id: toolCallId,
       name: toolName,
       argsSummary,
-      status: 'running'
+      rawCommand,
+      status: 'running',
+      startedAt
     }
   })
 
@@ -457,6 +503,7 @@ export async function executeSafeAgentTool(
           sessionId: ctx.sessionId,
           itemId: imgItemId,
           settings: ctx.settings,
+          providerId: ctx.imageProviderId,
           params: genParams,
           generatedDir: ctx.generatedDir,
           signal: ctx.signal,
@@ -586,6 +633,7 @@ export async function executeSafeAgentTool(
         output = {
           ok: true,
           summary: `${images.length} image(s) · ${genParams.model}${iterationRound ? ` · R${iterationRound}` : ''}${autoMergedPsdPath ? ` · PSD: ${path.basename(autoMergedPsdPath)}` : ''}`,
+          previewImages: images.map((im) => im.path).filter(Boolean),
           payload: {
             ok: true,
             model: genParams.model,
@@ -616,6 +664,7 @@ export async function executeSafeAgentTool(
       output = {
         ok: res.ok,
         summary: res.ok ? `JSX ok (${appTarget})` : res.error || 'JSX failed',
+        exitCode: res.ok ? 0 : 1,
         payload: { ok: res.ok, app: appTarget, data: res.data, error: res.error }
       }
     } else if (toolName === 'adobe_screenshot') {
@@ -630,6 +679,8 @@ export async function executeSafeAgentTool(
         summary: res.ok
           ? `${appTarget} snapshot ${res.width || '?'}×${res.height || '?'}`
           : res.error || 'Screenshot failed',
+        previewImages: res.ok && res.imagePath ? [res.imagePath] : undefined,
+        exitCode: res.ok ? 0 : 1,
         payload: {
           ok: res.ok,
           app: appTarget,
@@ -646,6 +697,7 @@ export async function executeSafeAgentTool(
       output = {
         ok: res.ok,
         summary: res.ok ? 'Inspected Illustrator document' : res.error || 'Inspect failed',
+        exitCode: res.ok ? 0 : 1,
         payload: { ok: res.ok, document: res.data, error: res.error }
       }
     } else if (toolName === 'illustrator_draw_shapes') {
@@ -657,6 +709,7 @@ export async function executeSafeAgentTool(
       output = {
         ok: res.ok,
         summary: res.ok ? `Drew ${shapes.length} shape(s) in Illustrator` : res.error || 'Draw failed',
+        exitCode: res.ok ? 0 : 1,
         payload: { ok: res.ok, data: res.data, error: res.error }
       }
     } else if (toolName === 'photoshop_inspect_document') {
@@ -665,6 +718,7 @@ export async function executeSafeAgentTool(
       output = {
         ok: res.ok,
         summary: res.ok ? 'Inspected Photoshop document' : res.error || 'Inspect failed',
+        exitCode: res.ok ? 0 : 1,
         payload: { ok: res.ok, document: res.data, error: res.error }
       }
     } else if (toolName === 'photoshop_modify_layers') {
@@ -672,6 +726,7 @@ export async function executeSafeAgentTool(
       output = {
         ok: res.ok,
         summary: res.ok ? `Photoshop: ${String(args.action || 'modified')}` : res.error || 'Modify failed',
+        exitCode: res.ok ? 0 : 1,
         payload: { ok: res.ok, data: res.data, error: res.error }
       }
     } else if (toolName === 'adobe_place_image') {
@@ -695,7 +750,426 @@ export async function executeSafeAgentTool(
         summary: res.ok
           ? `Placed ${path.basename(candidatePath)} in ${appTarget}`
           : res.error || 'Place failed',
+        previewImages: [candidatePath],
+        exitCode: res.ok ? 0 : 1,
         payload: { ok: res.ok, data: res.data, error: res.error }
+      }
+    } else if (toolName === 'ask_user') {
+      // Item #17: Suspend turn and ask user with N model options + 1 custom free-text option + Skip button
+      const question = String(args.question || '').trim()
+      const options = Array.isArray(args.options)
+        ? args.options.map((o) => String(o).trim()).filter(Boolean)
+        : []
+      if (!question) throw new Error('question is required')
+
+      const askId = `ask_${ctx.sessionId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+      const askState: AskQuestionState = {
+        askId,
+        question,
+        options,
+        status: 'pending',
+        createdAt: Date.now()
+      }
+
+      ctx.emitText({
+        requestId: ctx.requestId,
+        sessionId: ctx.sessionId,
+        agentId: activeAgentId,
+        itemId: ctx.itemId,
+        type: 'ask_prompt',
+        ask: askState
+      })
+
+      ctx.onTrace?.({
+        id: `tr_askp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        kind: 'point',
+        agentId: activeAgentId,
+        pointType: 'ask_prompt',
+        timestamp: Date.now(),
+        label: `Ask: ${question.slice(0, 48)}`,
+        detail: options.join(' | ')
+      })
+
+      ctx.notifyUser?.(
+        ctx.settings.locale === 'zh_CN' ? 'Aritsia 需要你的确认' : 'Aritsia has a question',
+        question.slice(0, 120)
+      )
+
+      const userReply = await waitForUserAsk(askState, ctx.signal)
+      const resolvedAsk: AskQuestionState = {
+        ...askState,
+        status: userReply.skipped ? 'skipped' : 'answered',
+        answer: userReply.answer,
+        answeredAt: Date.now()
+      }
+
+      ctx.emitText({
+        requestId: ctx.requestId,
+        sessionId: ctx.sessionId,
+        agentId: activeAgentId,
+        itemId: ctx.itemId,
+        type: 'ask_resolved',
+        ask: resolvedAsk
+      })
+
+      ctx.onTrace?.({
+        id: `tr_askr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        kind: 'point',
+        agentId: activeAgentId,
+        pointType: 'ask_reply',
+        timestamp: Date.now(),
+        label: userReply.skipped ? 'User skipped question' : `Answer: ${userReply.answer.slice(0, 48)}`,
+        detail: userReply.answer
+      })
+
+      output = {
+        ok: true,
+        summary: userReply.skipped ? 'Skipped by user' : `Answered: ${userReply.answer.slice(0, 60)}`,
+        exitCode: 0,
+        payload: {
+          ok: true,
+          skipped: userReply.skipped,
+          answer: userReply.skipped ? '' : userReply.answer
+        }
+      }
+    } else if (toolName === 'spawn_subagent') {
+      if (!ctx.subAgentManager) {
+        throw new Error('SubAgent runtime is not available in this context.')
+      }
+      const title = String(args.title || 'SubAgent').trim()
+      const role = String(args.role || 'Specialist').trim()
+      const mode: SubAgentMode = args.mode === 'continuable' ? 'continuable' : 'instant'
+      const prompt = String(args.prompt || '').trim()
+      if (!prompt) throw new Error('prompt is required for spawn_subagent')
+
+      const childModel =
+        (typeof args.model === 'string' && args.model.trim()) ||
+        ctx.textModel ||
+        ctx.settings.defaultTextModel
+
+      const sub = ctx.subAgentManager.createSubAgentRecord({
+        rootSessionId: ctx.sessionId,
+        parentId: activeAgentId,
+        title,
+        role,
+        mode,
+        model: childModel,
+        providerId: ctx.textProviderId
+      })
+
+      const childCtrl = new AbortController()
+      const onParentAbort = () => childCtrl.abort()
+      ctx.signal.addEventListener('abort', onParentAbort, { once: true })
+      ctx.subAgentManager.registerController(sub.id, childCtrl)
+
+      const now = Date.now()
+      const userMsg: TimelineItem = {
+        id: `msg_sub_u_${now}`,
+        role: 'user',
+        mode: 'text',
+        createdAt: now,
+        content: prompt
+      }
+      const assistantItemId = `msg_sub_a_${now + 1}`
+      const assistantPlaceholder: TimelineItem = {
+        id: assistantItemId,
+        role: 'assistant',
+        mode: 'text',
+        createdAt: now + 1,
+        model: childModel,
+        content: '',
+        blocks: [],
+        isStreaming: true
+      }
+
+      ctx.subAgentManager.updateSubAgent(ctx.sessionId, sub.id, (prev) => ({
+        ...prev,
+        status: 'running',
+        items: [userMsg, assistantPlaceholder]
+      }))
+
+      const childToolCtx: AgentToolContext = {
+        ...ctx,
+        requestId: `${ctx.requestId}_sub_${sub.id}`,
+        agentId: sub.id,
+        itemId: assistantItemId,
+        textModel: childModel,
+        history: [userMsg],
+        signal: childCtrl.signal,
+        generatedCountThisTurn: 0
+      }
+
+      try {
+        const subOutcome = await runTextStreamWithRetry({
+          requestId: childToolCtx.requestId,
+          sessionId: ctx.sessionId,
+          agentId: sub.id,
+          itemId: assistantItemId,
+          settings: ctx.settings,
+          providerId: ctx.textProviderId,
+          model: childModel,
+          controlMode: ctx.controlMode,
+          allowSubAgents: true,
+          systemPromptOverride: `You are SubAgent "${title}" (Role: ${role}, Mode: ${mode}) spawned by parent agent "${activeAgentId}". Complete the delegated art/analysis task thoroughly and report concise, actionable findings back to your parent.`,
+          mcpTools: ctx.mcpManager?.getAllDiscoveredTools(),
+          history: [userMsg],
+          generatedDir: ctx.generatedDir,
+          signal: childCtrl.signal,
+          emit: ctx.emitText,
+          onTrace: ctx.onTrace,
+          executeTool: (cid, nm, raw) => executeSafeAgentTool(cid, nm, raw, childToolCtx)
+        })
+
+        ctx.subAgentManager.updateSubAgent(ctx.sessionId, sub.id, (prev) => ({
+          ...prev,
+          status: prev.status === 'stopped' ? 'stopped' : 'completed',
+          contextUsedTokens: subOutcome.usage.totalTokens || prev.contextUsedTokens,
+          items: prev.items.map((it) =>
+            it.id === assistantItemId
+              ? {
+                  ...it,
+                  isStreaming: false,
+                  isReasoningActive: false,
+                  content: subOutcome.text || it.content,
+                  reasoning: subOutcome.reasoning || it.reasoning,
+                  usage: subOutcome.usage
+                }
+              : it
+          )
+        }))
+
+        ctx.emitText({
+          requestId: childToolCtx.requestId,
+          sessionId: ctx.sessionId,
+          agentId: sub.id,
+          itemId: assistantItemId,
+          type: 'done',
+          usage: subOutcome.usage
+        })
+
+        ctx.subAgentManager.appendTraceEvent(ctx.sessionId, {
+          id: `tr_ret_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'edge',
+          fromAgentId: sub.id,
+          toAgentId: activeAgentId,
+          edgeType: 'result_return',
+          timestamp: Date.now(),
+          label: `${title} → returned`,
+          detail: subOutcome.text.slice(0, 300)
+        })
+
+        output = {
+          ok: true,
+          summary: `${title} (${mode}) completed`,
+          outputLog: subOutcome.text,
+          exitCode: 0,
+          payload: {
+            ok: true,
+            subAgentId: sub.id,
+            title,
+            mode,
+            status: 'completed',
+            response: subOutcome.text
+          }
+        }
+      } catch (subErr) {
+        const subMsg = subErr instanceof Error ? subErr.message : String(subErr)
+        const wasStopped = childCtrl.signal.aborted
+        ctx.subAgentManager.updateSubAgent(ctx.sessionId, sub.id, (prev) => ({
+          ...prev,
+          status: wasStopped ? 'stopped' : 'error',
+          items: prev.items.map((it) =>
+            it.id === assistantItemId
+              ? { ...it, isStreaming: false, isReasoningActive: false, error: wasStopped ? undefined : subMsg }
+              : it
+          )
+        }))
+        output = {
+          ok: false,
+          summary: wasStopped ? `${title} stopped` : `${title} failed: ${subMsg}`,
+          exitCode: 1,
+          payload: { ok: false, subAgentId: sub.id, stopped: wasStopped, error: subMsg }
+        }
+      } finally {
+        ctx.signal.removeEventListener('abort', onParentAbort)
+        ctx.subAgentManager.clearController(sub.id, childCtrl)
+      }
+    } else if (toolName === 'message_subagent') {
+      if (!ctx.subAgentManager) {
+        throw new Error('SubAgent runtime is not available.')
+      }
+      const targetId = String(args.target_agent_id || '').trim()
+      const message = String(args.message || '').trim()
+      if (!targetId || !message) throw new Error('target_agent_id and message are required')
+
+      const rootSess = ctx.storage.getSession(ctx.sessionId)
+      const subs = rootSess?.subAgents || []
+      const perm = canAgentCommunicate(activeAgentId, targetId, ctx.sessionId, subs)
+      if (!perm.allowed) {
+        throw new Error(perm.reason || 'SubAgent communication denied by hierarchy policy.')
+      }
+
+      if (perm.relation === 'parent') {
+        // Direct child reporting message to direct parent
+        ctx.subAgentManager.appendTraceEvent(ctx.sessionId, {
+          id: `tr_msg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'edge',
+          fromAgentId: activeAgentId,
+          toAgentId: targetId,
+          edgeType: 'message',
+          timestamp: Date.now(),
+          label: `Message → parent`,
+          detail: message.slice(0, 300)
+        })
+        output = {
+          ok: true,
+          summary: `Delivered message to parent ${targetId}`,
+          exitCode: 0,
+          payload: { ok: true, deliveredTo: targetId, relation: 'parent' }
+        }
+      } else {
+        // Direct parent messaging a direct child SubAgent
+        const targetSub = subs.find((s) => s.id === targetId)!
+        if (targetSub.mode === 'instant' && targetSub.activationCount >= 1) {
+          throw new Error(
+            `SubAgent "${targetSub.title}" has mode "instant" and cannot be re-activated after its single run.`
+          )
+        }
+
+        ctx.subAgentManager.appendTraceEvent(ctx.sessionId, {
+          id: `tr_msg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'edge',
+          fromAgentId: activeAgentId,
+          toAgentId: targetId,
+          edgeType: 'message',
+          timestamp: Date.now(),
+          label: `Message → ${targetSub.title}`,
+          detail: message.slice(0, 300)
+        })
+
+        const childCtrl = new AbortController()
+        const onParentAbort = () => childCtrl.abort()
+        ctx.signal.addEventListener('abort', onParentAbort, { once: true })
+        ctx.subAgentManager.registerController(targetId, childCtrl)
+
+        const now = Date.now()
+        const userMsg: TimelineItem = {
+          id: `msg_sub_u_${now}`,
+          role: 'user',
+          mode: 'text',
+          createdAt: now,
+          content: message
+        }
+        const assistantItemId = `msg_sub_a_${now + 1}`
+        const assistantPlaceholder: TimelineItem = {
+          id: assistantItemId,
+          role: 'assistant',
+          mode: 'text',
+          createdAt: now + 1,
+          model: targetSub.selectedTextModel,
+          content: '',
+          blocks: [],
+          isStreaming: true
+        }
+        const nextHistory = [...targetSub.items, userMsg]
+        ctx.subAgentManager.updateSubAgent(ctx.sessionId, targetId, (prev) => ({
+          ...prev,
+          status: 'running',
+          activationCount: prev.activationCount + 1,
+          items: [...prev.items, userMsg, assistantPlaceholder]
+        }))
+
+        const childToolCtx: AgentToolContext = {
+          ...ctx,
+          requestId: `${ctx.requestId}_msgsub_${targetId}_${now}`,
+          agentId: targetId,
+          itemId: assistantItemId,
+          textModel: targetSub.selectedTextModel,
+          history: nextHistory,
+          signal: childCtrl.signal,
+          generatedCountThisTurn: 0
+        }
+
+        try {
+          const subOutcome = await runTextStreamWithRetry({
+            requestId: childToolCtx.requestId,
+            sessionId: ctx.sessionId,
+            agentId: targetId,
+            itemId: assistantItemId,
+            settings: ctx.settings,
+            providerId: targetSub.selectedTextProviderId || ctx.textProviderId,
+            model: targetSub.selectedTextModel,
+            controlMode: ctx.controlMode,
+            allowSubAgents: true,
+            systemPromptOverride: `You are continuable SubAgent "${targetSub.title}" (Role: ${targetSub.role}) under parent "${activeAgentId}". Respond to your parent's follow-up message concisely.`,
+            mcpTools: ctx.mcpManager?.getAllDiscoveredTools(),
+            history: nextHistory,
+            generatedDir: ctx.generatedDir,
+            signal: childCtrl.signal,
+            emit: ctx.emitText,
+            onTrace: ctx.onTrace,
+            executeTool: (cid, nm, raw) => executeSafeAgentTool(cid, nm, raw, childToolCtx)
+          })
+
+          ctx.subAgentManager.updateSubAgent(ctx.sessionId, targetId, (prev) => ({
+            ...prev,
+            status: prev.status === 'stopped' ? 'stopped' : 'completed',
+            contextUsedTokens: subOutcome.usage.totalTokens || prev.contextUsedTokens,
+            items: prev.items.map((it) =>
+              it.id === assistantItemId
+                ? {
+                    ...it,
+                    isStreaming: false,
+                    isReasoningActive: false,
+                    content: subOutcome.text || it.content,
+                    reasoning: subOutcome.reasoning || it.reasoning,
+                    usage: subOutcome.usage
+                  }
+                : it
+            )
+          }))
+
+          ctx.subAgentManager.appendTraceEvent(ctx.sessionId, {
+            id: `tr_ret_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            kind: 'edge',
+            fromAgentId: targetId,
+            toAgentId: activeAgentId,
+            edgeType: 'result_return',
+            timestamp: Date.now(),
+            label: `${targetSub.title} → reply`,
+            detail: subOutcome.text.slice(0, 300)
+          })
+
+          output = {
+            ok: true,
+            summary: `${targetSub.title} replied`,
+            outputLog: subOutcome.text,
+            exitCode: 0,
+            payload: { ok: true, subAgentId: targetId, response: subOutcome.text }
+          }
+        } finally {
+          ctx.signal.removeEventListener('abort', onParentAbort)
+          ctx.subAgentManager.clearController(targetId, childCtrl)
+        }
+      }
+    } else if (toolName === 'stop_subagent') {
+      if (!ctx.subAgentManager) {
+        throw new Error('SubAgent runtime is not available.')
+      }
+      const targetId = String(args.target_agent_id || '').trim()
+      const reason = typeof args.reason === 'string' ? args.reason.trim() : undefined
+      const rootSess = ctx.storage.getSession(ctx.sessionId)
+      const subs = rootSess?.subAgents || []
+      const perm = canAgentCommunicate(activeAgentId, targetId, ctx.sessionId, subs)
+      if (!perm.allowed || perm.relation !== 'child') {
+        throw new Error('Only a direct parent agent can stop its direct child SubAgent.')
+      }
+      const stopRes = ctx.subAgentManager.stopSubAgent(ctx.sessionId, targetId, activeAgentId, reason)
+      output = {
+        ok: stopRes.ok,
+        summary: stopRes.ok ? `Stopped ${targetId}` : stopRes.error || 'Stop failed',
+        exitCode: stopRes.ok ? 0 : 1,
+        payload: { ok: stopRes.ok, error: stopRes.error }
       }
     } else if (isExternalMcp && ctx.mcpManager) {
       output = await ctx.mcpManager.callTool(toolName, args)
@@ -703,15 +1177,59 @@ export async function executeSafeAgentTool(
       throw new Error(`Unknown tool: ${toolName}`)
     }
 
+    const endedAt = Date.now()
+    const exitCode = output.exitCode ?? (output.ok ? 0 : 1)
+    const finalResult = output.ok
+      ? `运行成功 (退出码 ${exitCode})`
+      : `运行失败 (退出码 ${exitCode})${output.summary ? `: ${output.summary}` : ''}`
+    const outputLog =
+      output.outputLog ??
+      (() => {
+        try {
+          return JSON.stringify(output.payload, null, 2).slice(0, 12_000)
+        } catch {
+          return output.summary
+        }
+      })()
+
+    ctx.onTrace?.({
+      id: `tr_tl_${endedAt}_${Math.random().toString(36).slice(2, 5)}`,
+      kind: 'span',
+      agentId: activeAgentId,
+      phase: 'tool',
+      startAt: startedAt,
+      endAt: Math.max(startedAt + 40, endedAt),
+      label: toolName,
+      detail: `${argsSummary}\n${finalResult}`
+    })
+
+    ctx.onTrace?.({
+      id: `tr_ctx_${endedAt}_${Math.random().toString(36).slice(2, 5)}`,
+      kind: 'point',
+      agentId: activeAgentId,
+      pointType: 'context_inject',
+      timestamp: endedAt,
+      label: `Tool result → ${toolName}`,
+      detail: output.summary
+    })
+
     ctx.emitText({
       requestId: ctx.requestId,
       sessionId: ctx.sessionId,
+      agentId: activeAgentId,
       itemId: ctx.itemId,
       type: 'tool_done',
       toolCall: {
         id: toolCallId,
         name: toolName,
         argsSummary,
+        rawCommand,
+        outputLog,
+        exitCode,
+        finalResult,
+        previewImages: output.previewImages,
+        startedAt,
+        endedAt,
         status: output.ok ? 'completed' : 'error',
         resultSummary: output.summary,
         error: output.ok ? undefined : output.summary
@@ -719,6 +1237,7 @@ export async function executeSafeAgentTool(
     })
     return output
   } catch (err) {
+    const endedAt = Date.now()
     const errMsg = err instanceof Error ? err.message : String(err)
     if (toolName === 'generate_image') {
       ctx.usageStore.record({
@@ -731,15 +1250,34 @@ export async function executeSafeAgentTool(
         error: errMsg
       })
     }
+
+    ctx.onTrace?.({
+      id: `tr_tlerr_${endedAt}_${Math.random().toString(36).slice(2, 5)}`,
+      kind: 'span',
+      agentId: activeAgentId,
+      phase: 'tool',
+      startAt: startedAt,
+      endAt: Math.max(startedAt + 40, endedAt),
+      label: `${toolName} (error)`,
+      detail: errMsg
+    })
+
     ctx.emitText({
       requestId: ctx.requestId,
       sessionId: ctx.sessionId,
+      agentId: activeAgentId,
       itemId: ctx.itemId,
       type: 'tool_done',
       toolCall: {
         id: toolCallId,
         name: toolName,
         argsSummary,
+        rawCommand,
+        outputLog: errMsg,
+        exitCode: 1,
+        finalResult: `运行失败 (退出码 1): ${errMsg}`,
+        startedAt,
+        endedAt,
         status: 'error',
         error: errMsg
       }
@@ -747,6 +1285,7 @@ export async function executeSafeAgentTool(
     return {
       ok: false,
       summary: errMsg,
+      exitCode: 1,
       payload: { ok: false, error: errMsg }
     }
   }

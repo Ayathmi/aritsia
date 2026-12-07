@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type {
   AppSettings,
+  AssistantContentBlock,
   AttachmentItem,
   ComposerMode,
   ControlMode,
@@ -22,7 +23,7 @@ import {
   type TimelineQueueState
 } from '@shared/timelineQueue'
 
-export type MainViewMode = 'workspace' | 'stats' | 'settings'
+export type MainViewMode = 'workspace' | 'stats' | 'settings' | 'trace'
 
 export interface ActiveImageTask {
   requestId: string
@@ -54,8 +55,11 @@ interface AppState {
   sessions: Session[]
   activeWorkspaceId: string | null
   activeSessionId: string | null
+  /** Item #8: Currently inspected SubAgent ID per root session (null = Root Session) */
+  activeAgentBySession: Record<string, string | null>
   mainView: MainViewMode
   previousMainView: 'workspace' | 'stats'
+  compactingSessions: Record<string, boolean>
 
   // Composer state (per active session UX)
   composerMode: ComposerMode
@@ -109,7 +113,9 @@ interface AppState {
   setSessionModels: (
     sessionId: string,
     patch: {
+      selectedTextProviderId?: string
       selectedTextModel?: string
+      selectedImageProviderId?: string
       selectedImageModel?: string
       selectedReasoningEffort?: string
     }
@@ -121,12 +127,20 @@ interface AppState {
     entry: { mode: 'save_as' | 'overwrite' | 'export_png'; outputPath: string }
   ) => Promise<void>
 
-  // Views & Full-Screen Settings
+  // Views & Full-Screen Settings / Trace
   setMainView: (view: MainViewMode) => void
   openSettingsView: () => void
   closeSettingsView: () => void
+  openTraceView: () => void
+  closeTraceView: () => void
   setSettingsModalOpen: (open: boolean) => void
   showToast: (msg: string) => void
+
+  // SubAgents, Ask Tool & Context Compaction (Items #8, #9, #17, #19)
+  setActiveSubAgent: (sessionId: string, subAgentId: string | null) => void
+  stopSubAgent: (sessionId: string, subAgentId: string) => Promise<void>
+  answerAskQuestion: (askId: string, answer: string, skipped: boolean) => Promise<void>
+  compactSessionContext: (sessionId: string) => Promise<void>
 
   // Composer actions
   setComposerMode: (mode: ComposerMode) => void
@@ -194,6 +208,148 @@ function captureOriginalSourceAttachments(
   }))
 }
 
+/**
+ * Helper to update chronologically interleaved assistant blocks (Item #1: multiple reasoning
+ * blocks interleaved with text output, tool calls, and interactive ask cards).
+ */
+function mutateAssistantItem(item: TimelineItem, ev: TextStreamEvent): TimelineItem {
+  const blocks: AssistantContentBlock[] = item.blocks ? [...item.blocks] : []
+  const closeActiveReasoning = () => {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const b = blocks[i]
+      if (b.type === 'reasoning' && b.active) {
+        blocks[i] = { ...b, active: false }
+      }
+    }
+  }
+
+  if (ev.type === 'start') {
+    return {
+      ...item,
+      isStreaming: true,
+      retryAttempt: undefined,
+      retryDelayMs: undefined,
+      error: undefined
+    }
+  }
+
+  if (ev.type === 'reasoning_start') {
+    const last = blocks[blocks.length - 1]
+    if (!last || last.type !== 'reasoning' || !last.active) {
+      blocks.push({
+        id: `blk_r_${Date.now()}_${blocks.length}`,
+        type: 'reasoning',
+        text: '',
+        active: true
+      })
+    }
+    return { ...item, isReasoningActive: true, blocks }
+  }
+
+  if (ev.type === 'reasoning_delta') {
+    const delta = ev.delta || ''
+    const last = blocks[blocks.length - 1]
+    if (last && last.type === 'reasoning' && last.active) {
+      blocks[blocks.length - 1] = { ...last, text: last.text + delta }
+    } else {
+      blocks.push({
+        id: `blk_r_${Date.now()}_${blocks.length}`,
+        type: 'reasoning',
+        text: delta,
+        active: true
+      })
+    }
+    return {
+      ...item,
+      reasoning: (item.reasoning || '') + delta,
+      isReasoningActive: true,
+      blocks
+    }
+  }
+
+  if (ev.type === 'reasoning_done') {
+    closeActiveReasoning()
+    return { ...item, isReasoningActive: false, blocks }
+  }
+
+  if (ev.type === 'text_delta') {
+    const delta = ev.delta || ''
+    closeActiveReasoning()
+    const last = blocks[blocks.length - 1]
+    if (last && last.type === 'text') {
+      blocks[blocks.length - 1] = { ...last, text: last.text + delta }
+    } else {
+      blocks.push({
+        id: `blk_t_${Date.now()}_${blocks.length}`,
+        type: 'text',
+        text: delta
+      })
+    }
+    return {
+      ...item,
+      content: item.content + delta,
+      isReasoningActive: false,
+      blocks
+    }
+  }
+
+  if ((ev.type === 'tool_start' || ev.type === 'tool_done') && ev.toolCall) {
+    closeActiveReasoning()
+    const existing = item.toolCalls || []
+    const tIdx = existing.findIndex((tc) => tc.id === ev.toolCall!.id)
+    const nextCalls =
+      tIdx >= 0
+        ? existing.map((tc, i) => (i === tIdx ? ev.toolCall! : tc))
+        : [...existing, ev.toolCall!]
+
+    const bIdx = blocks.findIndex((b) => b.type === 'tool' && b.toolCall.id === ev.toolCall!.id)
+    if (bIdx >= 0) {
+      blocks[bIdx] = { id: blocks[bIdx].id, type: 'tool', toolCall: ev.toolCall }
+    } else {
+      blocks.push({
+        id: `blk_tc_${ev.toolCall.id}`,
+        type: 'tool',
+        toolCall: ev.toolCall
+      })
+    }
+    return { ...item, isReasoningActive: false, toolCalls: nextCalls, blocks }
+  }
+
+  if ((ev.type === 'ask_prompt' || ev.type === 'ask_resolved') && ev.ask) {
+    closeActiveReasoning()
+    const bIdx = blocks.findIndex((b) => b.type === 'ask' && b.ask.askId === ev.ask!.askId)
+    if (bIdx >= 0) {
+      blocks[bIdx] = { id: blocks[bIdx].id, type: 'ask', ask: ev.ask }
+    } else {
+      blocks.push({
+        id: `blk_ask_${ev.ask.askId}`,
+        type: 'ask',
+        ask: ev.ask
+      })
+    }
+    return { ...item, isReasoningActive: false, blocks }
+  }
+
+  return item
+}
+
+function updateItemsForAgent(
+  session: Session,
+  agentId: string | undefined,
+  mapper: (items: TimelineItem[]) => TimelineItem[]
+): Session {
+  if (!agentId || agentId === session.id) {
+    return { ...session, items: mapper(session.items) }
+  }
+  const subs = session.subAgents || []
+  return {
+    ...session,
+    subAgents: subs.map((sub) =>
+      sub.id === agentId ? { ...sub, items: mapper(sub.items), updatedAt: Date.now() } : sub
+    )
+  }
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
   settings: null,
@@ -202,8 +358,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   sessions: [],
   activeWorkspaceId: null,
   activeSessionId: null,
+  activeAgentBySession: {},
   mainView: 'workspace',
   previousMainView: 'workspace',
+  compactingSessions: {},
 
   composerMode: 'text',
   composerPrompt: '',
@@ -424,7 +582,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!sess) return
     const updated: Session = {
       ...sess,
+      selectedTextProviderId:
+        patch.selectedTextProviderId !== undefined
+          ? patch.selectedTextProviderId
+          : sess.selectedTextProviderId,
       selectedTextModel: patch.selectedTextModel ?? sess.selectedTextModel,
+      selectedImageProviderId:
+        patch.selectedImageProviderId !== undefined
+          ? patch.selectedImageProviderId
+          : sess.selectedImageProviderId,
       selectedImageModel: patch.selectedImageModel ?? sess.selectedImageModel,
       selectedReasoningEffort:
         patch.selectedReasoningEffort !== undefined
@@ -482,7 +648,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       mainView: view,
       settingsModalOpen: view === 'settings',
       previousMainView:
-        view === 'settings'
+        view === 'settings' || view === 'trace'
           ? st.mainView === 'stats'
             ? 'stats'
             : 'workspace'
@@ -502,9 +668,111 @@ export const useAppStore = create<AppState>((set, get) => ({
       settingsModalOpen: false
     })),
 
+  openTraceView: () =>
+    set((st) => ({
+      previousMainView: st.mainView === 'stats' ? 'stats' : 'workspace',
+      mainView: 'trace',
+      settingsModalOpen: false
+    })),
+
+  closeTraceView: () =>
+    set((st) => ({
+      mainView: st.previousMainView || 'workspace'
+    })),
+
   setSettingsModalOpen: (open) => {
     if (open) get().openSettingsView()
     else get().closeSettingsView()
+  },
+
+  setActiveSubAgent: (sessionId, subAgentId) =>
+    set((prev) => ({
+      activeAgentBySession: { ...prev.activeAgentBySession, [sessionId]: subAgentId }
+    })),
+
+  stopSubAgent: async (sessionId, subAgentId) => {
+    const st = get()
+    const sess = st.sessions.find((s) => s.id === sessionId)
+    const targetSub = sess?.subAgents?.find((x) => x.id === subAgentId)
+    await window.aritsia.agent.stopSubAgent({ sessionId, targetAgentId: subAgentId })
+    // Merge persisted SubAgents, Trace events, and any new parent stop-notice items without clobbering live Root streaming
+    const allSessions = await window.aritsia.session.list()
+    const diskSess = allSessions.find((s) => s.id === sessionId)
+    if (diskSess) {
+      set((prev) => ({
+        sessions: prev.sessions.map((s) => {
+          if (s.id !== sessionId) return s
+          const liveIds = new Set(s.items.map((it) => it.id))
+          const newSystemNotices = diskSess.items.filter(
+            (it) => it.role === 'system' && !liveIds.has(it.id)
+          )
+          return {
+            ...s,
+            items: newSystemNotices.length > 0 ? [...s.items, ...newSystemNotices] : s.items,
+            subAgents: diskSess.subAgents,
+            traceEvents: diskSess.traceEvents
+          }
+        })
+      }))
+    }
+    const locale = st.settings?.locale ?? 'zh_CN'
+    st.showToast(t(locale, 'subAgentStoppedNotice', { title: targetSub?.title || subAgentId }))
+  },
+
+  answerAskQuestion: async (askId, answer, skipped) => {
+    await window.aritsia.agent.answerAsk({ askId, answer, skipped })
+  },
+
+  compactSessionContext: async (sessionId) => {
+    const st = get()
+    const sess = st.sessions.find((s) => s.id === sessionId)
+    if (!sess || !st.settings) return
+    const activeSubId = st.activeAgentBySession[sessionId] || null
+    const targetSub = activeSubId ? sess.subAgents?.find((x) => x.id === activeSubId) : null
+    const targetItems = targetSub ? targetSub.items : sess.items
+    const model =
+      (targetSub?.selectedTextModel || sess.selectedTextModel || st.settings.defaultTextModel)
+    const providerId =
+      targetSub?.selectedTextProviderId ||
+      sess.selectedTextProviderId ||
+      st.settings.defaultTextProviderId
+
+    set((prev) => ({
+      compactingSessions: { ...prev.compactingSessions, [sessionId]: true }
+    }))
+    try {
+      const outcome = await window.aritsia.agent.compactContext({
+        sessionId,
+        agentId: targetSub?.id || sessionId,
+        providerId,
+        model,
+        items: targetItems
+      })
+      if (outcome) {
+        const cmpItem: TimelineItem = {
+          id: `msg_cmp_${Date.now()}`,
+          role: 'system',
+          mode: 'text',
+          createdAt: Date.now(),
+          content: outcome.summary,
+          compactionSummary: outcome
+        }
+        const latestSess = get().sessions.find((s) => s.id === sessionId) || sess
+        const updatedSess = updateItemsForAgent(latestSess, targetSub?.id, (items) => [
+          ...items,
+          cmpItem
+        ])
+        const saved = await window.aritsia.session.save(updatedSess)
+        set((prev) => ({
+          sessions: prev.sessions.map((s) => (s.id === sessionId ? saved : s))
+        }))
+        st.showToast(t(st.settings.locale, 'compactionDoneToast', { count: outcome.compactedCount }))
+      }
+    } finally {
+      set((prev) => ({
+        compactingSessions: { ...prev.compactingSessions, [sessionId]: false }
+      }))
+    }
   },
 
   showToast: (msg) => {
@@ -638,7 +906,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     const attachments = overrideAttachments ?? st.composerAttachments
     if (!promptText && attachments.length === 0) return
 
-    const model = session.selectedTextModel || st.settings.defaultTextModel
+    const activeSubId = st.activeAgentBySession[session.id] || null
+    const activeSub = activeSubId
+      ? (session.subAgents || []).find((sub) => sub.id === activeSubId) || null
+      : null
+
+    // Item #8: Instant SubAgents are strictly model-only and cannot receive direct user messages
+    if (activeSub && activeSub.mode === 'instant') {
+      st.showToast(t(st.settings.locale, 'subAgentInstantLocked'))
+      return
+    }
+
+    const model =
+      activeSub?.selectedTextModel || session.selectedTextModel || st.settings.defaultTextModel
+    const textProviderId =
+      activeSub?.selectedTextProviderId ||
+      session.selectedTextProviderId ||
+      st.settings.defaultTextProviderId
+    const imageProviderId = session.selectedImageProviderId || st.settings.defaultImageProviderId
     if (!model) {
       st.showToast(
         st.settings.locale === 'zh_CN'
@@ -667,36 +952,60 @@ export const useAppStore = create<AppState>((set, get) => ({
       model,
       content: '',
       reasoning: '',
+      blocks: [],
       isStreaming: true
     }
 
     const effectiveControlMode: ControlMode =
       session.controlMode || st.settings.controlMode || 'read_only'
     const nextGoal =
+      !activeSub &&
       effectiveControlMode === 'accelerate' &&
       session.iterationGoal &&
       session.iterationGoal.status === 'awaiting_review'
         ? { ...session.iterationGoal, status: 'active' as const, updatedAt: now }
         : session.iterationGoal
 
-    const updatedSession: Session = {
-      ...session,
-      started: true,
-      hasError: false,
-      controlMode: effectiveControlMode,
-      iterationGoal: nextGoal,
-      status: session.status === 'error' ? 'active' : session.status,
-      title: !session.started ? summarizeTitle(promptText, attachments, session.kind) : session.title,
-      primaryPsdPath: findPrimaryPsd(attachments, session.primaryPsdPath),
-      originalSourceAttachments: captureOriginalSourceAttachments(
-        session.originalSourceAttachments,
-        attachments
-      ),
-      items: [...session.items, userItem, assistantPlaceholder]
+    let updatedSession: Session
+    let historyToSend: TimelineItem[]
+
+    if (activeSub) {
+      historyToSend = [...activeSub.items, userItem]
+      updatedSession = {
+        ...session,
+        subAgents: (session.subAgents || []).map((sub) =>
+          sub.id === activeSub.id
+            ? {
+                ...sub,
+                status: 'running' as const,
+                activationCount: sub.activationCount + 1,
+                updatedAt: now,
+                items: [...sub.items, userItem, assistantPlaceholder]
+              }
+            : sub
+        )
+      }
+    } else {
+      historyToSend = [...session.items, userItem]
+      updatedSession = {
+        ...session,
+        started: true,
+        hasError: false,
+        controlMode: effectiveControlMode,
+        iterationGoal: nextGoal,
+        status: session.status === 'error' ? 'active' : session.status,
+        title: !session.started ? summarizeTitle(promptText, attachments, session.kind) : session.title,
+        primaryPsdPath: findPrimaryPsd(attachments, session.primaryPsdPath),
+        originalSourceAttachments: captureOriginalSourceAttachments(
+          session.originalSourceAttachments,
+          attachments
+        ),
+        items: [...session.items, userItem, assistantPlaceholder]
+      }
     }
 
     const requestId = `req_txt_${now}_${Math.random().toString(36).slice(2, 6)}`
-    const historyToSend = [...session.items, userItem]
+    const taskKey = activeSub ? activeSub.id : session.id
 
     set((prev) => ({
       sessions: prev.sessions.map((s) => (s.id === session!.id ? updatedSession : s)),
@@ -704,7 +1013,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       composerAttachments: overrideAttachments !== undefined ? prev.composerAttachments : [],
       activeTextTasks: {
         ...prev.activeTextTasks,
-        [session!.id]: {
+        [taskKey]: {
           requestId,
           sessionId: session!.id,
           itemId: assistantItemId,
@@ -731,10 +1040,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       requestId,
       workspaceId: updatedSession.workspaceId,
       sessionId: updatedSession.id,
+      agentId: activeSub ? activeSub.id : updatedSession.id,
       itemId: assistantItemId,
+      providerId: textProviderId,
       model,
       reasoningEffort: resolvedEffort,
       controlMode: effectiveControlMode,
+      imageProviderId,
       imageModel: updatedSession.selectedImageModel || st.settings.defaultImageModel,
       primaryPsdPath: updatedSession.primaryPsdPath,
       imageDefaults: {
@@ -744,7 +1056,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         n: st.imageCount
       },
       activeGoal:
-        effectiveControlMode === 'accelerate' && nextGoal && nextGoal.status !== 'ended'
+        !activeSub && effectiveControlMode === 'accelerate' && nextGoal && nextGoal.status !== 'ended'
           ? nextGoal
           : null,
       history: historyToSend
@@ -844,6 +1156,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       workspaceId: updatedSession.workspaceId,
       sessionId: updatedSession.id,
       itemId,
+      providerId: updatedSession.selectedImageProviderId || st.settings.defaultImageProviderId,
       params: genParams
     })
   },
@@ -892,6 +1205,11 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   abortSessionTasks: async (sessionId) => {
     const st = get()
+    const activeSubId = st.activeAgentBySession[sessionId] || null
+    if (activeSubId) {
+      await st.stopSubAgent(sessionId, activeSubId)
+      return
+    }
     const txt = st.activeTextTasks[sessionId]
     const img = st.activeImageTasks[sessionId]
     if (txt) await window.aritsia.openai.abort(txt.requestId)
@@ -903,70 +1221,132 @@ export const useAppStore = create<AppState>((set, get) => ({
     const session = st.sessions.find((s) => s.id === ev.sessionId)
     if (!session) return
 
+    const isSubEvent = Boolean(ev.agentId && ev.agentId !== ev.sessionId)
+    const taskKey = isSubEvent ? ev.agentId! : ev.sessionId
     const prevQueue = st.timelineQueues[ev.sessionId] || createInitialQueueState()
 
-    if (ev.type === 'start') {
-      const updatedItems = session.items.map((it) =>
-        it.id === ev.itemId
-          ? { ...it, isStreaming: true, retryAttempt: undefined, retryDelayMs: undefined, error: undefined }
-          : it
-      )
+    // Trace event append (Item #9)
+    if (ev.type === 'trace_event' && ev.traceEvent) {
       set((prev) => ({
         sessions: prev.sessions.map((s) =>
-          s.id === ev.sessionId ? { ...s, items: updatedItems } : s
-        ),
-        timelineQueues: {
-          ...prev.timelineQueues,
-          [ev.sessionId]: { ...prevQueue, phase: 'outputting' }
-        }
+          s.id === ev.sessionId
+            ? { ...s, traceEvents: [...(s.traceEvents || []), ev.traceEvent!] }
+            : s
+        )
       }))
       return
     }
 
-    if (ev.type === 'reasoning_start') {
-      const updatedItems = session.items.map((it) =>
-        it.id === ev.itemId ? { ...it, isReasoningActive: true } : it
-      )
+    // SubAgent lifecycle upsert (Item #8)
+    if (ev.type === 'subagent_updated' && ev.subAgent) {
+      const incoming = ev.subAgent
       set((prev) => ({
-        sessions: prev.sessions.map((s) =>
-          s.id === ev.sessionId ? { ...s, items: updatedItems } : s
-        ),
-        timelineQueues: {
-          ...prev.timelineQueues,
-          [ev.sessionId]: { ...prevQueue, phase: 'reasoning' }
-        }
+        sessions: prev.sessions.map((s) => {
+          if (s.id !== ev.sessionId) return s
+          const subs = s.subAgents || []
+          const exists = subs.some((x) => x.id === incoming.id)
+          const nextSubs = exists
+            ? subs.map((x) => {
+                if (x.id !== incoming.id) return x
+                // Preserve live streamed blocks on running item if incoming doesn't carry newer blocks
+                const mergedItems = incoming.items.map((incItem) => {
+                  const localItem = x.items.find((li) => li.id === incItem.id)
+                  if (localItem?.blocks && localItem.blocks.length > 0 && !incItem.blocks) {
+                    return { ...incItem, blocks: localItem.blocks, toolCalls: localItem.toolCalls || incItem.toolCalls }
+                  }
+                  return incItem
+                })
+                return { ...incoming, items: mergedItems }
+              })
+            : [...subs, incoming]
+          return { ...s, subAgents: nextSubs }
+        })
       }))
       return
     }
 
-    if (ev.type === 'reasoning_delta') {
-      const updatedItems = session.items.map((it) =>
-        it.id === ev.itemId
-          ? { ...it, reasoning: (it.reasoning || '') + (ev.delta || ''), isReasoningActive: true }
-          : it
+    // Auto context compaction checkpoint (Item #19)
+    if (ev.type === 'compaction_done' && ev.compaction) {
+      const cmp = ev.compaction
+      const cmpItem: TimelineItem = {
+        id: cmp.itemId,
+        role: 'system',
+        mode: 'text',
+        createdAt: Date.now(),
+        content: cmp.summary,
+        compactionSummary: {
+          beforeItemId: cmp.beforeItemId,
+          compactedCount: cmp.compactedCount,
+          estimatedSavedTokens: cmp.estimatedSavedTokens,
+          summary: cmp.summary
+        }
+      }
+      const nextSess = updateItemsForAgent(session, ev.agentId, (items) => [...items, cmpItem])
+      set((prev) => ({
+        sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? nextSess : s))
+      }))
+      const locale = st.settings?.locale ?? 'zh_CN'
+      st.showToast(t(locale, 'compactionDoneToast', { count: cmp.compactedCount }))
+      return
+    }
+
+    if (
+      ev.type === 'start' ||
+      ev.type === 'reasoning_start' ||
+      ev.type === 'reasoning_delta' ||
+      ev.type === 'text_delta' ||
+      ev.type === 'tool_start' ||
+      ev.type === 'tool_done' ||
+      ev.type === 'ask_prompt' ||
+      ev.type === 'ask_resolved'
+    ) {
+      const nextSess = updateItemsForAgent(session, ev.agentId, (items) =>
+        items.map((it) => (it.id === ev.itemId ? mutateAssistantItem(it, ev) : it))
       )
       set((prev) => ({
-        sessions: prev.sessions.map((s) =>
-          s.id === ev.sessionId ? { ...s, items: updatedItems } : s
-        ),
-        activeTextTasks: prev.activeTextTasks[ev.sessionId]
+        sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? nextSess : s)),
+        ...(ev.type === 'start' && !isSubEvent
           ? {
-              ...prev.activeTextTasks,
-              [ev.sessionId]: {
-                ...prev.activeTextTasks[ev.sessionId],
-                liveTokensPerSecond:
-                  ev.tokensPerSecond ?? prev.activeTextTasks[ev.sessionId].liveTokensPerSecond
+              timelineQueues: {
+                ...prev.timelineQueues,
+                [ev.sessionId]: { ...prevQueue, phase: 'outputting' }
               }
             }
-          : prev.activeTextTasks
+          : ev.type === 'reasoning_start' && !isSubEvent
+            ? {
+                timelineQueues: {
+                  ...prev.timelineQueues,
+                  [ev.sessionId]: { ...prevQueue, phase: 'reasoning' }
+                }
+              }
+            : {}),
+        ...(ev.tokensPerSecond !== undefined && prev.activeTextTasks[taskKey]
+          ? {
+              activeTextTasks: {
+                ...prev.activeTextTasks,
+                [taskKey]: {
+                  ...prev.activeTextTasks[taskKey],
+                  liveTokensPerSecond: ev.tokensPerSecond
+                }
+              }
+            }
+          : {})
       }))
       return
     }
 
     if (ev.type === 'reasoning_done') {
-      // Per spec: if an image finished while text model was in Reasoning, insert right after Reasoning finishes!
+      if (isSubEvent) {
+        const nextSess = updateItemsForAgent(session, ev.agentId, (items) =>
+          items.map((it) => (it.id === ev.itemId ? mutateAssistantItem(it, ev) : it))
+        )
+        set((prev) => ({
+          sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? nextSess : s))
+        }))
+        return
+      }
       const marked = session.items.map((it) =>
-        it.id === ev.itemId ? { ...it, isReasoningActive: false } : it
+        it.id === ev.itemId ? mutateAssistantItem(it, ev) : it
       )
       const { items: nextItems, queue: nextQueue } = onTextPhaseTransition(
         marked,
@@ -982,68 +1362,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...prev.timelineQueues,
           [ev.sessionId]: nextQueue
         }
-      }))
-      return
-    }
-
-    if (ev.type === 'text_delta') {
-      const updatedItems = session.items.map((it) =>
-        it.id === ev.itemId
-          ? { ...it, content: it.content + (ev.delta || ''), isReasoningActive: false }
-          : it
-      )
-      set((prev) => ({
-        sessions: prev.sessions.map((s) =>
-          s.id === ev.sessionId ? { ...s, items: updatedItems } : s
-        ),
-        activeTextTasks: prev.activeTextTasks[ev.sessionId]
-          ? {
-              ...prev.activeTextTasks,
-              [ev.sessionId]: {
-                ...prev.activeTextTasks[ev.sessionId],
-                liveTokensPerSecond:
-                  ev.tokensPerSecond ?? prev.activeTextTasks[ev.sessionId].liveTokensPerSecond
-              }
-            }
-          : prev.activeTextTasks
-      }))
-      return
-    }
-
-    if (ev.type === 'tool_start' && ev.toolCall) {
-      const updatedItems = session.items.map((it) => {
-        if (it.id !== ev.itemId) return it
-        const existing = it.toolCalls || []
-        const idx = existing.findIndex((tc) => tc.id === ev.toolCall!.id)
-        const nextCalls =
-          idx >= 0
-            ? existing.map((tc, i) => (i === idx ? ev.toolCall! : tc))
-            : [...existing, ev.toolCall!]
-        return { ...it, toolCalls: nextCalls }
-      })
-      set((prev) => ({
-        sessions: prev.sessions.map((s) =>
-          s.id === ev.sessionId ? { ...s, items: updatedItems } : s
-        )
-      }))
-      return
-    }
-
-    if (ev.type === 'tool_done' && ev.toolCall) {
-      const updatedItems = session.items.map((it) => {
-        if (it.id !== ev.itemId) return it
-        const existing = it.toolCalls || []
-        const idx = existing.findIndex((tc) => tc.id === ev.toolCall!.id)
-        const nextCalls =
-          idx >= 0
-            ? existing.map((tc, i) => (i === idx ? ev.toolCall! : tc))
-            : [...existing, ev.toolCall!]
-        return { ...it, toolCalls: nextCalls }
-      })
-      set((prev) => ({
-        sessions: prev.sessions.map((s) =>
-          s.id === ev.sessionId ? { ...s, items: updatedItems } : s
-        )
       }))
       return
     }
@@ -1192,12 +1510,54 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (ev.type === 'done') {
+      if (isSubEvent) {
+        const finalizedSess: Session = {
+          ...session,
+          subAgents: (session.subAgents || []).map((sub) =>
+            sub.id === ev.agentId
+              ? {
+                  ...sub,
+                  status: sub.status === 'stopped' ? 'stopped' : 'completed',
+                  contextUsedTokens: ev.usage?.totalTokens || sub.contextUsedTokens,
+                  updatedAt: Date.now(),
+                  items: sub.items.map((it) =>
+                    it.id === ev.itemId
+                      ? {
+                          ...it,
+                          isStreaming: false,
+                          isReasoningActive: false,
+                          blocks: it.blocks?.map((b) =>
+                            b.type === 'reasoning' ? { ...b, active: false } : b
+                          ),
+                          usage: ev.usage ?? it.usage
+                        }
+                      : it
+                  )
+                }
+              : sub
+          )
+        }
+        set((prev) => {
+          const nextTasks = { ...prev.activeTextTasks }
+          delete nextTasks[taskKey]
+          return {
+            sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? finalizedSess : s)),
+            activeTextTasks: nextTasks
+          }
+        })
+        void window.aritsia.session.save(finalizedSess)
+        return
+      }
+
       const finalizedItems = session.items.map((it) =>
         it.id === ev.itemId
           ? {
               ...it,
               isStreaming: false,
               isReasoningActive: false,
+              blocks: it.blocks?.map((b) =>
+                b.type === 'reasoning' ? { ...b, active: false } : b
+              ),
               retryAttempt: undefined,
               retryDelayMs: undefined,
               error: undefined,
@@ -1245,6 +1605,41 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (ev.type === 'error') {
       const aborted = ev.error === 'ABORTED'
+      if (isSubEvent) {
+        const finalizedSess: Session = {
+          ...session,
+          subAgents: (session.subAgents || []).map((sub) =>
+            sub.id === ev.agentId
+              ? {
+                  ...sub,
+                  status: aborted ? 'stopped' : 'error',
+                  updatedAt: Date.now(),
+                  items: sub.items.map((it) =>
+                    it.id === ev.itemId
+                      ? {
+                          ...it,
+                          isStreaming: false,
+                          isReasoningActive: false,
+                          error: aborted ? undefined : ev.error
+                        }
+                      : it
+                  )
+                }
+              : sub
+          )
+        }
+        set((prev) => {
+          const nextTasks = { ...prev.activeTextTasks }
+          delete nextTasks[taskKey]
+          return {
+            sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? finalizedSess : s)),
+            activeTextTasks: nextTasks
+          }
+        })
+        void window.aritsia.session.save(finalizedSess)
+        return
+      }
+
       const finalizedItems = session.items.map((it) =>
         it.id === ev.itemId
           ? {

@@ -10,10 +10,12 @@ import type {
   IterationGoal,
   McpServerConfig,
   McpServerRuntimeState,
+  McpTerminalShell,
   PythonRuntimeStatus,
   Session,
   StatsOverview,
   StatsRange,
+  SubAgentSession,
   TextStreamEvent,
   TimelineItem,
   Workspace,
@@ -85,7 +87,31 @@ export const aritsiaApi = {
     testServer: (config: McpServerConfig): Promise<McpServerRuntimeState> =>
       ipcRenderer.invoke('mcp:testServer', config),
     syncServers: (configs: McpServerConfig[]): Promise<McpServerRuntimeState[]> =>
-      ipcRenderer.invoke('mcp:syncServers', configs)
+      ipcRenderer.invoke('mcp:syncServers', configs),
+    detectShells: (): Promise<McpTerminalShell[]> => ipcRenderer.invoke('mcp:detectShells')
+  },
+
+  agent: {
+    answerAsk: (payload: { askId: string; answer: string; skipped: boolean }): Promise<boolean> =>
+      ipcRenderer.invoke('agent:answerAsk', payload),
+    stopSubAgent: (payload: {
+      sessionId: string
+      targetAgentId: string
+      reason?: string
+    }): Promise<{ ok: boolean; error?: string; subAgent?: SubAgentSession }> =>
+      ipcRenderer.invoke('agent:stopSubAgent', payload),
+    compactContext: (payload: {
+      sessionId: string
+      agentId?: string
+      providerId?: string
+      model: string
+      items: TimelineItem[]
+    }): Promise<{
+      beforeItemId: string
+      compactedCount: number
+      estimatedSavedTokens: number
+      summary: string
+    } | null> => ipcRenderer.invoke('agent:compactContext', payload)
   },
 
   shell: {
@@ -125,10 +151,13 @@ export const aritsiaApi = {
       requestId: string
       workspaceId: string
       sessionId: string
+      agentId?: string
       itemId: string
+      providerId?: string
       model: string
       reasoningEffort?: string
       controlMode?: ControlMode
+      imageProviderId?: string
       imageModel?: string
       primaryPsdPath?: string
       imageDefaults?: {
@@ -146,6 +175,7 @@ export const aritsiaApi = {
       workspaceId: string
       sessionId: string
       itemId: string
+      providerId?: string
       params: ImageGenerationParams
     }): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke('openai:generateImage', payload),

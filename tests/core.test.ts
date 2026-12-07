@@ -31,10 +31,33 @@ import {
   getResponsesApiTools,
   SAFE_AGENT_TOOL_SPECS
 } from '../src/shared/agent-tools'
-import { buildPwshPreviewCommand, parseRawArgsToPairs } from '../src/shared/mcp-utils'
-import { resolveEffectiveImageConfig } from '../src/main/openai-service'
+import {
+  buildPwshPreviewCommand,
+  buildShellPreviewCommand,
+  getDefaultMcpShell,
+  parseRawArgsToPairs
+} from '../src/shared/mcp-utils'
+import {
+  resolveEffectiveImageConfig,
+  resolveEffectiveTextConfig
+} from '../src/main/openai-service'
 import { isPathInsideAllowedRoots } from '../src/main/agent-executor'
-import type { AppSettings, McpServerConfig, TimelineItem, UsageRecord } from '../src/shared/types'
+import {
+  estimateTimelineTokens,
+  getActiveContextSlice,
+  pruneHistoryForPrompt,
+  shouldAutoCompact
+} from '../src/main/compaction'
+import { canAgentCommunicate, getAgentDepth } from '../src/main/subagent-manager'
+import { resolveUserAsk, waitForUserAsk } from '../src/main/ask-registry'
+import { t } from '../src/shared/i18n'
+import type {
+  AppSettings,
+  McpServerConfig,
+  SubAgentSession,
+  TimelineItem,
+  UsageRecord
+} from '../src/shared/types'
 
 describe('OpenAI model filtering & endpoints', () => {
   const sampleModels = [
@@ -421,5 +444,276 @@ describe('v1.0.3 multi-provider image APIs, presets, Adobe tools, and MCP pwsh p
     const preview = buildPwshPreviewCommand(server)
     expect(preview).toContain("$env:API_KEY = 'sec''ret'")
     expect(preview).toContain("& node --config D:\\Aritsia\\mcp\\demo/cfg.json --token 'tok 123'")
+  })
+})
+
+describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask tool & Copy texts', () => {
+  it('resolves multi-provider text & image endpoints independently and honors providerId override', () => {
+    const settings = {
+      useSameApiKey: false,
+      defaultTextProviderId: 'prov_a',
+      defaultImageProviderId: 'prov_b',
+      providers: [
+        {
+          id: 'prov_a',
+          name: 'OpenAI Primary',
+          apiKey: 'sk-a',
+          useCustomBaseUrl: false,
+          customBaseUrl: '',
+          textApiType: 'responses',
+          imageApiType: 'images',
+          models: [{ id: 'gpt-5', enabled: true, kind: 'text' }]
+        },
+        {
+          id: 'prov_b',
+          name: 'Volcengine Art',
+          apiKey: 'sk-b',
+          useCustomBaseUrl: false,
+          customBaseUrl: '',
+          textApiType: 'chat_completions',
+          imageApiType: 'volcengine',
+          models: [
+            { id: 'deepseek-r1', enabled: true, kind: 'text' },
+            { id: 'doubao-seedream-4-0', enabled: true, kind: 'image' }
+          ]
+        }
+      ],
+      textApi: { apiKey: '', apiType: 'responses', useCustomBaseUrl: false, customBaseUrl: '' },
+      imageApi: { apiKey: '', apiType: 'images', useCustomBaseUrl: false, customBaseUrl: '' }
+    } as unknown as AppSettings
+
+    const defTxt = resolveEffectiveTextConfig(settings)
+    expect(defTxt.apiKey).toBe('sk-a')
+    expect(defTxt.apiType).toBe('responses')
+    expect(defTxt.baseUrl).toBe(OFFICIAL_OPENAI_BASE_URL)
+
+    const overrideTxt = resolveEffectiveTextConfig(settings, 'prov_b')
+    expect(overrideTxt.apiKey).toBe('sk-b')
+    expect(overrideTxt.apiType).toBe('chat_completions')
+
+    const defImg = resolveEffectiveImageConfig(settings)
+    expect(defImg.apiKey).toBe('sk-b')
+    expect(defImg.apiType).toBe('volcengine')
+    expect(defImg.baseUrl).toBe(OFFICIAL_VOLCENGINE_BASE_URL)
+  })
+
+  it('generates MCP startup command previews for pwsh, cmd, and bash and defaults per OS', () => {
+    expect(getDefaultMcpShell('win32')).toBe('pwsh')
+    expect(getDefaultMcpShell('darwin')).toBe('bash')
+    expect(getDefaultMcpShell('linux')).toBe('bash')
+
+    const server: McpServerConfig = {
+      id: 'mcp_shell',
+      name: 'demo',
+      enabled: true,
+      source: 'custom',
+      command: 'npx',
+      args: [{ id: 'a1', option: '--dir', value: '/my assets' }],
+      env: [{ id: 'e1', key: 'TOKEN', value: 'abc 123' }],
+      terminalShell: 'bash'
+    }
+
+    const bashCmd = buildShellPreviewCommand(server, 'pwsh')
+    expect(bashCmd).toContain("export TOKEN='abc 123'")
+    expect(bashCmd).toContain("npx --dir '/my assets'")
+
+    const cmdPreview = buildShellPreviewCommand({ ...server, terminalShell: 'cmd' }, 'pwsh')
+    expect(cmdPreview).toContain('set "TOKEN=abc 123"')
+    expect(cmdPreview).toContain('npx --dir "/my assets"')
+  })
+
+  it('triggers context compaction at 90% default / custom thresholds and prunes older history cleanly', () => {
+    expect(
+      shouldAutoCompact(90_000, 100_000, {
+        autoCompactionEnabled: true,
+        compactionThresholdPercent: 90
+      })
+    ).toBe(true)
+    expect(
+      shouldAutoCompact(89_000, 100_000, {
+        autoCompactionEnabled: true,
+        compactionThresholdPercent: 90
+      })
+    ).toBe(false)
+    expect(
+      shouldAutoCompact(76_000, 100_000, {
+        autoCompactionEnabled: true,
+        compactionThresholdPercent: 75
+      })
+    ).toBe(true)
+    expect(
+      shouldAutoCompact(99_000, 100_000, {
+        autoCompactionEnabled: false,
+        compactionThresholdPercent: 90
+      })
+    ).toBe(false)
+
+    const items: TimelineItem[] = Array.from({ length: 8 }, (_, idx) => ({
+      id: `m_${idx}`,
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      mode: 'text',
+      createdAt: 1000 + idx,
+      content: `Message ${idx}`,
+      toolCalls:
+        idx === 1
+          ? [
+              {
+                id: 'tc_old',
+                name: 'list_workspace_files',
+                argsSummary: '{}',
+                status: 'completed',
+                resultSummary: '5 files',
+                outputLog: 'A'.repeat(2000)
+              }
+            ]
+          : undefined
+    }))
+
+    const pruned = pruneHistoryForPrompt(items, 4)
+    expect(pruned).toHaveLength(8)
+    expect(pruned[1].toolCalls?.[0].outputLog).toContain('Pruned tool output')
+    expect(pruned[7].content).toBe('Message 7')
+
+    // Decoupled active context starts from the latest compaction checkpoint
+    const withCheckpoint: TimelineItem[] = [
+      ...items.slice(0, 4),
+      {
+        id: 'cmp_1',
+        role: 'system',
+        mode: 'text',
+        createdAt: 5000,
+        content: 'Summary checkpoint',
+        compactionSummary: {
+          beforeItemId: 'm_4',
+          compactedCount: 4,
+          estimatedSavedTokens: 1200,
+          summary: 'Summary checkpoint'
+        }
+      },
+      ...items.slice(4)
+    ]
+    const activeSlice = getActiveContextSlice(withCheckpoint)
+    expect(activeSlice[0].id).toBe('cmp_1')
+    expect(estimateTimelineTokens(activeSlice)).toBeGreaterThan(600)
+  })
+
+  it('enforces strict SubAgent parent/child hierarchy communication rules', () => {
+    const rootId = 'sess_root'
+    const subs: SubAgentSession[] = [
+      {
+        id: 'sub_a',
+        rootSessionId: rootId,
+        parentId: rootId,
+        workspaceId: 'w1',
+        title: 'Child A',
+        role: 'Colorist',
+        mode: 'continuable',
+        status: 'idle',
+        activationCount: 1,
+        selectedTextModel: 'gpt-5',
+        selectedImageModel: 'gpt-image-1',
+        contextUsedTokens: 0,
+        createdAt: 1,
+        updatedAt: 1,
+        items: []
+      },
+      {
+        id: 'sub_b',
+        rootSessionId: rootId,
+        parentId: rootId,
+        workspaceId: 'w1',
+        title: 'Child B',
+        role: 'Lineart',
+        mode: 'instant',
+        status: 'completed',
+        activationCount: 1,
+        selectedTextModel: 'gpt-5',
+        selectedImageModel: 'gpt-image-1',
+        contextUsedTokens: 0,
+        createdAt: 2,
+        updatedAt: 2,
+        items: []
+      },
+      {
+        id: 'sub_a1',
+        rootSessionId: rootId,
+        parentId: 'sub_a',
+        workspaceId: 'w1',
+        title: 'Grandchild A1',
+        role: 'Shader',
+        mode: 'instant',
+        status: 'idle',
+        activationCount: 1,
+        selectedTextModel: 'gpt-5',
+        selectedImageModel: 'gpt-image-1',
+        contextUsedTokens: 0,
+        createdAt: 3,
+        updatedAt: 3,
+        items: []
+      }
+    ]
+
+    expect(getAgentDepth(rootId, rootId, subs)).toBe(0)
+    expect(getAgentDepth('sub_a', rootId, subs)).toBe(1)
+    expect(getAgentDepth('sub_a1', rootId, subs)).toBe(2)
+
+    // Allowed: direct parent <-> direct child
+    expect(canAgentCommunicate(rootId, 'sub_a', rootId, subs)).toEqual({
+      allowed: true,
+      relation: 'child'
+    })
+    expect(canAgentCommunicate('sub_a', rootId, rootId, subs)).toEqual({
+      allowed: true,
+      relation: 'parent'
+    })
+    expect(canAgentCommunicate('sub_a', 'sub_a1', rootId, subs)).toEqual({
+      allowed: true,
+      relation: 'child'
+    })
+    expect(canAgentCommunicate('sub_a1', 'sub_a', rootId, subs)).toEqual({
+      allowed: true,
+      relation: 'parent'
+    })
+
+    // Strictly forbidden: self, sibling, grandchild, grandparent
+    expect(canAgentCommunicate('sub_a', 'sub_a', rootId, subs).allowed).toBe(false)
+    expect(canAgentCommunicate('sub_a', 'sub_b', rootId, subs).allowed).toBe(false)
+    expect(canAgentCommunicate(rootId, 'sub_a1', rootId, subs).allowed).toBe(false)
+    expect(canAgentCommunicate('sub_a1', rootId, rootId, subs).allowed).toBe(false)
+  })
+
+  it('gates ask_user and SubAgent tools per control mode and resolves pending Ask promises', async () => {
+    expect(getAllowedToolNames('read_only')).toEqual([])
+    for (const mode of ['fill_prompt', 'auto_generate', 'accelerate'] as const) {
+      const names = getAllowedToolNames(mode)
+      expect(names).toContain('ask_user')
+      expect(names).toContain('spawn_subagent')
+      expect(names).toContain('message_subagent')
+      expect(names).toContain('stop_subagent')
+    }
+
+    const askPromise = waitForUserAsk({
+      askId: 'ask_test_1',
+      question: 'Pick a style?',
+      options: ['Anime', 'Oil Painting'],
+      status: 'pending',
+      createdAt: Date.now()
+    })
+    expect(resolveUserAsk('ask_test_1', 'Cyberpunk watercolor', false)).toBe(true)
+    await expect(askPromise).resolves.toEqual({ answer: 'Cyberpunk watercolor', skipped: false })
+  })
+
+  it('matches exact zh_CN copy strings mandated by modify_5.md', () => {
+    expect(t('zh_CN', 'mode_accelerate_desc')).toBe('让Aritsia生图到满意为止')
+    expect(t('zh_CN', 'settingsTabApi')).toBe('默认模型')
+    expect(t('zh_CN', 'settingsTabModels')).toBe('供应商与模型管理')
+    expect(t('zh_CN', 'settingsTabMcp')).toBe('MCP工具')
+    expect(t('zh_CN', 'storageLocationWarning')).toBe(
+      '警告：修改存储位置需要迁移目录数据，需要消耗一定时间并可能引起重启。'
+    )
+    expect(t('zh_CN', 'contextOccupancyLabel')).toBe('上下文占用')
+    expect(t('zh_CN', 'adobeToolsDesc')).toBe('开启后，可以操作Illustrator和Photoshop。')
+    expect(t('zh_CN', 'mcpPwshPreviewLabel')).toBe('启动命令预览')
+    expect(t('zh_CN', 'pythonStatusReady')).toBe('Python已就绪')
   })
 })

@@ -352,6 +352,106 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
       required: ['app', 'image_path'],
       additionalProperties: false
     }
+  },
+
+  // --- Item #17: Interactive Ask User Tool (N model options + 1 custom answer + skip) ---
+  ask_user: {
+    name: 'ask_user',
+    description:
+      'Ask the user a structured clarifying question with N concrete selectable options (the UI automatically adds an extra custom free-text option and a Skip button). Execution pauses until the user submits or skips.',
+    parameters: {
+      type: 'object',
+      properties: {
+        question: {
+          type: 'string',
+          description: 'Clear, concise question for the artist.'
+        },
+        options: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          maxItems: 8,
+          description: 'Selectable choices presented to the user.'
+        }
+      },
+      required: ['question', 'options'],
+      additionalProperties: false
+    }
+  },
+
+  // --- Item #8: Hierarchical SubAgents Tools ---
+  spawn_subagent: {
+    name: 'spawn_subagent',
+    description:
+      'Create and invoke a direct child SubAgent under the current agent. Choose mode "continuable" (can be re-activated and chatted with directly by the user) or "instant" (one-shot model-only helper, cannot be re-activated or messaged by user).',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: {
+          type: 'string',
+          description: 'Short name for the SubAgent shown in the SubAgent tree.'
+        },
+        role: {
+          type: 'string',
+          description: 'Specialized art/design role (e.g., "Color Palette Advisor", "PSD Layer Auditor").'
+        },
+        mode: {
+          type: 'string',
+          enum: ['continuable', 'instant'],
+          description: '"continuable" allows multiple activations & user chat; "instant" runs once for model delegation only.'
+        },
+        prompt: {
+          type: 'string',
+          description: 'Complete task instructions for this SubAgent.'
+        },
+        model: {
+          type: 'string',
+          description: 'Optional text model ID override for this SubAgent.'
+        }
+      },
+      required: ['title', 'role', 'mode', 'prompt'],
+      additionalProperties: false
+    }
+  },
+  message_subagent: {
+    name: 'message_subagent',
+    description:
+      'Send a follow-up message to a direct child SubAgent (must be "continuable") or send a progress update to your direct parent agent. Cross-branch or non-adjacent agent messaging is strictly forbidden.',
+    parameters: {
+      type: 'object',
+      properties: {
+        target_agent_id: {
+          type: 'string',
+          description: 'ID of your direct child SubAgent or direct parent agent.'
+        },
+        message: {
+          type: 'string',
+          description: 'Message payload to deliver.'
+        }
+      },
+      required: ['target_agent_id', 'message'],
+      additionalProperties: false
+    }
+  },
+  stop_subagent: {
+    name: 'stop_subagent',
+    description:
+      'Stop a currently running direct child SubAgent and notify its parent/launcher that it was stopped.',
+    parameters: {
+      type: 'object',
+      properties: {
+        target_agent_id: {
+          type: 'string',
+          description: 'ID of a direct child SubAgent to stop.'
+        },
+        reason: {
+          type: 'string',
+          description: 'Optional reason for stopping the SubAgent.'
+        }
+      },
+      required: ['target_agent_id'],
+      additionalProperties: false
+    }
   }
 }
 
@@ -368,11 +468,14 @@ export const ADOBE_WRITE_TOOLS = [
   'adobe_place_image'
 ] as const
 
+export const SUBAGENT_TOOLS = ['spawn_subagent', 'message_subagent', 'stop_subagent'] as const
+
 export function getAllowedToolNames(
   mode: ControlMode,
-  options?: { enableAdobeTools?: boolean }
+  options?: { enableAdobeTools?: boolean; allowSubAgents?: boolean }
 ): string[] {
   const adobeEnabled = options?.enableAdobeTools ?? true
+  const subAgentsEnabled = options?.allowSubAgents ?? true
   switch (mode) {
     case 'read_only':
       return []
@@ -380,22 +483,28 @@ export function getAllowedToolNames(
       return [
         'list_workspace_files',
         'inspect_art_file',
+        'ask_user',
         'prepare_image_prompt',
+        ...(subAgentsEnabled ? [...SUBAGENT_TOOLS] : []),
         ...(adobeEnabled ? [...ADOBE_READ_TOOLS] : [])
       ]
     case 'auto_generate':
       return [
         'list_workspace_files',
         'inspect_art_file',
+        'ask_user',
         'generate_image',
+        ...(subAgentsEnabled ? [...SUBAGENT_TOOLS] : []),
         ...(adobeEnabled ? [...ADOBE_READ_TOOLS, ...ADOBE_WRITE_TOOLS] : [])
       ]
     case 'accelerate':
       return [
         'list_workspace_files',
         'inspect_art_file',
+        'ask_user',
         'set_iteration_goal',
         'generate_image',
+        ...(subAgentsEnabled ? [...SUBAGENT_TOOLS] : []),
         ...(adobeEnabled ? [...ADOBE_READ_TOOLS, ...ADOBE_WRITE_TOOLS] : [])
       ]
   }
@@ -403,7 +512,7 @@ export function getAllowedToolNames(
 
 export function getResponsesApiTools(
   mode: ControlMode,
-  options?: { enableAdobeTools?: boolean; mcpTools?: McpToolInfo[] }
+  options?: { enableAdobeTools?: boolean; allowSubAgents?: boolean; mcpTools?: McpToolInfo[] }
 ): Array<Record<string, unknown>> {
   const builtIn = getAllowedToolNames(mode, options).map((name) => {
     const spec = SAFE_AGENT_TOOL_SPECS[name]
@@ -431,7 +540,7 @@ export function getResponsesApiTools(
 
 export function getChatCompletionsTools(
   mode: ControlMode,
-  options?: { enableAdobeTools?: boolean; mcpTools?: McpToolInfo[] }
+  options?: { enableAdobeTools?: boolean; allowSubAgents?: boolean; mcpTools?: McpToolInfo[] }
 ): Array<Record<string, unknown>> {
   return getResponsesApiTools(mode, options).map((tool) => ({
     type: 'function',

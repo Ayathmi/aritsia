@@ -24,7 +24,122 @@ export interface ToolCallRecord {
   status: 'running' | 'completed' | 'error'
   resultSummary?: string
   error?: string
+  /** Item #3: Expandable detailed inspection fields */
+  rawCommand?: string
+  outputLog?: string
+  exitCode?: number
+  finalResult?: string
+  previewImages?: string[]
+  startedAt?: number
+  endedAt?: number
 }
+
+/** Item #17: Interactive Ask tool state (N model options + 1 custom user answer + skip) */
+export interface AskQuestionState {
+  askId: string
+  question: string
+  options: string[]
+  status: 'pending' | 'answered' | 'skipped'
+  answer?: string
+  selectedOption?: string
+  createdAt: number
+  answeredAt?: number
+}
+
+/** Item #1: Interleaved chronological assistant blocks (multiple reasoning segments, output, tool calls, ask prompts) */
+export type AssistantContentBlock =
+  | { id: string; type: 'reasoning'; text: string; active?: boolean }
+  | { id: string; type: 'text'; text: string }
+  | { id: string; type: 'tool'; toolCall: ToolCallRecord }
+  | { id: string; type: 'ask'; ask: AskQuestionState }
+
+/** Items #7, #12, #13, #14: Multi-provider & per-model enablement */
+export interface ProviderModelEntry {
+  id: string
+  enabled: boolean
+  kind: 'text' | 'image' | 'both'
+}
+
+export interface ProviderConfig {
+  id: string
+  name: string
+  apiKey: string
+  useCustomBaseUrl: boolean
+  customBaseUrl: string
+  textApiType: TextApiType
+  imageApiType: ImageApiType
+  models: ProviderModelEntry[]
+}
+
+export type McpTerminalShell = 'pwsh' | 'powershell' | 'cmd' | 'bash' | 'zsh' | 'sh'
+
+/** Item #8: SubAgents hierarchy types */
+export type SubAgentMode = 'continuable' | 'instant'
+export type SubAgentStatus = 'idle' | 'running' | 'completed' | 'stopped' | 'error'
+
+export interface SubAgentSession {
+  id: string
+  rootSessionId: string
+  parentId: string // Either rootSessionId or another SubAgentSession.id
+  workspaceId: string
+  title: string
+  role: string
+  mode: SubAgentMode
+  status: SubAgentStatus
+  activationCount: number
+  selectedTextProviderId?: string
+  selectedTextModel: string
+  selectedImageProviderId?: string
+  selectedImageModel: string
+  selectedReasoningEffort?: string
+  contextUsedTokens: number
+  createdAt: number
+  updatedAt: number
+  items: TimelineItem[]
+}
+
+/** Item #9: DeepSeek Harness-inspired horizontal trajectory trace records */
+export type TraceSpanPhase = 'thinking' | 'tool' | 'output' | 'compacting'
+export type TracePointKind =
+  | 'user_input'
+  | 'context_inject'
+  | 'ask_prompt'
+  | 'ask_reply'
+  | 'agent_start'
+  | 'agent_stop'
+  | 'error'
+export type TraceEdgeKind = 'spawn' | 'message' | 'stop_notify' | 'result_return'
+
+export type TraceEvent =
+  | {
+      id: string
+      kind: 'span'
+      agentId: string
+      phase: TraceSpanPhase
+      startAt: number
+      endAt: number
+      label: string
+      detail?: string
+    }
+  | {
+      id: string
+      kind: 'point'
+      agentId: string
+      pointType: TracePointKind
+      timestamp: number
+      label: string
+      detail?: string
+    }
+  | {
+      id: string
+      kind: 'edge'
+      fromAgentId: string
+      toAgentId: string
+      edgeType: TraceEdgeKind
+      timestamp: number
+      label: string
+      detail?: string
+    }
 
 export type TextApiType = 'responses' | 'chat_completions'
 export type ImageApiType = 'images' | 'responses' | 'volcengine' | 'bailian' | 'scnet'
@@ -95,6 +210,8 @@ export interface McpServerConfig {
   command: string
   args: McpArgPair[]
   env: McpEnvPair[]
+  /** Item #21: Per-server terminal shell preference (defaults to pwsh on Win, bash on macOS/Linux) */
+  terminalShell?: McpTerminalShell
   userConfigSchema?: McpUserConfigField[]
   userConfigValues?: Record<string, string>
 }
@@ -121,6 +238,10 @@ export interface AppSettings {
   useSameApiKey: boolean
   textApi: TextApiConfig
   imageApi: ImageApiConfig
+  /** Items #7 & #12: Multi-provider configurations & separate default providers for Text / Image */
+  providers: ProviderConfig[]
+  defaultTextProviderId: string
+  defaultImageProviderId: string
   defaultTextModel: string
   defaultImageModel: string
   storageRoot: string
@@ -131,6 +252,12 @@ export interface AppSettings {
   controlMode: ControlMode
   autoMergePsdInAutoMode: boolean
   enableAdobeTools: boolean
+  /** Item #19: Context compaction settings (default auto at 90% occupancy) */
+  autoCompactionEnabled: boolean
+  compactionThresholdPercent: number
+  /** Items #16 & #17: System tray & native bubble notifications */
+  minimizeToTray: boolean
+  enableSystemNotifications: boolean
   mcpServers: McpServerConfig[]
   cachedTextModels: string[]
   cachedImageModels: string[]
@@ -299,6 +426,15 @@ export interface TimelineItem {
   reasoning?: string
   isReasoningActive?: boolean
   isStreaming?: boolean
+  /** Item #1: Chronologically interleaved reasoning, output, tool call, and ask blocks */
+  blocks?: AssistantContentBlock[]
+  /** Item #19: Context compaction checkpoint metadata */
+  compactionSummary?: {
+    beforeItemId: string
+    compactedCount: number
+    estimatedSavedTokens: number
+    summary: string
+  }
   attachments?: AttachmentItem[]
   images?: GeneratedImageItem[]
   imageParams?: ImageGenerationParams
@@ -328,13 +464,19 @@ export interface Session {
   started: boolean
   unreadDone: boolean
   hasError: boolean
+  selectedTextProviderId?: string
   selectedTextModel: string
+  selectedImageProviderId?: string
   selectedImageModel: string
   selectedReasoningEffort?: string
   controlMode?: ControlMode
   iterationGoal?: IterationGoal | null
   /** Original full unmasked source attachments preserved for quick re-reference during Accelerate Mode */
   originalSourceAttachments?: AttachmentItem[]
+  /** Item #8: Hierarchical child SubAgents owned by this session */
+  subAgents?: SubAgentSession[]
+  /** Item #9: Append-only trajectory trace log across root + SubAgents */
+  traceEvents?: TraceEvent[]
   lastResponseId?: string
   contextUsedTokens: number
   primaryPsdPath?: string
@@ -402,6 +544,8 @@ export interface WorkspaceFileEntry {
 export interface TextStreamEvent {
   requestId: string
   sessionId: string
+  /** If set and !== sessionId, targets a specific SubAgentSession under sessionId */
+  agentId?: string
   itemId: string
   type:
     | 'start'
@@ -413,6 +557,11 @@ export interface TextStreamEvent {
     | 'inline_image'
     | 'tool_start'
     | 'tool_done'
+    | 'ask_prompt'
+    | 'ask_resolved'
+    | 'compaction_done'
+    | 'subagent_updated'
+    | 'trace_event'
     | 'fill_image_prompt'
     | 'agent_image_generated'
     | 'goal_updated'
@@ -430,6 +579,16 @@ export interface TextStreamEvent {
   retryDelayMs?: number
   error?: string
   toolCall?: ToolCallRecord
+  ask?: AskQuestionState
+  compaction?: {
+    itemId: string
+    beforeItemId: string
+    compactedCount: number
+    estimatedSavedTokens: number
+    summary: string
+  }
+  subAgent?: SubAgentSession
+  traceEvent?: TraceEvent
   filledPrompt?: {
     prompt: string
     size?: string

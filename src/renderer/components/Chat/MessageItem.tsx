@@ -10,9 +10,22 @@ import {
   Gauge,
   Wrench,
   CheckCircle2,
-  Loader2
+  Loader2,
+  Terminal,
+  Image as ImageIcon,
+  MessageCircleQuestion,
+  Send,
+  SkipForward,
+  Archive,
+  Info
 } from 'lucide-react'
-import type { TimelineItem } from '@shared/types'
+import type {
+  AskQuestionState,
+  AssistantContentBlock,
+  Locale,
+  TimelineItem,
+  ToolCallRecord
+} from '@shared/types'
 import { t, type TranslationKey } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { VendorIcon } from '../ui/VendorIcon'
@@ -25,22 +38,461 @@ interface MessageItemProps {
   onOpenImageLightbox: (path: string) => void
 }
 
+/** Item #2: Flat expandable reasoning block directly on the canvas (NO rounded rectangle wrapper) */
+const FlatReasoningBlock: React.FC<{
+  text: string
+  active?: boolean
+  locale: Locale
+  onContextMenu: (e: React.MouseEvent) => void
+}> = ({ text, active, locale, onContextMenu }) => {
+  const [expanded, setExpanded] = useState(Boolean(active))
+
+  return (
+    <div className="py-0.5">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="inline-flex items-center gap-1.5 text-[12px] text-ag-muted hover:text-ag-text transition py-0.5 select-none"
+      >
+        {expanded ? (
+          <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+        )}
+        <Brain className="w-3.5 h-3.5 shrink-0" />
+        <span>{active ? t(locale, 'reasoningActive') : t(locale, 'reasoningTitle')}</span>
+        {active && <span className="w-1.5 h-1.5 rounded-full bg-white/80 animate-ag-pulse ml-0.5" />}
+      </button>
+
+      {expanded && text && (
+        <div
+          onContextMenu={onContextMenu}
+          className="mt-1 ml-1.5 pl-3.5 border-l border-white/[0.1] text-[12.5px] leading-relaxed text-ag-secondary/90 whitespace-pre-wrap select-text"
+        >
+          {text}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Item #3: Expandable tool call inspector with raw command, output log, exit code, final result & images */
+const ToolCallInspectorRow: React.FC<{
+  tc: ToolCallRecord
+  locale: Locale
+  onOpenImageLightbox: (path: string) => void
+}> = ({ tc, locale, onOpenImageLightbox }) => {
+  const hasImages = Boolean(tc.previewImages && tc.previewImages.length > 0)
+  const [expanded, setExpanded] = useState(hasImages)
+
+  const isExternalMcp = tc.name.startsWith('mcp__')
+  const toolLabel = isExternalMcp
+    ? `MCP · ${tc.name.split('__').slice(2).join('__') || tc.name}`
+    : t(locale, `tool_${tc.name}` as TranslationKey)
+
+  const statusText =
+    tc.status === 'running'
+      ? locale === 'zh_CN'
+        ? '运行中...'
+        : 'Running...'
+      : tc.status === 'completed'
+        ? t(locale, 'toolSucceeded')
+        : t(locale, 'toolFailed')
+
+  const exitBadge =
+    tc.exitCode !== undefined ? t(locale, 'toolExitCode', { code: tc.exitCode }) : null
+
+  return (
+    <div className="rounded-xl bg-[#111216] border border-white/[0.08] overflow-hidden text-[12px]">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full px-3 py-2 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] transition"
+      >
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          {expanded ? (
+            <ChevronDown className="w-3.5 h-3.5 text-ag-muted shrink-0" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 text-ag-muted shrink-0" />
+          )}
+          {tc.status === 'running' ? (
+            <Loader2 className="w-3.5 h-3.5 text-ag-accent animate-spin shrink-0" />
+          ) : tc.status === 'completed' ? (
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          ) : (
+            <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+          )}
+          <Wrench className="w-3 h-3 text-ag-muted shrink-0" />
+          <span className="text-white font-medium shrink-0">{toolLabel}</span>
+          {tc.argsSummary && <span className="text-ag-muted truncate">{tc.argsSummary}</span>}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {hasImages && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.06] text-[10.5px] text-ag-secondary">
+              <ImageIcon className="w-3 h-3" />
+              <span>{tc.previewImages!.length}</span>
+            </span>
+          )}
+          {tc.status !== 'running' && (
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
+                tc.status === 'error'
+                  ? 'bg-red-500/15 text-red-300'
+                  : 'bg-emerald-500/15 text-emerald-300'
+              }`}
+            >
+              {statusText}
+              {exitBadge ? ` (${exitBadge})` : ''}
+            </span>
+          )}
+        </div>
+      </button>
+
+      {expanded && (
+        <div className="px-3.5 pb-3 pt-2.5 border-t border-white/[0.06] space-y-2.5 bg-[#0c0d11]/80">
+          {/* Raw Invocation Command / Arguments */}
+          {(tc.rawCommand || tc.argsSummary) && (
+            <div className="space-y-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-ag-muted">
+                <Terminal className="w-3 h-3" />
+                <span>{t(locale, 'toolRawCommand')}</span>
+              </div>
+              <pre className="p-2.5 rounded-lg bg-[#09090d] border border-white/[0.06] text-[11.5px] text-ag-text font-mono whitespace-pre-wrap break-all max-h-[180px] overflow-auto select-text">
+                {tc.rawCommand || tc.argsSummary}
+              </pre>
+            </div>
+          )}
+
+          {/* Output Log */}
+          {(tc.outputLog || tc.resultSummary || tc.error) && (
+            <div className="space-y-1">
+              <div className="text-[11px] font-medium text-ag-muted">
+                {t(locale, 'toolOutputLog')}
+              </div>
+              <pre
+                className={`p-2.5 rounded-lg bg-[#09090d] border border-white/[0.06] text-[11.5px] font-mono whitespace-pre-wrap break-all max-h-[240px] overflow-auto select-text ${
+                  tc.status === 'error' ? 'text-red-300/90' : 'text-ag-secondary'
+                }`}
+              >
+                {tc.outputLog || tc.error || tc.resultSummary}
+              </pre>
+            </div>
+          )}
+
+          {/* Final Result Summary */}
+          <div className="flex items-center justify-between gap-2 text-[11.5px] pt-0.5">
+            <span className="text-ag-muted">{t(locale, 'toolFinalResult')}</span>
+            <span
+              className={`font-medium ${
+                tc.status === 'error'
+                  ? 'text-red-300'
+                  : tc.status === 'completed'
+                    ? 'text-emerald-300'
+                    : 'text-ag-accent'
+              }`}
+            >
+              {tc.finalResult ||
+                `${statusText}${exitBadge ? ` · ${exitBadge}` : ''}`}
+            </span>
+          </div>
+
+          {/* Inline Image Previews (e.g., Illustrator/Photoshop canvas screenshots, generated art) */}
+          {tc.previewImages && tc.previewImages.length > 0 && (
+            <div className="pt-1 grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {tc.previewImages.map((imgPath, idx) => (
+                <button
+                  key={`${tc.id}_img_${idx}`}
+                  type="button"
+                  onClick={() => onOpenImageLightbox(imgPath)}
+                  className="group relative rounded-lg overflow-hidden bg-checkerboard border border-white/[0.1] hover:border-white/30 transition"
+                >
+                  <img
+                    src={window.aritsia.toFileUrl(imgPath)}
+                    alt={`Tool preview ${idx + 1}`}
+                    className="w-full max-h-[200px] object-contain"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Item #17: Interactive Ask tool card with N model options + 1 custom user input + Submit & Skip + Unread Dot */
+const AskQuestionCard: React.FC<{
+  ask: AskQuestionState
+  locale: Locale
+}> = ({ ask, locale }) => {
+  const answerAskQuestion = useAppStore((s) => s.answerAskQuestion)
+  const [selectedIdx, setSelectedIdx] = useState<number | 'custom'>(
+    ask.options.length > 0 ? 0 : 'custom'
+  )
+  const [customText, setCustomText] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  const isPending = ask.status === 'pending'
+
+  const effectiveAnswer =
+    selectedIdx === 'custom'
+      ? customText.trim()
+      : (ask.options[selectedIdx] ?? '').trim()
+
+  const handleSubmit = async () => {
+    if (!isPending || !effectiveAnswer || submitting) return
+    setSubmitting(true)
+    try {
+      await answerAskQuestion(ask.askId, effectiveAnswer, false)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleSkip = async () => {
+    if (!isPending || submitting) return
+    setSubmitting(true)
+    try {
+      await answerAskQuestion(ask.askId, '', true)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div
+      className={`rounded-2xl border p-4 space-y-3 transition ${
+        isPending
+          ? 'bg-[#14151c] border-amber-400/35 shadow-[0_0_24px_rgba(251,191,36,0.06)]'
+          : 'bg-[#111216] border-white/[0.08]'
+      }`}
+    >
+      {/* Header with Unread Status Dot while pending */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[12px] font-medium">
+          {isPending ? (
+            <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shadow-[0_0_8px_rgba(251,191,36,0.7)] shrink-0" />
+          ) : ask.status === 'answered' ? (
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          ) : (
+            <SkipForward className="w-3.5 h-3.5 text-ag-muted shrink-0" />
+          )}
+          <MessageCircleQuestion className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          <span className={isPending ? 'text-amber-200' : 'text-ag-secondary'}>
+            {isPending
+              ? t(locale, 'askCardTitle')
+              : ask.status === 'answered'
+                ? t(locale, 'askCardAnswered')
+                : t(locale, 'askCardSkipped')}
+          </span>
+        </div>
+      </div>
+
+      {/* Question text */}
+      <div className="text-[13.5px] leading-relaxed text-white font-medium whitespace-pre-wrap">
+        {ask.question}
+      </div>
+
+      {isPending ? (
+        <>
+          {/* N model-defined choices + 1 custom free-text choice */}
+          <div className="space-y-1.5">
+            {ask.options.map((opt, idx) => {
+              const active = selectedIdx === idx
+              return (
+                <button
+                  key={`${ask.askId}_opt_${idx}`}
+                  type="button"
+                  onClick={() => setSelectedIdx(idx)}
+                  className={`w-full px-3 py-2 rounded-xl border text-left text-[12.5px] flex items-center gap-2.5 transition ${
+                    active
+                      ? 'bg-white/[0.1] border-amber-300/50 text-white'
+                      : 'bg-white/[0.025] border-white/[0.07] text-ag-secondary hover:bg-white/[0.05] hover:text-white'
+                  }`}
+                >
+                  <span
+                    className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                      active ? 'border-amber-300 bg-amber-300/20' : 'border-white/25'
+                    }`}
+                  >
+                    {active && <span className="w-2 h-2 rounded-full bg-amber-300" />}
+                  </span>
+                  <span className="flex-1">{opt}</span>
+                </button>
+              )
+            })}
+
+            {/* The +1 Custom User Input Option */}
+            <div
+              onClick={() => setSelectedIdx('custom')}
+              className={`px-3 py-2 rounded-xl border flex items-start gap-2.5 transition cursor-text ${
+                selectedIdx === 'custom'
+                  ? 'bg-white/[0.08] border-amber-300/50'
+                  : 'bg-white/[0.02] border-white/[0.07] hover:border-white/[0.14]'
+              }`}
+            >
+              <span
+                className={`mt-1 w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                  selectedIdx === 'custom' ? 'border-amber-300 bg-amber-300/20' : 'border-white/25'
+                }`}
+              >
+                {selectedIdx === 'custom' && <span className="w-2 h-2 rounded-full bg-amber-300" />}
+              </span>
+              <input
+                type="text"
+                value={customText}
+                onFocus={() => setSelectedIdx('custom')}
+                onChange={(e) => {
+                  setSelectedIdx('custom')
+                  setCustomText(e.target.value)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    void handleSubmit()
+                  }
+                }}
+                placeholder={t(locale, 'askCustomPlaceholder')}
+                className="flex-1 bg-transparent text-[12.5px] text-white placeholder:text-ag-muted focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Manual Submit & Manual Skip buttons */}
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleSkip()}
+              className="px-3 py-1.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] text-[12px] text-ag-secondary hover:text-white flex items-center gap-1.5 transition disabled:opacity-40"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+              <span>{t(locale, 'askSkipBtn')}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!effectiveAnswer || submitting}
+              onClick={() => void handleSubmit()}
+              className="px-4 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1.5 transition disabled:opacity-35"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{t(locale, 'askSubmitBtn')}</span>
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="text-[12.5px] text-ag-secondary bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-2">
+          {ask.status === 'answered' ? ask.answer : t(locale, 'askCardSkipped')}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Markdown text block renderer */
+const MarkdownBlock: React.FC<{
+  text: string
+  onContextMenu: (e: React.MouseEvent) => void
+}> = ({ text, onContextMenu }) => {
+  const html = useMemo(() => {
+    if (!text) return ''
+    try {
+      return marked.parse(text) as string
+    } catch {
+      return text
+    }
+  }, [text])
+
+  if (!text) return null
+  return (
+    <div onContextMenu={onContextMenu} className="py-0.5 select-text">
+      <div className="ag-markdown" dangerouslySetInnerHTML={{ __html: html }} />
+    </div>
+  )
+}
+
+/** Item #19: Collapsible Context Compaction Checkpoint Card */
+const CompactionCheckpointCard: React.FC<{
+  item: TimelineItem
+  locale: Locale
+}> = ({ item, locale }) => {
+  const [expanded, setExpanded] = useState(false)
+  const meta = item.compactionSummary!
+  return (
+    <div className="rounded-xl bg-[#111318] border border-emerald-500/20 overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full px-3.5 py-2 flex items-center justify-between gap-3 text-[12px] text-emerald-200/90 hover:bg-white/[0.025] transition"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {expanded ? (
+            <ChevronDown className="w-3.5 h-3.5 text-emerald-300/70 shrink-0" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 text-emerald-300/70 shrink-0" />
+          )}
+          <Archive className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span className="font-medium truncate">{t(locale, 'compactionCardTitle')}</span>
+        </div>
+        <span className="text-[11px] text-ag-muted shrink-0">
+          {locale === 'zh_CN'
+            ? `已精简 ${meta.compactedCount} 条 · 节省约 ${meta.estimatedSavedTokens.toLocaleString()} tok`
+            : `${meta.compactedCount} compacted · ~${meta.estimatedSavedTokens.toLocaleString()} tok saved`}
+        </span>
+      </button>
+
+      {expanded && (
+        <div className="px-4 py-3 border-t border-white/[0.06] text-[12px] leading-relaxed text-ag-secondary whitespace-pre-wrap select-text">
+          {meta.summary}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export const MessageItem: React.FC<MessageItemProps> = ({
   item,
   onContextMenuText,
   onOpenImageLightbox
 }) => {
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
-  const [reasoningOpen, setReasoningOpen] = useState(Boolean(item.isReasoningActive))
 
-  const htmlContent = useMemo(() => {
-    if (!item.content) return ''
-    try {
-      return marked.parse(item.content) as string
-    } catch {
-      return item.content
+  // Synthesize chronological blocks (uses item.blocks when present; falls back gracefully for legacy saved chats)
+  const renderBlocks: AssistantContentBlock[] = useMemo(() => {
+    if (item.role !== 'assistant') return []
+    if (item.blocks && item.blocks.length > 0) {
+      return item.blocks
     }
-  }, [item.content])
+    const fallback: AssistantContentBlock[] = []
+    if (item.reasoning || item.isReasoningActive) {
+      fallback.push({
+        id: `${item.id}_legacy_r`,
+        type: 'reasoning',
+        text: item.reasoning || '',
+        active: item.isReasoningActive
+      })
+    }
+    if (item.toolCalls && item.toolCalls.length > 0) {
+      for (const tc of item.toolCalls) {
+        fallback.push({
+          id: `${item.id}_legacy_tc_${tc.id}`,
+          type: 'tool',
+          toolCall: tc
+        })
+      }
+    }
+    if (item.content) {
+      fallback.push({
+        id: `${item.id}_legacy_t`,
+        type: 'text',
+        text: item.content
+      })
+    }
+    return fallback
+  }, [item.role, item.blocks, item.id, item.reasoning, item.isReasoningActive, item.toolCalls, item.content])
 
   const handleContextMenu = (e: React.MouseEvent) => {
     const sel = window.getSelection()?.toString() || ''
@@ -50,6 +502,26 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     }
   }
 
+  // System items (Compaction checkpoints & SubAgent notifications)
+  if (item.role === 'system') {
+    if (item.compactionSummary) {
+      return (
+        <div className="animate-ag-fade-up">
+          <CompactionCheckpointCard item={item} locale={locale} />
+        </div>
+      )
+    }
+    return (
+      <div className="flex justify-center animate-ag-fade-up">
+        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-[12px] text-ag-secondary max-w-[85%]">
+          <Info className="w-3.5 h-3.5 text-ag-muted shrink-0" />
+          <span className="whitespace-pre-wrap">{item.content}</span>
+        </div>
+      </div>
+    )
+  }
+
+  // User message bubble
   if (item.role === 'user') {
     return (
       <div className="flex justify-end animate-ag-fade-up">
@@ -106,11 +578,12 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     )
   }
 
-  // Antigravity screenshot aesthetic: Assistant prose flows cleanly directly on the pitch-black canvas!
   const delayLabel =
     item.retryDelayMs === 0
       ? t(locale, 'retryImmediate')
       : t(locale, 'retrySeconds', { sec: Math.round((item.retryDelayMs || 0) / 1000) })
+
+  const hasVisibleOutput = renderBlocks.length > 0
 
   return (
     <div className="flex justify-start animate-ag-fade-up">
@@ -134,79 +607,53 @@ export const MessageItem: React.FC<MessageItemProps> = ({
           ) : null}
         </div>
 
-        {/* Reasoning Accordion — Single clean rounded box (Item #2) */}
-        {(item.reasoning || item.isReasoningActive) && (
-          <div className="rounded-xl bg-[#111216] border border-white/[0.08] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setReasoningOpen((v) => !v)}
-              className="w-full px-3.5 py-2 flex items-center gap-2 text-[12px] text-ag-secondary hover:text-white transition"
-            >
-              {reasoningOpen ? (
-                <ChevronDown className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5" />
-              )}
-              <Brain className="w-3.5 h-3.5 text-ag-secondary" />
-              <span>
-                {item.isReasoningActive
-                  ? t(locale, 'reasoningActive')
-                  : t(locale, 'reasoningTitle')}
-              </span>
-              {item.isReasoningActive && (
-                <span className="w-1.5 h-1.5 rounded-full bg-white animate-ag-pulse ml-1" />
-              )}
-            </button>
-            {reasoningOpen && item.reasoning && (
-              <div
+        {/* Chronologically Interleaved Blocks: Multiple Flat Reasoning Sections, Tools, Ask Prompts, & Output */}
+        {renderBlocks.map((block) => {
+          if (block.type === 'reasoning') {
+            return (
+              <FlatReasoningBlock
+                key={block.id}
+                text={block.text}
+                active={block.active}
+                locale={locale}
                 onContextMenu={handleContextMenu}
-                className="px-4 pb-3 pt-1 text-[12.5px] leading-relaxed text-ag-secondary whitespace-pre-wrap border-t border-white/[0.06] select-text"
-              >
-                {item.reasoning}
-              </div>
-            )}
-          </div>
-        )}
+              />
+            )
+          }
+          if (block.type === 'tool') {
+            return (
+              <ToolCallInspectorRow
+                key={block.id}
+                tc={block.toolCall}
+                locale={locale}
+                onOpenImageLightbox={onOpenImageLightbox}
+              />
+            )
+          }
+          if (block.type === 'ask') {
+            return <AskQuestionCard key={block.id} ask={block.ask} locale={locale} />
+          }
+          return (
+            <MarkdownBlock
+              key={block.id}
+              text={block.text}
+              onContextMenu={handleContextMenu}
+            />
+          )
+        })}
 
-        {/* Safe Agent Tool Activity Cards — Single clean rounded row */}
-        {item.toolCalls && item.toolCalls.length > 0 && (
-          <div className="space-y-1.5">
-            {item.toolCalls.map((tc) => {
-              const isExternalMcp = tc.name.startsWith('mcp__')
-              const toolLabel = isExternalMcp
-                ? `MCP · ${tc.name.split('__').slice(2).join('__') || tc.name}`
-                : t(locale, `tool_${tc.name}` as TranslationKey)
-              return (
-                <div
-                  key={tc.id}
-                  className="px-3 py-2 rounded-xl bg-[#111216] border border-white/[0.08] flex items-center justify-between gap-3 text-[12px]"
-                >
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    {tc.status === 'running' ? (
-                      <Loader2 className="w-3.5 h-3.5 text-ag-accent animate-spin shrink-0" />
-                    ) : tc.status === 'completed' ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    ) : (
-                      <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
-                    )}
-                    <Wrench className="w-3 h-3 text-ag-muted shrink-0" />
-                    <span className="text-white font-medium shrink-0">{toolLabel}</span>
-                    {tc.argsSummary && (
-                      <span className="text-ag-muted truncate">{tc.argsSummary}</span>
-                    )}
-                  </div>
-                  {(tc.resultSummary || tc.error) && (
-                    <span
-                      className={`text-[11px] shrink-0 max-w-[260px] truncate ${
-                        tc.status === 'error' ? 'text-red-300' : 'text-ag-secondary'
-                      }`}
-                    >
-                      {tc.error || tc.resultSummary}
-                    </span>
-                  )}
-                </div>
-              )
-            })}
+        {/* Streaming waiting dots when no block has arrived yet */}
+        {item.isStreaming && !hasVisibleOutput && (
+          <div className="flex items-center gap-1.5 py-2 text-ag-muted text-[12.5px]">
+            <span className="w-1.5 h-1.5 rounded-full bg-white/75 animate-bounce" />
+            <span
+              className="w-1.5 h-1.5 rounded-full bg-white/75 animate-bounce"
+              style={{ animationDelay: '120ms' }}
+            />
+            <span
+              className="w-1.5 h-1.5 rounded-full bg-white/75 animate-bounce"
+              style={{ animationDelay: '240ms' }}
+            />
           </div>
         )}
 
@@ -220,27 +667,6 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 delay: delayLabel
               })}
             </span>
-          </div>
-        )}
-
-        {/* Assistant Markdown Content directly on pure dark Antigravity canvas */}
-        {(item.content || item.isStreaming) && (
-          <div onContextMenu={handleContextMenu} className="py-0.5 select-text">
-            {item.content ? (
-              <div className="ag-markdown" dangerouslySetInnerHTML={{ __html: htmlContent }} />
-            ) : (
-              <div className="flex items-center gap-1.5 py-2 text-ag-muted text-[12.5px]">
-                <span className="w-1.5 h-1.5 rounded-full bg-white/75 animate-bounce" />
-                <span
-                  className="w-1.5 h-1.5 rounded-full bg-white/75 animate-bounce"
-                  style={{ animationDelay: '120ms' }}
-                />
-                <span
-                  className="w-1.5 h-1.5 rounded-full bg-white/75 animate-bounce"
-                  style={{ animationDelay: '240ms' }}
-                />
-              </div>
-            )}
           </div>
         )}
 

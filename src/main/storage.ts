@@ -2,8 +2,15 @@ import { app } from 'electron'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import type { AppSettings, Session, Workspace, WorkspaceFileEntry } from '@shared/types'
-import { isSupportedArtFile } from '@shared/models'
+import type {
+  AppSettings,
+  ProviderConfig,
+  ProviderModelEntry,
+  Session,
+  Workspace,
+  WorkspaceFileEntry
+} from '@shared/types'
+import { isImageModelId, isSupportedArtFile } from '@shared/models'
 
 interface BootstrapConfig {
   storageRoot: string
@@ -45,6 +52,9 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
       useCustomBaseUrl: false,
       customBaseUrl: ''
     },
+    providers: [],
+    defaultTextProviderId: '',
+    defaultImageProviderId: '',
     defaultTextModel: '',
     defaultImageModel: '',
     storageRoot,
@@ -57,11 +67,126 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
     controlMode: 'read_only',
     autoMergePsdInAutoMode: true,
     enableAdobeTools: true,
+    autoCompactionEnabled: true,
+    compactionThresholdPercent: 90,
+    minimizeToTray: true,
+    enableSystemNotifications: true,
     mcpServers: [],
     cachedTextModels: [],
     cachedImageModels: [],
     modelProfiles: {}
   }
+}
+
+/**
+ * Ensures multi-provider array is cleanly populated from legacy textApi/imageApi configs,
+ * and keeps legacy textApi/imageApi in sync with the default providers.
+ */
+export function normalizeProvidersOnSettings(settings: AppSettings): AppSettings {
+  let providers: ProviderConfig[] = Array.isArray(settings.providers)
+    ? structuredClone(settings.providers)
+    : []
+
+  if (providers.length === 0 && (settings.textApi.apiKey || settings.imageApi.apiKey)) {
+    const textModels: ProviderModelEntry[] = Array.from(
+      new Set([settings.defaultTextModel, ...(settings.cachedTextModels || [])].filter(Boolean))
+    ).map((id) => ({ id, enabled: true, kind: 'text' }))
+
+    const imageModels: ProviderModelEntry[] = Array.from(
+      new Set([settings.defaultImageModel, ...(settings.cachedImageModels || [])].filter(Boolean))
+    ).map((id) => ({ id, enabled: true, kind: 'image' }))
+
+    if (settings.useSameApiKey) {
+      const mergedMap = new Map<string, ProviderModelEntry>()
+      for (const m of textModels) mergedMap.set(m.id, m)
+      for (const m of imageModels) {
+        if (mergedMap.has(m.id)) mergedMap.set(m.id, { id: m.id, enabled: true, kind: 'both' })
+        else mergedMap.set(m.id, m)
+      }
+      const pId = 'provider_default'
+      providers = [
+        {
+          id: pId,
+          name: 'Default Provider',
+          apiKey: settings.textApi.apiKey,
+          useCustomBaseUrl: settings.textApi.useCustomBaseUrl,
+          customBaseUrl: settings.textApi.customBaseUrl,
+          textApiType: settings.textApi.apiType,
+          imageApiType: settings.imageApi.apiType,
+          models: Array.from(mergedMap.values())
+        }
+      ]
+      settings.defaultTextProviderId = settings.defaultTextProviderId || pId
+      settings.defaultImageProviderId = settings.defaultImageProviderId || pId
+    } else {
+      const tId = 'provider_text_default'
+      const iId = 'provider_image_default'
+      providers = [
+        {
+          id: tId,
+          name: 'Text Provider',
+          apiKey: settings.textApi.apiKey,
+          useCustomBaseUrl: settings.textApi.useCustomBaseUrl,
+          customBaseUrl: settings.textApi.customBaseUrl,
+          textApiType: settings.textApi.apiType,
+          imageApiType: 'images',
+          models: textModels
+        },
+        {
+          id: iId,
+          name: 'Image Provider',
+          apiKey: settings.imageApi.apiKey,
+          useCustomBaseUrl: settings.imageApi.useCustomBaseUrl,
+          customBaseUrl: settings.imageApi.customBaseUrl,
+          textApiType: 'responses',
+          imageApiType: settings.imageApi.apiType,
+          models: imageModels
+        }
+      ]
+      settings.defaultTextProviderId = settings.defaultTextProviderId || tId
+      settings.defaultImageProviderId = settings.defaultImageProviderId || iId
+    }
+  }
+
+  // Ensure every provider model entry has a valid kind
+  for (const p of providers) {
+    p.models = (p.models || []).map((m) => ({
+      id: m.id,
+      enabled: m.enabled !== false,
+      kind: m.kind || (isImageModelId(m.id) ? 'image' : 'text')
+    }))
+  }
+
+  if (providers.length > 0) {
+    if (!providers.some((p) => p.id === settings.defaultTextProviderId)) {
+      settings.defaultTextProviderId = providers[0].id
+    }
+    if (!providers.some((p) => p.id === settings.defaultImageProviderId)) {
+      settings.defaultImageProviderId = providers[0].id
+    }
+
+    const defTextP = providers.find((p) => p.id === settings.defaultTextProviderId)
+    if (defTextP) {
+      settings.textApi = {
+        apiKey: defTextP.apiKey,
+        apiType: defTextP.textApiType,
+        useCustomBaseUrl: defTextP.useCustomBaseUrl,
+        customBaseUrl: defTextP.customBaseUrl
+      }
+    }
+    const defImgP = providers.find((p) => p.id === settings.defaultImageProviderId)
+    if (defImgP) {
+      settings.imageApi = {
+        apiKey: defImgP.apiKey,
+        apiType: defImgP.imageApiType,
+        useCustomBaseUrl: defImgP.useCustomBaseUrl,
+        customBaseUrl: defImgP.customBaseUrl
+      }
+    }
+  }
+
+  settings.providers = providers
+  return settings
 }
 
 function copyDirRecursiveSync(src: string, dest: string): void {
@@ -208,16 +333,18 @@ export class StorageManager {
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as Partial<AppSettings>
-      return {
+      const merged: AppSettings = {
         ...defaults,
         ...parsed,
         textApi: { ...defaults.textApi, ...(parsed.textApi || {}) },
         imageApi: { ...defaults.imageApi, ...(parsed.imageApi || {}) },
         stabilizer: { ...defaults.stabilizer, ...(parsed.stabilizer || {}) },
         modelProfiles: { ...(parsed.modelProfiles || {}) },
+        providers: Array.isArray(parsed.providers) ? parsed.providers : [],
         mcpServers: Array.isArray(parsed.mcpServers) ? parsed.mcpServers : [],
         storageRoot: this.storageRoot
       }
+      return normalizeProvidersOnSettings(merged)
     } catch {
       return defaults
     }
@@ -228,22 +355,44 @@ export class StorageManager {
   }
 
   public updateSettings(patch: Partial<AppSettings>): AppSettings {
-    this.settings = {
+    const next: AppSettings = {
       ...this.settings,
       ...patch,
       textApi: { ...this.settings.textApi, ...(patch.textApi || {}) },
       imageApi: { ...this.settings.imageApi, ...(patch.imageApi || {}) },
       stabilizer: { ...this.settings.stabilizer, ...(patch.stabilizer || {}) },
       modelProfiles:
-        patch.modelProfiles !== undefined
-          ? patch.modelProfiles
-          : this.settings.modelProfiles,
-      mcpServers:
-        patch.mcpServers !== undefined
-          ? patch.mcpServers
-          : this.settings.mcpServers,
+        patch.modelProfiles !== undefined ? patch.modelProfiles : this.settings.modelProfiles,
+      providers: patch.providers !== undefined ? patch.providers : this.settings.providers,
+      mcpServers: patch.mcpServers !== undefined ? patch.mcpServers : this.settings.mcpServers,
       storageRoot: this.storageRoot
     }
+    // If legacy SetupWizard updated textApi/imageApi without explicitly patching providers, refresh default provider(s)
+    if (patch.providers === undefined && (patch.textApi || patch.imageApi)) {
+      if (next.providers.length === 0) {
+        normalizeProvidersOnSettings(next)
+      } else {
+        const defText = next.providers.find((p) => p.id === next.defaultTextProviderId)
+        if (defText && patch.textApi) {
+          defText.apiKey = next.textApi.apiKey
+          defText.textApiType = next.textApi.apiType
+          defText.useCustomBaseUrl = next.textApi.useCustomBaseUrl
+          defText.customBaseUrl = next.textApi.customBaseUrl
+        }
+        const defImg = next.providers.find((p) => p.id === next.defaultImageProviderId)
+        if (defImg && patch.imageApi) {
+          defImg.apiKey = next.useSameApiKey ? next.textApi.apiKey : next.imageApi.apiKey
+          defImg.imageApiType = next.imageApi.apiType
+          defImg.useCustomBaseUrl = next.useSameApiKey
+            ? next.textApi.useCustomBaseUrl
+            : next.imageApi.useCustomBaseUrl
+          defImg.customBaseUrl = next.useSameApiKey
+            ? next.textApi.customBaseUrl
+            : next.imageApi.customBaseUrl
+        }
+      }
+    }
+    this.settings = normalizeProvidersOnSettings(next)
     this.writeJsonAtomic(path.join(this.storageRoot, 'config.json'), this.settings)
     return this.getSettings()
   }
@@ -519,8 +668,12 @@ export class StorageManager {
       started: false,
       unreadDone: false,
       hasError: false,
+      selectedTextProviderId: this.settings.defaultTextProviderId || undefined,
       selectedTextModel: this.settings.defaultTextModel,
+      selectedImageProviderId: this.settings.defaultImageProviderId || undefined,
       selectedImageModel: this.settings.defaultImageModel,
+      subAgents: [],
+      traceEvents: [],
       contextUsedTokens: 0,
       createdAt: now,
       updatedAt: now,

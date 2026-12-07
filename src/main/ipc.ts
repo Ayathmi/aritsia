@@ -18,14 +18,22 @@ import type {
   TextStreamEvent,
   TimelineItem
 } from '@shared/types'
-import { filterImageModels, filterTextModels, type ModelVendor } from '@shared/models'
+import { filterImageModels, filterTextModels, getModelContextLimit, type ModelVendor } from '@shared/models'
 import { StorageManager } from './storage'
 import { UsageStore } from './usage-store'
 import { PythonRuntimeManager } from './python-runtime'
-import { McpClientManager, importMcpbBundle } from './mcp-manager'
+import { detectAvailableShells, McpClientManager, importMcpbBundle } from './mcp-manager'
+import { SubAgentManager } from './subagent-manager'
+import { resolveUserAsk } from './ask-registry'
+import {
+  estimateTimelineTokens,
+  runContextCompaction,
+  shouldAutoCompact
+} from './compaction'
 import { fetchVendorLogoPath } from './vendor-logos'
 import {
   fetchOpenAIModels,
+  resolveEffectiveTextConfig,
   runImageGenerationWithRetry,
   runTextStreamWithRetry
 } from './openai-service'
@@ -50,7 +58,9 @@ export function registerIpcHandlers(
   storage: StorageManager,
   usageStore: UsageStore,
   python: PythonRuntimeManager,
-  mcpManager: McpClientManager
+  mcpManager: McpClientManager,
+  subAgentManager: SubAgentManager,
+  notifyUser: (title: string, body: string, onlyWhenUnfocused?: boolean) => void
 ): void {
   // --- Window controls (frameless Antigravity chrome) ---
   ipcMain.handle('window:minimize', () => {
@@ -174,6 +184,76 @@ export function registerIpcHandlers(
     return await mcpManager.syncServers(serverConfigs)
   })
 
+  ipcMain.handle('mcp:detectShells', () => {
+    return detectAvailableShells()
+  })
+
+  // --- Ask Tool, SubAgents & Context Compaction (Items #8, #9, #17, #19) ---
+  ipcMain.handle(
+    'agent:answerAsk',
+    (_ev, payload: { askId: string; answer: string; skipped: boolean }) => {
+      return resolveUserAsk(payload.askId, payload.answer, payload.skipped)
+    }
+  )
+
+  ipcMain.handle(
+    'agent:stopSubAgent',
+    (_ev, payload: { sessionId: string; targetAgentId: string; reason?: string }) => {
+      return subAgentManager.stopSubAgent(
+        payload.sessionId,
+        payload.targetAgentId,
+        'user',
+        payload.reason
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'agent:compactContext',
+    async (
+      _ev,
+      payload: {
+        sessionId: string
+        agentId?: string
+        providerId?: string
+        model: string
+        items: TimelineItem[]
+      }
+    ) => {
+      const settings = storage.getSettings()
+      const endpoint = resolveEffectiveTextConfig(settings, payload.providerId)
+      const traceAgentId = payload.agentId || payload.sessionId
+      const startAt = Date.now()
+      const outcome = await runContextCompaction({
+        endpoint,
+        model: payload.model,
+        items: payload.items
+      })
+      const endAt = Date.now()
+      if (outcome) {
+        subAgentManager.appendTraceEvent(payload.sessionId, {
+          id: `tr_cmp_${endAt}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'span',
+          agentId: traceAgentId,
+          phase: 'compacting',
+          startAt,
+          endAt: Math.max(startAt + 50, endAt),
+          label: `Compact (${outcome.compactedCount} msgs)`,
+          detail: outcome.summary.slice(0, 300)
+        })
+        subAgentManager.appendTraceEvent(payload.sessionId, {
+          id: `tr_cmp_pt_${endAt}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'point',
+          agentId: traceAgentId,
+          pointType: 'context_inject',
+          timestamp: endAt,
+          label: `Compacted checkpoint (~${outcome.estimatedSavedTokens} tok saved)`
+        })
+      }
+      return outcome
+    }
+  )
+
   ipcMain.handle('shell:revealPath', (_ev, targetPath: string) => {
     if (targetPath && fs.existsSync(targetPath)) {
       shell.showItemInFolder(targetPath)
@@ -247,10 +327,13 @@ export function registerIpcHandlers(
         requestId: string
         workspaceId: string
         sessionId: string
+        agentId?: string
         itemId: string
+        providerId?: string
         model: string
         reasoningEffort?: string
         controlMode?: ControlMode
+        imageProviderId?: string
         imageModel?: string
         primaryPsdPath?: string
         imageDefaults?: {
@@ -266,21 +349,106 @@ export function registerIpcHandlers(
       const settings = storage.getSettings()
       const ws = storage.getWorkspace(payload.workspaceId)
       const generatedDir = ws ? storage.getWorkspaceGeneratedDir(ws) : storage.getCacheDir()
+      const activeAgentId = payload.agentId || payload.sessionId
+      const isSubAgentTurn = Boolean(payload.agentId && payload.agentId !== payload.sessionId)
 
       const controller = new AbortController()
       activeAbortControllers.set(payload.requestId, controller)
+      if (isSubAgentTurn) {
+        subAgentManager.registerController(activeAgentId, controller)
+      }
 
       const startedAt = Date.now()
-      const emit = (ev: TextStreamEvent) => sendToRenderer('openai:textEvent', ev)
+      const emit = (ev: TextStreamEvent) =>
+        sendToRenderer('openai:textEvent', { ...ev, agentId: ev.agentId ?? activeAgentId })
+      const onTrace = (tr: import('@shared/types').TraceEvent) =>
+        subAgentManager.appendTraceEvent(payload.sessionId, tr)
       const controlMode: ControlMode = payload.controlMode || settings.controlMode || 'read_only'
       const mcpTools = mcpManager.getAllDiscoveredTools()
+
+      // Record user input point in trajectory trace (Item #9)
+      const lastUser = [...payload.history].reverse().find((it) => it.role === 'user')
+      onTrace({
+        id: `tr_usr_${startedAt}_${Math.random().toString(36).slice(2, 5)}`,
+        kind: 'point',
+        agentId: activeAgentId,
+        pointType: 'user_input',
+        timestamp: startedAt,
+        label: 'User Input',
+        detail: (lastUser?.content || '').slice(0, 260)
+      })
+
+      // Item #19: Automatic Context Compaction when estimated occupancy >= configured threshold (default 90%)
+      let effectiveHistory = payload.history
+      const contextLimit = getModelContextLimit(payload.model, settings.modelProfiles)
+      const estTokens = estimateTimelineTokens(effectiveHistory)
+      if (shouldAutoCompact(estTokens, contextLimit, settings)) {
+        const cmpStart = Date.now()
+        try {
+          const cmpOutcome = await runContextCompaction({
+            endpoint: resolveEffectiveTextConfig(settings, payload.providerId),
+            model: payload.model,
+            items: effectiveHistory,
+            signal: controller.signal
+          })
+          if (cmpOutcome) {
+            const cmpEnd = Date.now()
+            const cmpItemId = `msg_cmp_${cmpEnd}`
+            const cmpItem: TimelineItem = {
+              id: cmpItemId,
+              role: 'system',
+              mode: 'text',
+              createdAt: cmpEnd,
+              content: cmpOutcome.summary,
+              compactionSummary: cmpOutcome
+            }
+            const splitIdx = effectiveHistory.findIndex((i) => i.id === cmpOutcome.beforeItemId)
+            effectiveHistory =
+              splitIdx >= 0
+                ? [cmpItem, ...effectiveHistory.slice(splitIdx)]
+                : [...effectiveHistory, cmpItem]
+
+            emit({
+              requestId: payload.requestId,
+              sessionId: payload.sessionId,
+              agentId: activeAgentId,
+              itemId: payload.itemId,
+              type: 'compaction_done',
+              compaction: { itemId: cmpItemId, ...cmpOutcome }
+            })
+            onTrace({
+              id: `tr_acmp_${cmpEnd}_${Math.random().toString(36).slice(2, 5)}`,
+              kind: 'span',
+              agentId: activeAgentId,
+              phase: 'compacting',
+              startAt: cmpStart,
+              endAt: Math.max(cmpStart + 50, cmpEnd),
+              label: `Auto-Compact (${cmpOutcome.compactedCount} msgs)`
+            })
+            onTrace({
+              id: `tr_acmp_pt_${cmpEnd}_${Math.random().toString(36).slice(2, 5)}`,
+              kind: 'point',
+              agentId: activeAgentId,
+              pointType: 'context_inject',
+              timestamp: cmpEnd,
+              label: `Compacted (~${cmpOutcome.estimatedSavedTokens} tok saved)`
+            })
+          }
+        } catch {
+          // Non-fatal: continue with Stage 1 pruning if auto-compaction fails
+        }
+      }
 
       const toolCtx: AgentToolContext = {
         requestId: payload.requestId,
         workspaceId: payload.workspaceId,
         sessionId: payload.sessionId,
+        agentId: activeAgentId,
         itemId: payload.itemId,
         controlMode,
+        textProviderId: payload.providerId,
+        textModel: payload.model,
+        imageProviderId: payload.imageProviderId,
         imageModel: payload.imageModel || settings.defaultImageModel,
         imageDefaults: payload.imageDefaults || {
           size: 'auto',
@@ -289,7 +457,7 @@ export function registerIpcHandlers(
           n: 1
         },
         settings,
-        history: payload.history,
+        history: effectiveHistory,
         primaryPsdPath: payload.primaryPsdPath,
         currentGoal: payload.activeGoal ?? null,
         generatedDir,
@@ -298,6 +466,9 @@ export function registerIpcHandlers(
         usageStore,
         python,
         mcpManager,
+        subAgentManager,
+        notifyUser: (title, body) => notifyUser(title, body, false),
+        onTrace,
         emitText: emit,
         generatedCountThisTurn: 0
       }
@@ -306,17 +477,21 @@ export function registerIpcHandlers(
         const outcome = await runTextStreamWithRetry({
           requestId: payload.requestId,
           sessionId: payload.sessionId,
+          agentId: activeAgentId,
           itemId: payload.itemId,
           settings,
+          providerId: payload.providerId,
           model: payload.model,
           reasoningEffort: payload.reasoningEffort,
           controlMode,
+          allowSubAgents: true,
           activeGoal: payload.activeGoal ?? null,
           mcpTools,
-          history: payload.history,
+          history: effectiveHistory,
           generatedDir,
           signal: controller.signal,
           emit,
+          onTrace,
           executeTool:
             controlMode === 'read_only'
               ? undefined
@@ -340,12 +515,20 @@ export function registerIpcHandlers(
         emit({
           requestId: payload.requestId,
           sessionId: payload.sessionId,
+          agentId: activeAgentId,
           itemId: payload.itemId,
           type: 'done',
           responseId: outcome.responseId,
           usage: outcome.usage,
           tokensPerSecond: outcome.usage.tokensPerSecond
         })
+
+        // Item #17: System notification on task completion (when app is in background/unfocused)
+        notifyUser(
+          settings.locale === 'zh_CN' ? 'Aritsia 任务完成' : 'Aritsia Task Completed',
+          (outcome.text || payload.model).replace(/\s+/g, ' ').slice(0, 100),
+          true
+        )
 
         return { ok: true, outcome }
       } catch (err) {
@@ -361,10 +544,26 @@ export function registerIpcHandlers(
             durationMs: Date.now() - startedAt,
             error: errMsg
           })
+          onTrace({
+            id: `tr_err_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            kind: 'point',
+            agentId: activeAgentId,
+            pointType: 'error',
+            timestamp: Date.now(),
+            label: 'Task Failed',
+            detail: errMsg
+          })
+          // Item #17: System notification on task failure (NOT individual recoverable tool errors)
+          notifyUser(
+            settings.locale === 'zh_CN' ? 'Aritsia 任务失败' : 'Aritsia Task Failed',
+            errMsg.slice(0, 140),
+            false
+          )
         }
         emit({
           requestId: payload.requestId,
           sessionId: payload.sessionId,
+          agentId: activeAgentId,
           itemId: payload.itemId,
           type: 'error',
           error: aborted ? 'ABORTED' : errMsg
@@ -372,11 +571,14 @@ export function registerIpcHandlers(
         return { ok: false, error: aborted ? 'ABORTED' : errMsg }
       } finally {
         activeAbortControllers.delete(payload.requestId)
+        if (isSubAgentTurn) {
+          subAgentManager.clearController(activeAgentId, controller)
+        }
       }
     }
   )
 
-  // --- OpenAI Image Generation Request (Images API / Responses API Image Tool) ---
+  // --- Multi-Provider Image Generation Request ---
   ipcMain.handle(
     'openai:generateImage',
     async (
@@ -386,6 +588,7 @@ export function registerIpcHandlers(
         workspaceId: string
         sessionId: string
         itemId: string
+        providerId?: string
         params: ImageGenerationParams
       }
     ) => {
@@ -399,7 +602,6 @@ export function registerIpcHandlers(
       const emit = (ev: ImageGenEvent) => sendToRenderer('openai:imageEvent', ev)
 
       try {
-        // Ensure BMP/GIF attachments are normalized to PNG so OpenAI Images API accepts them reliably
         const normalizedAttachments: AttachmentItem[] = []
         for (const att of payload.params.attachments || []) {
           const targetPath =
@@ -427,13 +629,13 @@ export function registerIpcHandlers(
           sessionId: payload.sessionId,
           itemId: payload.itemId,
           settings,
+          providerId: payload.providerId,
           params: { ...payload.params, attachments: normalizedAttachments },
           generatedDir,
           signal: controller.signal,
           emit
         })
 
-        // Inspect image dimensions via Python
         for (const img of images) {
           try {
             const meta = await python.call<ImageInspectResult>('inspect_image', {
@@ -464,6 +666,12 @@ export function registerIpcHandlers(
           images
         })
 
+        notifyUser(
+          settings.locale === 'zh_CN' ? 'Aritsia 图像生成完成' : 'Aritsia Image Ready',
+          `${images.length} image(s) · ${payload.params.model}`,
+          true
+        )
+
         return { ok: true, images }
       } catch (err) {
         const aborted = isAbortError(err)
@@ -479,6 +687,11 @@ export function registerIpcHandlers(
             durationMs: Date.now() - startedAt,
             error: errMsg
           })
+          notifyUser(
+            settings.locale === 'zh_CN' ? 'Aritsia 生图失败' : 'Aritsia Image Generation Failed',
+            errMsg.slice(0, 140),
+            false
+          )
         }
         emit({
           requestId: payload.requestId,
