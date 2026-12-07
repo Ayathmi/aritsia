@@ -19,7 +19,8 @@ import {
   Copy,
   Check,
   Wand2,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Save
 } from 'lucide-react'
 import type {
   ImageApiType,
@@ -95,18 +96,6 @@ const PROVIDER_PRESETS: Array<{
   }
 ]
 
-/** Item #5: Signature Antigravity concentric card ("rounded rectangle wrapping rounded rectangle") */
-const ConcentricSection: React.FC<{ children: React.ReactNode; className?: string }> = ({
-  children,
-  className = ''
-}) => (
-  <div className={`p-1.5 rounded-[20px] bg-[#141418] border border-white/[0.08] ${className}`}>
-    <div className="rounded-[14px] bg-[#0e0e12] border border-white/[0.05] p-4 space-y-3.5">
-      {children}
-    </div>
-  </div>
-)
-
 export const SettingsView: React.FC = () => {
   const settings = useAppStore((s) => s.settings)
   const pythonStatus = useAppStore((s) => s.pythonStatus)
@@ -118,7 +107,7 @@ export const SettingsView: React.FC = () => {
 
   const [tab, setTab] = useState<SettingsTab>('defaults')
 
-  // Multi-provider & Default Models state (Items #7, #12, #13, #14)
+  // Multi-provider & Default Models state
   const [providers, setProviders] = useState<ProviderConfig[]>([])
   const [selectedProviderId, setSelectedProviderId] = useState<string>('')
   const [defaultTextProviderId, setDefaultTextProviderId] = useState<string>('')
@@ -129,26 +118,26 @@ export const SettingsView: React.FC = () => {
   const [newModelId, setNewModelId] = useState<string>('')
   const [newModelKind, setNewModelKind] = useState<ProviderModelEntry['kind']>('text')
   const [modelProfiles, setModelProfiles] = useState<Record<string, ModelProfile>>({})
-  const [editingProfileModel, setEditingProfileModel] = useState<string>('')
+  const [expandedModelId, setExpandedModelId] = useState<string>('')
 
-  // Auto-merge PSD & Context Compaction (Items #12 & #19)
+  // Auto-merge PSD & Context Compaction
   const [autoMergePsdInAutoMode, setAutoMergePsdInAutoMode] = useState(true)
   const [autoCompactionEnabled, setAutoCompactionEnabled] = useState(true)
   const [compactionThresholdPercent, setCompactionThresholdPercent] = useState(90)
 
-  // MCP & Adobe Tools (Items #5, #20, #21)
+  // MCP & Adobe Tools
   const [enableAdobeTools, setEnableAdobeTools] = useState(true)
   const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([])
-  const [selectedMcpId, setSelectedMcpId] = useState<string>('')
+  const [expandedMcpId, setExpandedMcpId] = useState<string>('')
   const [mcpStates, setMcpStates] = useState<Record<string, McpServerRuntimeState>>({})
   const [availableShells, setAvailableShells] = useState<McpTerminalShell[]>([
     getDefaultMcpShell(window.aritsia.platform)
   ])
   const [testingMcpId, setTestingMcpId] = useState<string | null>(null)
   const [importingMcpb, setImportingMcpb] = useState(false)
-  const [copiedCmd, setCopiedCmd] = useState(false)
+  const [copiedCmdId, setCopiedCmdId] = useState<string | null>(null)
 
-  // Appearance, Tray & Notifications (Items #16 & #17)
+  // Appearance, Tray & Notifications
   const [localeDraft, setLocaleDraft] = useState<Locale>('zh_CN')
   const [stabEnabled, setStabEnabled] = useState(true)
   const [stabStrength, setStabStrength] = useState(55)
@@ -164,7 +153,11 @@ export const SettingsView: React.FC = () => {
 
   useEffect(() => {
     if (!settings) return
-    const clonedProviders = structuredClone(settings.providers || [])
+    const clonedProviders = structuredClone(settings.providers || []).map((p) => ({
+      ...p,
+      enableTextModels: p.enableTextModels !== false,
+      enableImageModels: p.enableImageModels !== false
+    }))
     setProviders(clonedProviders)
     setSelectedProviderId((prev) =>
       prev && clonedProviders.some((p) => p.id === prev) ? prev : clonedProviders[0]?.id || ''
@@ -178,11 +171,7 @@ export const SettingsView: React.FC = () => {
     setAutoCompactionEnabled(settings.autoCompactionEnabled ?? true)
     setCompactionThresholdPercent(settings.compactionThresholdPercent ?? 90)
     setEnableAdobeTools(settings.enableAdobeTools ?? true)
-    const clonedMcp = structuredClone(settings.mcpServers || [])
-    setMcpServers(clonedMcp)
-    setSelectedMcpId((prev) =>
-      prev && clonedMcp.some((m) => m.id === prev) ? prev : clonedMcp[0]?.id || ''
-    )
+    setMcpServers(structuredClone(settings.mcpServers || []))
     setLocaleDraft(settings.locale)
     setStabEnabled(settings.stabilizer.enabled)
     setStabStrength(settings.stabilizer.strength)
@@ -214,11 +203,18 @@ export const SettingsView: React.FC = () => {
   const pathSep = window.aritsia.platform === 'win32' ? '\\' : '/'
   const defaultPlatformShell = getDefaultMcpShell(window.aritsia.platform)
 
+  const textEligibleProviders = providers.filter((p) => p.enableTextModels !== false)
+  const imageEligibleProviders = providers.filter((p) => p.enableImageModels !== false)
+
   const selectedProvider = providers.find((p) => p.id === selectedProviderId) || null
   const defaultTextProvider =
-    providers.find((p) => p.id === defaultTextProviderId) || providers[0] || null
+    textEligibleProviders.find((p) => p.id === defaultTextProviderId) ||
+    textEligibleProviders[0] ||
+    null
   const defaultImageProvider =
-    providers.find((p) => p.id === defaultImageProviderId) || providers[0] || null
+    imageEligibleProviders.find((p) => p.id === defaultImageProviderId) ||
+    imageEligibleProviders[0] ||
+    null
 
   const enabledTextModelsForDefault = (defaultTextProvider?.models || []).filter(
     (m) => m.enabled && (m.kind === 'text' || m.kind === 'both')
@@ -242,6 +238,8 @@ export const SettingsView: React.FC = () => {
       customBaseUrl: preset ? preset.customBaseUrl : '',
       textApiType: preset ? preset.textApiType : 'responses',
       imageApiType: preset ? preset.imageApiType : 'images',
+      enableTextModels: true,
+      enableImageModels: true,
       models: []
     }
     setProviders((prev) => [...prev, next])
@@ -260,7 +258,6 @@ export const SettingsView: React.FC = () => {
     })
   }
 
-  // Item #13: Fetch model list imports ALL returned models into this provider's model list
   const handleFetchProviderModels = async (prov: ProviderConfig) => {
     setFetching(true)
     setFetchInfo(null)
@@ -324,23 +321,42 @@ export const SettingsView: React.FC = () => {
     setNewModelId('')
   }
 
-  const activeProfile: ModelProfile | null = editingProfileModel
-    ? resolveModelProfile(editingProfileModel, modelProfiles)
-    : null
-
-  const updateActiveProfile = (updater: (prev: ModelProfile) => ModelProfile) => {
-    if (!editingProfileModel) return
+  const updateModelProfileById = (
+    modelId: string,
+    updater: (prev: ModelProfile) => ModelProfile
+  ) => {
     setModelProfiles((prev) => ({
       ...prev,
-      [editingProfileModel]: updater(resolveModelProfile(editingProfileModel, prev))
+      [modelId]: updater(resolveModelProfile(modelId, prev))
     }))
   }
 
+  // Dedicated Save button for inline Model Context & Reasoning drawer
+  const handleSaveModelProfile = async (modelId: string) => {
+    const resolved = resolveModelProfile(modelId, modelProfiles)
+    const nextProfiles = { ...modelProfiles, [modelId]: resolved }
+    setModelProfiles(nextProfiles)
+    await updateSettings({ modelProfiles: nextProfiles })
+    showToast(t(locale, 'savedToast'))
+  }
+
   // --- MCP helpers ---
-  const selectedMcp = mcpServers.find((s) => s.id === selectedMcpId) || null
-  const updateSelectedMcp = (updater: (prev: McpServerConfig) => McpServerConfig) => {
-    if (!selectedMcpId) return
-    setMcpServers((prev) => prev.map((s) => (s.id === selectedMcpId ? updater(s) : s)))
+  const updateMcpById = (id: string, updater: (prev: McpServerConfig) => McpServerConfig) => {
+    setMcpServers((prev) => prev.map((s) => (s.id === id ? updater(s) : s)))
+  }
+
+  // Dedicated Save button for inline MCP drawer (matching Model drawer pattern)
+  const handleSaveMcpServer = async () => {
+    await updateSettings({ mcpServers })
+    try {
+      const states = await window.aritsia.mcp.syncServers(mcpServers)
+      const map: Record<string, McpServerRuntimeState> = {}
+      for (const st of states) map[st.serverId] = st
+      setMcpStates(map)
+    } catch {
+      // non-fatal
+    }
+    showToast(t(locale, 'savedToast'))
   }
 
   const handleImportMcpb = async () => {
@@ -350,7 +366,7 @@ export const SettingsView: React.FC = () => {
     try {
       const imported = await window.aritsia.mcp.importMcpb(filePath)
       setMcpServers((prev) => [...prev, imported])
-      setSelectedMcpId(imported.id)
+      setExpandedMcpId(imported.id)
       showToast(t(locale, 'mcpImportSuccess', { name: imported.displayName || imported.name }))
     } catch (err) {
       showToast(
@@ -376,15 +392,12 @@ export const SettingsView: React.FC = () => {
       env: []
     }
     setMcpServers((prev) => [...prev, next])
-    setSelectedMcpId(id)
+    setExpandedMcpId(id)
   }
 
   const handleDeleteMcp = (id: string) => {
-    setMcpServers((prev) => {
-      const next = prev.filter((s) => s.id !== id)
-      if (selectedMcpId === id) setSelectedMcpId(next[0]?.id || '')
-      return next
-    })
+    setMcpServers((prev) => prev.filter((s) => s.id !== id))
+    if (expandedMcpId === id) setExpandedMcpId('')
   }
 
   const handleTestMcp = async (srv: McpServerConfig) => {
@@ -397,10 +410,10 @@ export const SettingsView: React.FC = () => {
     }
   }
 
-  const handleCopyCmd = (cmd: string) => {
+  const handleCopyCmd = (id: string, cmd: string) => {
     void navigator.clipboard.writeText(cmd)
-    setCopiedCmd(true)
-    setTimeout(() => setCopiedCmd(false), 1600)
+    setCopiedCmdId(id)
+    setTimeout(() => setCopiedCmdId((cur) => (cur === id ? null : cur)), 1600)
   }
 
   const handleChangeStorage = async () => {
@@ -419,32 +432,42 @@ export const SettingsView: React.FC = () => {
     }
   }
 
-  // Item #6: Auto-save directly when clicking top-left Back button (no separate Save button!)
+  // Auto-save when clicking top-left Back button (no separate Save Settings button in top bar)
   const handleBackAndAutoSave = async () => {
     if (saving) return
     setSaving(true)
     try {
       const allEnabledText = Array.from(
         new Set(
-          providers.flatMap((p) =>
-            p.models
-              .filter((m) => m.enabled && (m.kind === 'text' || m.kind === 'both'))
-              .map((m) => m.id)
-          )
+          providers
+            .filter((p) => p.enableTextModels !== false)
+            .flatMap((p) =>
+              p.models
+                .filter((m) => m.enabled && (m.kind === 'text' || m.kind === 'both'))
+                .map((m) => m.id)
+            )
         )
       )
       const allEnabledImg = Array.from(
         new Set(
-          providers.flatMap((p) =>
-            p.models
-              .filter((m) => m.enabled && (m.kind === 'image' || m.kind === 'both'))
-              .map((m) => m.id)
-          )
+          providers
+            .filter((p) => p.enableImageModels !== false)
+            .flatMap((p) =>
+              p.models
+                .filter((m) => m.enabled && (m.kind === 'image' || m.kind === 'both'))
+                .map((m) => m.id)
+            )
         )
       )
 
-      const defTextP = providers.find((p) => p.id === defaultTextProviderId) || providers[0]
-      const defImgP = providers.find((p) => p.id === defaultImageProviderId) || providers[0]
+      const defTextP =
+        textEligibleProviders.find((p) => p.id === defaultTextProviderId) ||
+        textEligibleProviders[0] ||
+        providers[0]
+      const defImgP =
+        imageEligibleProviders.find((p) => p.id === defaultImageProviderId) ||
+        imageEligibleProviders[0] ||
+        providers[0]
 
       await updateSettings({
         locale: localeDraft,
@@ -482,26 +505,26 @@ export const SettingsView: React.FC = () => {
   ]
 
   return (
-    /* Item #5: Concentric Antigravity layout matching main interface */
-    <div className="flex-1 flex flex-col min-h-0 bg-ag-sidebar p-2 pt-0.5 gap-2 animate-ag-fade-up">
-      {/* Top Bar: Top-Left Back button auto-saves (Item #6 — no Save button, no extra hint text!) */}
-      <header className="h-[46px] shrink-0 px-3 rounded-[14px] bg-ag-bg border border-white/[0.08] flex items-center gap-3">
-        <button
-          type="button"
-          onClick={handleBackAndAutoSave}
-          disabled={saving}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.07] transition"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>{t(locale, 'settingsBack')}</span>
-        </button>
-        <div className="h-4 w-[1px] bg-white/[0.1]" />
-        <h1 className="text-[14.5px] font-medium text-white">{t(locale, 'settingsTitle')}</h1>
-      </header>
+    /* Flat shell matching main interface: flat sidebar on matte charcoal + single main page rounded rectangle */
+    <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden bg-ag-sidebar animate-ag-fade-up">
+      {/* Left Flat Navigation Sidebar (no panel card box) */}
+      <aside className="w-[232px] shrink-0 flex flex-col bg-ag-sidebar px-3 pt-2 pb-3 select-none">
+        <div className="flex items-center gap-2 px-1 pb-4">
+          <button
+            type="button"
+            onClick={handleBackAndAutoSave}
+            disabled={saving}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.07] transition"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>{t(locale, 'settingsBack')}</span>
+          </button>
+          <span className="text-[14px] font-medium text-white ml-1">
+            {t(locale, 'settingsTitle')}
+          </span>
+        </div>
 
-      {/* Body: Left Concentric Nav Card + Right Concentric Content Stage */}
-      <div className="flex-1 flex gap-2 min-h-0 overflow-hidden">
-        <nav className="w-[220px] shrink-0 rounded-[16px] bg-ag-bg border border-white/[0.08] p-2.5 space-y-1 overflow-y-auto">
+        <nav className="space-y-1 flex-1 overflow-y-auto">
           {tabs.map((tb) => (
             <button
               key={tb.id}
@@ -518,36 +541,39 @@ export const SettingsView: React.FC = () => {
             </button>
           ))}
         </nav>
+      </aside>
 
-        <div className="flex-1 rounded-[16px] bg-ag-bg border border-white/[0.08] overflow-y-auto px-6 py-5">
-          <div className="max-w-[900px] mx-auto space-y-4">
-            {/* TAB 1: 默认模型 (Items #12 & #19) */}
+      {/* Right: Single Main Page Rounded Rectangle — all inner sections flattened with generous whitespace */}
+      <div className="flex-1 flex min-w-0 min-h-0 pr-2 pb-2 pt-0.5 pl-0.5">
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 rounded-[16px] bg-ag-bg border border-white/[0.08] overflow-y-auto shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+          <div className="max-w-[840px] w-full mx-auto px-8 py-8 space-y-10">
+            {/* TAB 1: 默认模型 */}
             {tab === 'defaults' && (
               <>
-                <ConcentricSection>
-                  <div className="text-[13px] font-medium text-white">
+                <section className="space-y-4">
+                  <h2 className="text-[14px] font-medium text-white">
                     {t(locale, 'textDefaultSection')}
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  </h2>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-[11.5px] text-ag-secondary mb-1">
+                      <label className="block text-[12px] text-ag-secondary mb-1.5">
                         {t(locale, 'defaultProviderLabel')}
                       </label>
                       <select
-                        value={defaultTextProviderId}
+                        value={defaultTextProvider?.id || ''}
                         onChange={(e) => {
                           const pid = e.target.value
                           setDefaultTextProviderId(pid)
-                          const p = providers.find((x) => x.id === pid)
+                          const p = textEligibleProviders.find((x) => x.id === pid)
                           const firstText = p?.models.find(
                             (m) => m.enabled && (m.kind === 'text' || m.kind === 'both')
                           )
                           if (firstText) setDefaultTextModel(firstText.id)
                         }}
-                        className="w-full px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[13px] text-white"
+                        className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
                       >
-                        {providers.length === 0 && <option value="">—</option>}
-                        {providers.map((p) => (
+                        {textEligibleProviders.length === 0 && <option value="">—</option>}
+                        {textEligibleProviders.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name}
                           </option>
@@ -555,14 +581,14 @@ export const SettingsView: React.FC = () => {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[11.5px] text-ag-secondary mb-1">
+                      <label className="block text-[12px] text-ag-secondary mb-1.5">
                         {t(locale, 'defaultTextModel')}
                       </label>
                       {enabledTextModelsForDefault.length > 0 ? (
                         <select
                           value={defaultTextModel}
                           onChange={(e) => setDefaultTextModel(e.target.value)}
-                          className="w-full px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[13px] text-white"
+                          className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
                         >
                           {!enabledTextModelsForDefault.some((m) => m.id === defaultTextModel) &&
                             defaultTextModel && (
@@ -580,37 +606,37 @@ export const SettingsView: React.FC = () => {
                           value={defaultTextModel}
                           onChange={(e) => setDefaultTextModel(e.target.value)}
                           placeholder="gpt-5 / gpt-4.1 / deepseek-reasoner"
-                          className="w-full px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[13px] text-white"
+                          className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
                         />
                       )}
                     </div>
                   </div>
-                </ConcentricSection>
+                </section>
 
-                <ConcentricSection>
-                  <div className="text-[13px] font-medium text-white">
+                <section className="space-y-4">
+                  <h2 className="text-[14px] font-medium text-white">
                     {t(locale, 'imageDefaultSection')}
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  </h2>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-[11.5px] text-ag-secondary mb-1">
+                      <label className="block text-[12px] text-ag-secondary mb-1.5">
                         {t(locale, 'defaultProviderLabel')}
                       </label>
                       <select
-                        value={defaultImageProviderId}
+                        value={defaultImageProvider?.id || ''}
                         onChange={(e) => {
                           const pid = e.target.value
                           setDefaultImageProviderId(pid)
-                          const p = providers.find((x) => x.id === pid)
+                          const p = imageEligibleProviders.find((x) => x.id === pid)
                           const firstImg = p?.models.find(
                             (m) => m.enabled && (m.kind === 'image' || m.kind === 'both')
                           )
                           if (firstImg) setDefaultImageModel(firstImg.id)
                         }}
-                        className="w-full px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[13px] text-white"
+                        className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
                       >
-                        {providers.length === 0 && <option value="">—</option>}
-                        {providers.map((p) => (
+                        {imageEligibleProviders.length === 0 && <option value="">—</option>}
+                        {imageEligibleProviders.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name}
                           </option>
@@ -618,14 +644,14 @@ export const SettingsView: React.FC = () => {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[11.5px] text-ag-secondary mb-1">
+                      <label className="block text-[12px] text-ag-secondary mb-1.5">
                         {t(locale, 'defaultImageModel')}
                       </label>
                       {enabledImageModelsForDefault.length > 0 ? (
                         <select
                           value={defaultImageModel}
                           onChange={(e) => setDefaultImageModel(e.target.value)}
-                          className="w-full px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[13px] text-white"
+                          className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
                         >
                           {!enabledImageModelsForDefault.some((m) => m.id === defaultImageModel) &&
                             defaultImageModel && (
@@ -643,17 +669,17 @@ export const SettingsView: React.FC = () => {
                           value={defaultImageModel}
                           onChange={(e) => setDefaultImageModel(e.target.value)}
                           placeholder="gpt-image-1.5 / doubao-seedream-4-0 / wan2.6-image"
-                          className="w-full px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[13px] text-white"
+                          className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
                         />
                       )}
                     </div>
                   </div>
-                </ConcentricSection>
+                </section>
 
-                <ConcentricSection>
+                <section className="space-y-6">
                   <div className="flex items-center justify-between gap-4">
-                    <div className="space-y-0.5">
-                      <div className="text-[13px] font-medium text-white">
+                    <div className="space-y-1">
+                      <div className="text-[13.5px] font-medium text-white">
                         {t(locale, 'autoMergePsdToggle')}
                       </div>
                       <p className="text-[12px] text-ag-muted">{t(locale, 'autoMergePsdDesc')}</p>
@@ -663,47 +689,46 @@ export const SettingsView: React.FC = () => {
                       onChange={setAutoMergePsdInAutoMode}
                     />
                   </div>
-                </ConcentricSection>
 
-                {/* Item #19: Context Compaction Threshold */}
-                <ConcentricSection>
-                  <div className="flex items-center justify-between gap-4">
-                    <span className="text-[13px] font-medium text-white">
-                      {t(locale, 'autoCompactionToggle')}
-                    </span>
-                    <ToggleSwitch
-                      checked={autoCompactionEnabled}
-                      onChange={setAutoCompactionEnabled}
-                    />
-                  </div>
-                  {autoCompactionEnabled && (
-                    <div className="flex items-center justify-between gap-4 pt-1 border-t border-white/[0.06]">
-                      <label className="text-[12.5px] text-ag-secondary">
-                        {t(locale, 'compactionThresholdLabel')}
-                      </label>
-                      <NumberInput
-                        value={compactionThresholdPercent}
-                        min={30}
-                        max={99}
-                        step={5}
-                        size="sm"
-                        onChange={setCompactionThresholdPercent}
-                        className="w-[104px]"
+                  <div className="space-y-3 pt-2">
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="text-[13.5px] font-medium text-white">
+                        {t(locale, 'autoCompactionToggle')}
+                      </span>
+                      <ToggleSwitch
+                        checked={autoCompactionEnabled}
+                        onChange={setAutoCompactionEnabled}
                       />
                     </div>
-                  )}
-                </ConcentricSection>
+                    {autoCompactionEnabled && (
+                      <div className="flex items-center justify-between gap-4 pt-1">
+                        <label className="text-[12.5px] text-ag-secondary">
+                          {t(locale, 'compactionThresholdLabel')}
+                        </label>
+                        <NumberInput
+                          value={compactionThresholdPercent}
+                          min={30}
+                          max={99}
+                          step={5}
+                          size="sm"
+                          onChange={setCompactionThresholdPercent}
+                          className="w-[104px]"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </section>
               </>
             )}
 
-            {/* TAB 2: 供应商与模型管理 (Items #7, #10, #13, #14 — NO vendor copyright notice!) */}
+            {/* TAB 2: 供应商与模型管理 */}
             {tab === 'providers' && (
               <>
-                <ConcentricSection>
+                <section className="space-y-4">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="text-[13.5px] font-medium text-white">
+                    <h2 className="text-[14px] font-medium text-white">
                       {t(locale, 'providersTitle')}
-                    </span>
+                    </h2>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {PROVIDER_PRESETS.map((pr) => (
                         <button
@@ -726,7 +751,7 @@ export const SettingsView: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Provider Strip */}
+                  {/* Flat Provider Tabs Strip */}
                   <div className="flex flex-wrap gap-2">
                     {providers.map((p) => {
                       const selected = p.id === selectedProviderId
@@ -736,13 +761,13 @@ export const SettingsView: React.FC = () => {
                           key={p.id}
                           onClick={() => {
                             setSelectedProviderId(p.id)
-                            setEditingProfileModel('')
+                            setExpandedModelId('')
                             setFetchInfo(null)
                           }}
-                          className={`px-3 py-2 rounded-[11px] border cursor-pointer flex items-center gap-2.5 transition ${
+                          className={`px-3 py-1.5 rounded-[10px] border cursor-pointer flex items-center gap-2 transition ${
                             selected
                               ? 'bg-white/[0.1] border-white/25 text-white'
-                              : 'bg-ag-bg/70 border-white/[0.07] text-ag-secondary hover:bg-white/[0.05]'
+                              : 'bg-transparent border-white/[0.08] text-ag-secondary hover:bg-white/[0.05]'
                           }`}
                         >
                           <span className="text-[12.5px] font-medium">{p.name}</span>
@@ -766,15 +791,15 @@ export const SettingsView: React.FC = () => {
                       )
                     })}
                   </div>
-                </ConcentricSection>
+                </section>
 
                 {selectedProvider && (
                   <>
-                    {/* Provider Endpoint Config */}
-                    <ConcentricSection>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    {/* Provider Endpoint Config & Text/Image Enablement (Flat, no panel box) */}
+                    <section className="space-y-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
-                          <label className="block text-[11.5px] text-ag-secondary mb-1">
+                          <label className="block text-[12px] text-ag-secondary mb-1.5">
                             {t(locale, 'providerNameLabel')}
                           </label>
                           <input
@@ -783,11 +808,11 @@ export const SettingsView: React.FC = () => {
                             onChange={(e) =>
                               updateSelectedProvider((p) => ({ ...p, name: e.target.value }))
                             }
-                            className="w-full px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[13px] text-white"
+                            className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11.5px] text-ag-secondary mb-1">
+                          <label className="block text-[12px] text-ag-secondary mb-1.5">
                             {t(locale, 'apiKeyLabel')}
                           </label>
                           <input
@@ -797,86 +822,114 @@ export const SettingsView: React.FC = () => {
                               updateSelectedProvider((p) => ({ ...p, apiKey: e.target.value }))
                             }
                             placeholder={t(locale, 'apiKeyPlaceholder')}
-                            className="w-full px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[13px] text-white"
+                            className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
                           />
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                        <div>
-                          <label className="block text-[11.5px] text-ag-secondary mb-1">
-                            {t(locale, 'textApiSection')} · {t(locale, 'apiTypeLabel')}
-                          </label>
-                          <select
-                            value={selectedProvider.textApiType}
-                            onChange={(e) =>
-                              updateSelectedProvider((p) => ({
-                                ...p,
-                                textApiType: e.target.value as TextApiType
-                              }))
-                            }
-                            className="w-full px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white"
-                          >
-                            <option value="responses">{t(locale, 'apiTypeResponses')}</option>
-                            <option value="chat_completions">{t(locale, 'apiTypeChat')}</option>
-                          </select>
+                      {/* Item #4a: Separate toggles for Text Models and Image Models per provider */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[12.5px] text-white">
+                              {t(locale, 'providerEnableTextLabel')}
+                            </span>
+                            <ToggleSwitch
+                              size="sm"
+                              checked={selectedProvider.enableTextModels !== false}
+                              onChange={(val) =>
+                                updateSelectedProvider((p) => ({ ...p, enableTextModels: val }))
+                              }
+                            />
+                          </div>
+                          {selectedProvider.enableTextModels !== false && (
+                            <select
+                              value={selectedProvider.textApiType}
+                              onChange={(e) =>
+                                updateSelectedProvider((p) => ({
+                                  ...p,
+                                  textApiType: e.target.value as TextApiType
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                            >
+                              <option value="responses">{t(locale, 'apiTypeResponses')}</option>
+                              <option value="chat_completions">{t(locale, 'apiTypeChat')}</option>
+                            </select>
+                          )}
                         </div>
 
-                        <div>
-                          <label className="block text-[11.5px] text-ag-secondary mb-1">
-                            {t(locale, 'imageApiSection')} · {t(locale, 'apiTypeLabel')}
-                          </label>
-                          <select
-                            value={selectedProvider.imageApiType}
-                            onChange={(e) =>
-                              updateSelectedProvider((p) => ({
-                                ...p,
-                                imageApiType: e.target.value as ImageApiType
-                              }))
-                            }
-                            className="w-full px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white"
-                          >
-                            <option value="images">{t(locale, 'apiTypeImages')}</option>
-                            <option value="responses">{t(locale, 'apiTypeResponsesImage')}</option>
-                            <option value="volcengine">{t(locale, 'apiTypeVolcengine')}</option>
-                            <option value="bailian">{t(locale, 'apiTypeBailian')}</option>
-                            <option value="scnet">{t(locale, 'apiTypeScnet')}</option>
-                          </select>
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[12.5px] text-white">
+                              {t(locale, 'providerEnableImageLabel')}
+                            </span>
+                            <ToggleSwitch
+                              size="sm"
+                              checked={selectedProvider.enableImageModels !== false}
+                              onChange={(val) =>
+                                updateSelectedProvider((p) => ({ ...p, enableImageModels: val }))
+                              }
+                            />
+                          </div>
+                          {selectedProvider.enableImageModels !== false && (
+                            <select
+                              value={selectedProvider.imageApiType}
+                              onChange={(e) =>
+                                updateSelectedProvider((p) => ({
+                                  ...p,
+                                  imageApiType: e.target.value as ImageApiType
+                                }))
+                              }
+                              className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                            >
+                              <option value="images">{t(locale, 'apiTypeImages')}</option>
+                              <option value="responses">{t(locale, 'apiTypeResponsesImage')}</option>
+                              <option value="volcengine">{t(locale, 'apiTypeVolcengine')}</option>
+                              <option value="bailian">{t(locale, 'apiTypeBailian')}</option>
+                              <option value="scnet">{t(locale, 'apiTypeScnet')}</option>
+                            </select>
+                          )}
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between pt-1">
-                        <div className="flex items-center gap-2 text-[12px] text-ag-secondary">
-                          <Globe className="w-3.5 h-3.5" />
-                          <span>{t(locale, 'customBaseUrlToggle')}</span>
+                      <div className="space-y-2.5 pt-1">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2 text-[12.5px] text-ag-secondary">
+                            <Globe className="w-3.5 h-3.5" />
+                            <span>{t(locale, 'customBaseUrlToggle')}</span>
+                          </div>
+                          <ToggleSwitch
+                            size="sm"
+                            checked={selectedProvider.useCustomBaseUrl}
+                            onChange={(val) =>
+                              updateSelectedProvider((p) => ({ ...p, useCustomBaseUrl: val }))
+                            }
+                          />
                         </div>
-                        <ToggleSwitch
-                          size="sm"
-                          checked={selectedProvider.useCustomBaseUrl}
-                          onChange={(val) =>
-                            updateSelectedProvider((p) => ({ ...p, useCustomBaseUrl: val }))
-                          }
-                        />
+                        {selectedProvider.useCustomBaseUrl && (
+                          <input
+                            type="text"
+                            value={selectedProvider.customBaseUrl}
+                            onChange={(e) =>
+                              updateSelectedProvider((p) => ({
+                                ...p,
+                                customBaseUrl: e.target.value
+                              }))
+                            }
+                            placeholder={t(locale, 'customBaseUrlPlaceholder')}
+                            className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                          />
+                        )}
                       </div>
-                      {selectedProvider.useCustomBaseUrl && (
-                        <input
-                          type="text"
-                          value={selectedProvider.customBaseUrl}
-                          onChange={(e) =>
-                            updateSelectedProvider((p) => ({ ...p, customBaseUrl: e.target.value }))
-                          }
-                          placeholder={t(locale, 'customBaseUrlPlaceholder')}
-                          className="w-full px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white"
-                        />
-                      )}
-                    </ConcentricSection>
+                    </section>
 
-                    {/* Models List for Selected Provider (Items #13 & #14) */}
-                    <ConcentricSection>
+                    {/* Models List with Inline Click-to-Expand Context & Reasoning Drawer (Item #2) */}
+                    <section className="space-y-4">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="text-[12.5px] font-medium text-white">
+                        <h3 className="text-[13.5px] font-medium text-white">
                           {t(locale, 'providerModelsHeading')}
-                        </span>
+                        </h3>
                         <button
                           type="button"
                           disabled={fetching || !selectedProvider.apiKey.trim()}
@@ -900,7 +953,6 @@ export const SettingsView: React.FC = () => {
                         </div>
                       )}
 
-                      {/* Manual Add Model Row */}
                       <div className="flex items-center gap-2">
                         <input
                           type="text"
@@ -910,14 +962,14 @@ export const SettingsView: React.FC = () => {
                             if (e.key === 'Enter') handleManualAddModel()
                           }}
                           placeholder={t(locale, 'providerAddModelPlaceholder')}
-                          className="flex-1 px-3 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted"
+                          className="flex-1 px-3 py-1.5 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted"
                         />
                         <select
                           value={newModelKind}
                           onChange={(e) =>
                             setNewModelKind(e.target.value as ProviderModelEntry['kind'])
                           }
-                          className="px-2.5 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12px] text-white"
+                          className="px-2.5 py-1.5 rounded-[10px] bg-[#13141a] border border-ag-border text-[12px] text-white"
                         >
                           <option value="text">{t(locale, 'providerAddModelKindText')}</option>
                           <option value="image">{t(locale, 'providerAddModelKindImage')}</option>
@@ -933,311 +985,344 @@ export const SettingsView: React.FC = () => {
                         </button>
                       </div>
 
-                      {/* Scrollable Model Rows with Enable/Disable Switch, Profile Config & Remove */}
-                      <div className="max-h-[260px] overflow-y-auto space-y-1.5 pr-1">
+                      {/* Flat Model Rows + Inline Expandable Context & Reasoning Drawer */}
+                      <div className="divide-y divide-white/[0.06]">
                         {selectedProvider.models.length === 0 ? (
-                          <div className="py-6 text-center text-[12px] text-ag-muted">
+                          <div className="py-8 text-center text-[12px] text-ag-muted">
                             {t(locale, 'noModelsFound')}
                           </div>
                         ) : (
                           selectedProvider.models.map((entry) => {
-                            const isEditing = editingProfileModel === entry.id
-                            return (
-                              <div
-                                key={entry.id}
-                                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-[10px] border transition ${
-                                  isEditing
-                                    ? 'bg-white/[0.08] border-white/20'
-                                    : 'bg-ag-bg/70 border-white/[0.06]'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2 min-w-0 flex-1">
-                                  <VendorIcon
-                                    modelId={entry.id}
-                                    isImage={entry.kind === 'image'}
-                                    className="w-3.5 h-3.5"
-                                  />
-                                  <span
-                                    className={`text-[12.5px] truncate ${
-                                      entry.enabled ? 'text-white' : 'text-ag-muted line-through'
-                                    }`}
-                                  >
-                                    {entry.id}
-                                  </span>
-                                  <select
-                                    value={entry.kind}
-                                    onChange={(e) => {
-                                      const nextKind = e.target.value as ProviderModelEntry['kind']
-                                      updateSelectedProvider((p) => ({
-                                        ...p,
-                                        models: p.models.map((m) =>
-                                          m.id === entry.id ? { ...m, kind: nextKind } : m
-                                        )
-                                      }))
-                                    }}
-                                    className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10.5px] text-ag-secondary border border-white/[0.06]"
-                                  >
-                                    <option value="text">{t(locale, 'providerAddModelKindText')}</option>
-                                    <option value="image">{t(locale, 'providerAddModelKindImage')}</option>
-                                    <option value="both">{t(locale, 'providerAddModelKindBoth')}</option>
-                                  </select>
-                                </div>
+                            const canConfigure = entry.kind !== 'image'
+                            const isExpanded = canConfigure && expandedModelId === entry.id
+                            const profile = isExpanded
+                              ? resolveModelProfile(entry.id, modelProfiles)
+                              : null
 
-                                <div className="flex items-center gap-2 shrink-0">
-                                  {entry.kind !== 'image' && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setEditingProfileModel((cur) =>
+                            return (
+                              <div key={entry.id} className="py-2">
+                                <div className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:bg-white/[0.03] transition">
+                                  <div
+                                    onClick={() => {
+                                      if (canConfigure) {
+                                        setExpandedModelId((cur) =>
                                           cur === entry.id ? '' : entry.id
                                         )
                                       }
-                                      className={`p-1 rounded-md transition ${
-                                        isEditing
-                                          ? 'bg-white/[0.14] text-white'
-                                          : 'text-ag-muted hover:text-white hover:bg-white/[0.06]'
-                                      }`}
-                                      title={t(locale, 'modelMgmtTitle')}
-                                    >
-                                      <SlidersHorizontal className="w-3.5 h-3.5" />
-                                    </button>
-                                  )}
-
-                                  {/* Item #14: Per-model manual enable/disable switch */}
-                                  <ToggleSwitch
-                                    size="sm"
-                                    checked={entry.enabled}
-                                    onChange={(val) =>
-                                      updateSelectedProvider((p) => ({
-                                        ...p,
-                                        models: p.models.map((m) =>
-                                          m.id === entry.id ? { ...m, enabled: val } : m
-                                        )
-                                      }))
-                                    }
-                                  />
-
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      updateSelectedProvider((p) => ({
-                                        ...p,
-                                        models: p.models.filter((m) => m.id !== entry.id)
-                                      }))
-                                      if (editingProfileModel === entry.id) {
-                                        setEditingProfileModel('')
-                                      }
                                     }}
-                                    className="p-1 text-ag-muted hover:text-red-400 transition"
-                                    title={t(locale, 'delete')}
+                                    className={`flex items-center gap-2.5 min-w-0 flex-1 ${
+                                      canConfigure ? 'cursor-pointer' : ''
+                                    }`}
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
+                                    <VendorIcon
+                                      modelId={entry.id}
+                                      isImage={entry.kind === 'image'}
+                                      className="w-3.5 h-3.5"
+                                    />
+                                    <span
+                                      className={`text-[13px] truncate ${
+                                        entry.enabled ? 'text-white' : 'text-ag-muted line-through'
+                                      }`}
+                                    >
+                                      {entry.id}
+                                    </span>
+                                    <select
+                                      value={entry.kind}
+                                      onClick={(e) => e.stopPropagation()}
+                                      onChange={(e) => {
+                                        const nextKind = e.target
+                                          .value as ProviderModelEntry['kind']
+                                        updateSelectedProvider((p) => ({
+                                          ...p,
+                                          models: p.models.map((m) =>
+                                            m.id === entry.id ? { ...m, kind: nextKind } : m
+                                          )
+                                        }))
+                                        if (nextKind === 'image' && expandedModelId === entry.id) {
+                                          setExpandedModelId('')
+                                        }
+                                      }}
+                                      className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10.5px] text-ag-secondary border border-white/[0.06]"
+                                    >
+                                      <option value="text">
+                                        {t(locale, 'providerAddModelKindText')}
+                                      </option>
+                                      <option value="image">
+                                        {t(locale, 'providerAddModelKindImage')}
+                                      </option>
+                                      <option value="both">
+                                        {t(locale, 'providerAddModelKindBoth')}
+                                      </option>
+                                    </select>
+                                  </div>
+
+                                  <div className="flex items-center gap-2.5 shrink-0">
+                                    {canConfigure && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedModelId((cur) =>
+                                            cur === entry.id ? '' : entry.id
+                                          )
+                                        }
+                                        className={`p-1 rounded-md transition ${
+                                          isExpanded
+                                            ? 'bg-white/[0.14] text-white'
+                                            : 'text-ag-muted hover:text-white hover:bg-white/[0.06]'
+                                        }`}
+                                        title={t(locale, 'modelMgmtTitle')}
+                                      >
+                                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+
+                                    <ToggleSwitch
+                                      size="sm"
+                                      checked={entry.enabled}
+                                      onChange={(val) =>
+                                        updateSelectedProvider((p) => ({
+                                          ...p,
+                                          models: p.models.map((m) =>
+                                            m.id === entry.id ? { ...m, enabled: val } : m
+                                          )
+                                        }))
+                                      }
+                                    />
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        updateSelectedProvider((p) => ({
+                                          ...p,
+                                          models: p.models.filter((m) => m.id !== entry.id)
+                                        }))
+                                        if (expandedModelId === entry.id) setExpandedModelId('')
+                                      }}
+                                      className="p-1 text-ag-muted hover:text-red-400 transition"
+                                      title={t(locale, 'delete')}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
                                 </div>
+
+                                {/* Click-to-open Inline Context & Reasoning Settings Panel + Dedicated Save Button */}
+                                {isExpanded && profile && (
+                                  <div className="mt-2 mb-1 rounded-[12px] bg-[#13141a] border border-white/[0.09] p-4 space-y-4 animate-ag-fade-up">
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                      <div className="space-y-2">
+                                        <label className="block text-[12px] text-ag-secondary">
+                                          {t(locale, 'contextLengthLabel')} (tokens)
+                                        </label>
+                                        <NumberInput
+                                          value={profile.contextLength}
+                                          min={1024}
+                                          step={4096}
+                                          onChange={(val) =>
+                                            updateModelProfileById(entry.id, (p) => ({
+                                              ...p,
+                                              contextLength: Math.max(1024, val || 128_000)
+                                            }))
+                                          }
+                                          className="w-full"
+                                        />
+                                        <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                                          {CONTEXT_LENGTH_PRESETS.map((preset) => (
+                                            <button
+                                              key={preset.label}
+                                              type="button"
+                                              onClick={() =>
+                                                updateModelProfileById(entry.id, (p) => ({
+                                                  ...p,
+                                                  contextLength: preset.value
+                                                }))
+                                              }
+                                              className={`px-2 py-0.5 rounded text-[11px] transition ${
+                                                profile.contextLength === preset.value
+                                                  ? 'bg-white text-[#09090b] font-medium'
+                                                  : 'bg-white/[0.06] hover:bg-white/[0.12] text-ag-secondary hover:text-white'
+                                              }`}
+                                            >
+                                              {preset.label}
+                                            </button>
+                                          ))}
+                                        </div>
+                                      </div>
+
+                                      <div className="space-y-2">
+                                        <label className="block text-[12px] text-ag-secondary">
+                                          {t(locale, 'maxOutputLengthLabel')} (tokens)
+                                        </label>
+                                        <NumberInput
+                                          value={profile.maxOutputTokens}
+                                          min={256}
+                                          step={1024}
+                                          onChange={(val) =>
+                                            updateModelProfileById(entry.id, (p) => ({
+                                              ...p,
+                                              maxOutputTokens: Math.max(256, val || 16_384)
+                                            }))
+                                          }
+                                          className="w-full"
+                                        />
+                                        <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                                          {MAX_OUTPUT_PRESETS.map((preset) => (
+                                            <button
+                                              key={preset.label}
+                                              type="button"
+                                              onClick={() =>
+                                                updateModelProfileById(entry.id, (p) => ({
+                                                  ...p,
+                                                  maxOutputTokens: preset.value
+                                                }))
+                                              }
+                                              className={`px-2 py-0.5 rounded text-[11px] transition ${
+                                                profile.maxOutputTokens === preset.value
+                                                  ? 'bg-white text-[#09090b] font-medium'
+                                                  : 'bg-white/[0.06] hover:bg-white/[0.12] text-ag-secondary hover:text-white'
+                                              }`}
+                                            >
+                                              {preset.label}
+                                            </button>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    <div className="pt-3 border-t border-white/[0.07] space-y-3">
+                                      <div className="flex items-center justify-between">
+                                        <span className="text-[12.5px] text-white">
+                                          {t(locale, 'supportsReasoningLabel')}
+                                        </span>
+                                        <ToggleSwitch
+                                          size="sm"
+                                          checked={profile.supportsReasoning}
+                                          onChange={(val) =>
+                                            updateModelProfileById(entry.id, (p) => ({
+                                              ...p,
+                                              supportsReasoning: val
+                                            }))
+                                          }
+                                        />
+                                      </div>
+
+                                      {profile.supportsReasoning && (
+                                        <div className="space-y-2">
+                                          <div className="flex items-center justify-between">
+                                            <span className="text-[12px] text-ag-secondary">
+                                              {t(locale, 'reasoningTiersLabel')}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                updateModelProfileById(entry.id, (p) => ({
+                                                  ...p,
+                                                  reasoningLevels: [
+                                                    ...p.reasoningLevels,
+                                                    {
+                                                      id: `tier_${Date.now()}`,
+                                                      label: 'Extra High',
+                                                      apiValue: 'xhigh'
+                                                    }
+                                                  ]
+                                                }))
+                                              }
+                                              className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1 transition"
+                                            >
+                                              <Plus className="w-3 h-3" />
+                                              <span>{t(locale, 'reasoningTierAdd')}</span>
+                                            </button>
+                                          </div>
+
+                                          <div className="space-y-1.5">
+                                            {profile.reasoningLevels.map((lvl, idx) => (
+                                              <div
+                                                key={lvl.id}
+                                                className="grid grid-cols-12 gap-2 items-center"
+                                              >
+                                                <input
+                                                  type="text"
+                                                  value={lvl.label}
+                                                  onChange={(e) =>
+                                                    updateModelProfileById(entry.id, (p) => {
+                                                      const next = [...p.reasoningLevels]
+                                                      next[idx] = {
+                                                        ...next[idx],
+                                                        label: e.target.value
+                                                      }
+                                                      return { ...p, reasoningLevels: next }
+                                                    })
+                                                  }
+                                                  className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                                                />
+                                                <input
+                                                  type="text"
+                                                  value={lvl.apiValue}
+                                                  onChange={(e) =>
+                                                    updateModelProfileById(entry.id, (p) => {
+                                                      const next = [...p.reasoningLevels]
+                                                      next[idx] = {
+                                                        ...next[idx],
+                                                        apiValue: e.target.value
+                                                      }
+                                                      return { ...p, reasoningLevels: next }
+                                                    })
+                                                  }
+                                                  className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono"
+                                                />
+                                                <button
+                                                  type="button"
+                                                  disabled={profile.reasoningLevels.length <= 1}
+                                                  onClick={() =>
+                                                    updateModelProfileById(entry.id, (p) => ({
+                                                      ...p,
+                                                      reasoningLevels: p.reasoningLevels.filter(
+                                                        (_, i) => i !== idx
+                                                      )
+                                                    }))
+                                                  }
+                                                  className="col-span-1 p-1.5 rounded-lg text-ag-muted hover:text-red-400 hover:bg-white/[0.06] disabled:opacity-25 flex justify-center"
+                                                >
+                                                  <Trash2 className="w-3.5 h-3.5" />
+                                                </button>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <div className="pt-2 flex justify-end">
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleSaveModelProfile(entry.id)}
+                                        className="px-3.5 py-1.5 rounded-lg bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1.5 transition"
+                                      >
+                                        <Save className="w-3.5 h-3.5" />
+                                        <span>{t(locale, 'saveBtn')}</span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             )
                           })
                         )}
                       </div>
-                    </ConcentricSection>
-
-                    {/* Selected Model Parameter Profile Editor */}
-                    {activeProfile && (
-                      <ConcentricSection>
-                        <div className="flex items-center gap-2.5 pb-2 border-b border-white/[0.07]">
-                          <VendorIcon modelId={activeProfile.modelId} className="w-4 h-4" />
-                          <span className="text-[13px] font-medium text-white">
-                            {activeProfile.modelId}
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          <div className="space-y-2">
-                            <label className="block text-[12px] text-ag-secondary">
-                              {t(locale, 'contextLengthLabel')} (tokens)
-                            </label>
-                            <NumberInput
-                              value={activeProfile.contextLength}
-                              min={1024}
-                              step={4096}
-                              onChange={(val) =>
-                                updateActiveProfile((p) => ({
-                                  ...p,
-                                  contextLength: Math.max(1024, val || 128_000)
-                                }))
-                              }
-                              className="w-full"
-                            />
-                            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                              {CONTEXT_LENGTH_PRESETS.map((preset) => (
-                                <button
-                                  key={preset.label}
-                                  type="button"
-                                  onClick={() =>
-                                    updateActiveProfile((p) => ({
-                                      ...p,
-                                      contextLength: preset.value
-                                    }))
-                                  }
-                                  className={`px-2 py-0.5 rounded text-[11px] transition ${
-                                    activeProfile.contextLength === preset.value
-                                      ? 'bg-white text-[#09090b] font-medium'
-                                      : 'bg-white/[0.06] hover:bg-white/[0.12] text-ag-secondary hover:text-white'
-                                  }`}
-                                >
-                                  {preset.label}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="space-y-2">
-                            <label className="block text-[12px] text-ag-secondary">
-                              {t(locale, 'maxOutputLengthLabel')} (tokens)
-                            </label>
-                            <NumberInput
-                              value={activeProfile.maxOutputTokens}
-                              min={256}
-                              step={1024}
-                              onChange={(val) =>
-                                updateActiveProfile((p) => ({
-                                  ...p,
-                                  maxOutputTokens: Math.max(256, val || 16_384)
-                                }))
-                              }
-                              className="w-full"
-                            />
-                            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                              {MAX_OUTPUT_PRESETS.map((preset) => (
-                                <button
-                                  key={preset.label}
-                                  type="button"
-                                  onClick={() =>
-                                    updateActiveProfile((p) => ({
-                                      ...p,
-                                      maxOutputTokens: preset.value
-                                    }))
-                                  }
-                                  className={`px-2 py-0.5 rounded text-[11px] transition ${
-                                    activeProfile.maxOutputTokens === preset.value
-                                      ? 'bg-white text-[#09090b] font-medium'
-                                      : 'bg-white/[0.06] hover:bg-white/[0.12] text-ag-secondary hover:text-white'
-                                  }`}
-                                >
-                                  {preset.label}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="pt-3 border-t border-white/[0.07] space-y-3">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[13px] text-white">
-                              {t(locale, 'supportsReasoningLabel')}
-                            </span>
-                            <ToggleSwitch
-                              checked={activeProfile.supportsReasoning}
-                              onChange={(val) =>
-                                updateActiveProfile((p) => ({ ...p, supportsReasoning: val }))
-                              }
-                            />
-                          </div>
-
-                          {activeProfile.supportsReasoning && (
-                            <div className="space-y-2.5">
-                              <div className="flex items-center justify-between">
-                                <span className="text-[12px] text-ag-secondary">
-                                  {t(locale, 'reasoningTiersLabel')}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateActiveProfile((p) => ({
-                                      ...p,
-                                      reasoningLevels: [
-                                        ...p.reasoningLevels,
-                                        {
-                                          id: `tier_${Date.now()}`,
-                                          label: 'Extra High',
-                                          apiValue: 'xhigh'
-                                        }
-                                      ]
-                                    }))
-                                  }
-                                  className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1 transition"
-                                >
-                                  <Plus className="w-3 h-3" />
-                                  <span>{t(locale, 'reasoningTierAdd')}</span>
-                                </button>
-                              </div>
-
-                              <div className="space-y-1.5">
-                                {activeProfile.reasoningLevels.map((lvl, idx) => (
-                                  <div
-                                    key={lvl.id}
-                                    className="grid grid-cols-12 gap-2 items-center"
-                                  >
-                                    <input
-                                      type="text"
-                                      value={lvl.label}
-                                      onChange={(e) =>
-                                        updateActiveProfile((p) => {
-                                          const next = [...p.reasoningLevels]
-                                          next[idx] = { ...next[idx], label: e.target.value }
-                                          return { ...p, reasoningLevels: next }
-                                        })
-                                      }
-                                      className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12.5px] text-white"
-                                    />
-                                    <input
-                                      type="text"
-                                      value={lvl.apiValue}
-                                      onChange={(e) =>
-                                        updateActiveProfile((p) => {
-                                          const next = [...p.reasoningLevels]
-                                          next[idx] = { ...next[idx], apiValue: e.target.value }
-                                          return { ...p, reasoningLevels: next }
-                                        })
-                                      }
-                                      className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12.5px] text-white font-mono"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={activeProfile.reasoningLevels.length <= 1}
-                                      onClick={() =>
-                                        updateActiveProfile((p) => ({
-                                          ...p,
-                                          reasoningLevels: p.reasoningLevels.filter(
-                                            (_, i) => i !== idx
-                                          )
-                                        }))
-                                      }
-                                      className="col-span-1 p-1.5 rounded-lg text-ag-muted hover:text-red-400 hover:bg-white/[0.06] disabled:opacity-25 flex justify-center"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      </ConcentricSection>
-                    )}
+                    </section>
                   </>
                 )}
               </>
             )}
 
-            {/* TAB 3: MCP工具 (Items #20 & #21) */}
+            {/* TAB 3: MCP工具 (Item #3: Identical inline expandable row + drawer style as Model rows) */}
             {tab === 'mcp' && (
               <>
-                <ConcentricSection>
+                <section className="space-y-3">
                   <div className="flex items-start justify-between gap-4">
                     <div className="space-y-1">
-                      <div className="flex items-center gap-2 text-[13.5px] font-medium text-white">
-                        <Wand2 className="w-4 h-4 text-ag-accent" />
+                      <div className="flex items-center gap-2 text-[14px] font-medium text-white">
+                        <Wand2 className="w-4 h-4 text-ag-secondary" />
                         <span>{t(locale, 'adobeToolsSection')}</span>
                       </div>
                       <p className="text-[12px] text-ag-muted">{t(locale, 'adobeToolsDesc')}</p>
@@ -1259,13 +1344,11 @@ export const SettingsView: React.FC = () => {
                       </span>
                     ))}
                   </div>
-                </ConcentricSection>
+                </section>
 
-                <ConcentricSection>
+                <section className="space-y-4">
                   <div className="flex items-center justify-between gap-3 flex-wrap">
-                    <div className="text-[13.5px] font-medium text-white">
-                      {t(locale, 'mcpTitle')}
-                    </div>
+                    <h2 className="text-[14px] font-medium text-white">{t(locale, 'mcpTitle')}</h2>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
@@ -1292,410 +1375,433 @@ export const SettingsView: React.FC = () => {
                   </div>
 
                   {mcpServers.length === 0 ? (
-                    <div className="py-8 text-center text-[12.5px] text-ag-muted border border-dashed border-white/[0.08] rounded-xl">
+                    <div className="py-8 text-center text-[12.5px] text-ag-muted">
                       {t(locale, 'mcpNoServers')}
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                      <div className="lg:col-span-4 space-y-1.5">
-                        {mcpServers.map((srv) => {
-                          const rt = mcpStates[srv.id]
-                          const selected = srv.id === selectedMcpId
-                          return (
-                            <div
-                              key={srv.id}
-                              onClick={() => setSelectedMcpId(srv.id)}
-                              className={`p-2.5 rounded-[10px] border cursor-pointer transition flex items-center justify-between gap-2 ${
-                                selected
-                                  ? 'bg-white/[0.08] border-white/[0.18] text-white'
-                                  : 'bg-ag-bg/70 border-white/[0.06] text-ag-secondary hover:bg-white/[0.04]'
-                              }`}
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  <span
-                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                      rt?.connected
-                                        ? 'bg-emerald-400'
-                                        : rt?.error
-                                          ? 'bg-red-400'
-                                          : 'bg-ag-muted'
-                                    }`}
-                                  />
-                                  <span className="text-[12.5px] font-medium truncate">
-                                    {srv.displayName || srv.name}
+                    <div className="divide-y divide-white/[0.06]">
+                      {mcpServers.map((srv) => {
+                        const rt = mcpStates[srv.id]
+                        const isExpanded = expandedMcpId === srv.id
+                        const previewCmd = isExpanded
+                          ? buildShellPreviewCommand(srv, defaultPlatformShell)
+                          : ''
+
+                        return (
+                          <div key={srv.id} className="py-2">
+                            <div className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:bg-white/[0.03] transition">
+                              <div
+                                onClick={() =>
+                                  setExpandedMcpId((cur) => (cur === srv.id ? '' : srv.id))
+                                }
+                                className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer"
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                    rt?.connected
+                                      ? 'bg-emerald-400'
+                                      : rt?.error
+                                        ? 'bg-red-400'
+                                        : 'bg-ag-muted'
+                                  }`}
+                                />
+                                <span
+                                  className={`text-[13px] truncate ${
+                                    srv.enabled ? 'text-white' : 'text-ag-muted line-through'
+                                  }`}
+                                >
+                                  {srv.displayName || srv.name}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10.5px] text-ag-secondary border border-white/[0.06] uppercase shrink-0">
+                                  {srv.source}
+                                </span>
+                                <span className="text-[11px] text-ag-muted font-mono shrink-0">
+                                  {srv.terminalShell || defaultPlatformShell}
+                                </span>
+                                {rt?.connected && (
+                                  <span className="text-[11px] text-emerald-300/90 shrink-0">
+                                    · {rt.tools.length} tools
                                   </span>
-                                </div>
-                                <div className="flex items-center gap-1.5 mt-0.5 text-[10.5px] text-ag-muted">
-                                  <span className="uppercase">{srv.source}</span>
-                                  <span>· {srv.terminalShell || defaultPlatformShell}</span>
-                                  {rt?.connected && <span>· {rt.tools.length} tools</span>}
-                                </div>
+                                )}
                               </div>
 
-                              <div
-                                className="flex items-center gap-1.5 shrink-0"
-                                onClick={(e) => e.stopPropagation()}
-                              >
+                              <div className="flex items-center gap-2.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedMcpId((cur) => (cur === srv.id ? '' : srv.id))
+                                  }
+                                  className={`p-1 rounded-md transition ${
+                                    isExpanded
+                                      ? 'bg-white/[0.14] text-white'
+                                      : 'text-ag-muted hover:text-white hover:bg-white/[0.06]'
+                                  }`}
+                                  title={t(locale, 'mcpTitle')}
+                                >
+                                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                                </button>
+
                                 <ToggleSwitch
                                   size="sm"
                                   checked={srv.enabled}
                                   onChange={(val) =>
-                                    setMcpServers((prev) =>
-                                      prev.map((x) =>
-                                        x.id === srv.id ? { ...x, enabled: val } : x
-                                      )
-                                    )
+                                    updateMcpById(srv.id, (x) => ({ ...x, enabled: val }))
                                   }
                                 />
+
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteMcp(srv.id)}
                                   className="p-1 text-ag-muted hover:text-red-400 transition"
+                                  title={t(locale, 'delete')}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             </div>
-                          )
-                        })}
-                      </div>
 
-                      {selectedMcp && (
-                        <div className="lg:col-span-8 space-y-3.5 border-t lg:border-t-0 lg:border-l border-white/[0.07] pt-4 lg:pt-0 lg:pl-4">
-                          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                            <div>
-                              <label className="block text-[11.5px] text-ag-secondary mb-1">
-                                {t(locale, 'mcpServerName')}
-                              </label>
-                              <input
-                                type="text"
-                                value={selectedMcp.displayName || selectedMcp.name}
-                                onChange={(e) =>
-                                  updateSelectedMcp((s) => ({
-                                    ...s,
-                                    name: e.target.value,
-                                    displayName: e.target.value
-                                  }))
-                                }
-                                className="w-full px-3 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[11.5px] text-ag-secondary mb-1">
-                                {t(locale, 'mcpCommandLabel')}
-                              </label>
-                              <input
-                                type="text"
-                                value={selectedMcp.command}
-                                onChange={(e) =>
-                                  updateSelectedMcp((s) => ({ ...s, command: e.target.value }))
-                                }
-                                placeholder="npx / node / python / uvx"
-                                className="w-full px-3 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white font-mono"
-                              />
-                            </div>
-                            {/* Item #21: Per-MCP terminal selector */}
-                            <div>
-                              <label className="block text-[11.5px] text-ag-secondary mb-1">
-                                {t(locale, 'mcpTerminalLabel')}
-                              </label>
-                              <select
-                                value={selectedMcp.terminalShell || defaultPlatformShell}
-                                onChange={(e) =>
-                                  updateSelectedMcp((s) => ({
-                                    ...s,
-                                    terminalShell: e.target.value as McpTerminalShell
-                                  }))
-                                }
-                                className="w-full px-3 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white font-mono"
-                              >
-                                {availableShells.map((sh) => (
-                                  <option key={sh} value={sh}>
-                                    {sh}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          </div>
-
-                          {selectedMcp.userConfigSchema &&
-                            selectedMcp.userConfigSchema.length > 0 && (
-                              <div className="space-y-2 pt-2 border-t border-white/[0.06]">
-                                <div className="text-[12px] font-medium text-ag-text">
-                                  {t(locale, 'mcpUserConfigLabel')}
-                                </div>
-                                {selectedMcp.userConfigSchema.map((field) => (
-                                  <div key={field.key} className="space-y-1">
-                                    <label className="block text-[11.5px] text-ag-secondary">
-                                      {field.title}
-                                      {field.required && (
-                                        <span className="text-red-400 ml-1">*</span>
-                                      )}
+                            {/* Identical click-to-open inline panel + dedicated Save button */}
+                            {isExpanded && (
+                              <div className="mt-2 mb-1 rounded-[12px] bg-[#13141a] border border-white/[0.09] p-4 space-y-4 animate-ag-fade-up">
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                  <div>
+                                    <label className="block text-[11.5px] text-ag-secondary mb-1">
+                                      {t(locale, 'mcpServerName')}
                                     </label>
                                     <input
-                                      type={field.sensitive ? 'password' : 'text'}
-                                      value={selectedMcp.userConfigValues?.[field.key] ?? ''}
+                                      type="text"
+                                      value={srv.displayName || srv.name}
                                       onChange={(e) =>
-                                        updateSelectedMcp((s) => ({
+                                        updateMcpById(srv.id, (s) => ({
                                           ...s,
-                                          userConfigValues: {
-                                            ...(s.userConfigValues || {}),
-                                            [field.key]: e.target.value
-                                          }
+                                          name: e.target.value,
+                                          displayName: e.target.value
                                         }))
                                       }
-                                      placeholder={field.description || field.defaultValue || ''}
                                       className="w-full px-3 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white"
                                     />
                                   </div>
-                                ))}
-                              </div>
-                            )}
-
-                          {/* Options / Args split into TWO input boxes */}
-                          <div className="space-y-2 pt-2 border-t border-white/[0.06]">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[12px] font-medium text-ag-text">
-                                {t(locale, 'mcpArgsLabel')}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateSelectedMcp((s) => ({
-                                    ...s,
-                                    args: [
-                                      ...s.args,
-                                      {
-                                        id: `arg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                                        option: '',
-                                        value: ''
+                                  <div>
+                                    <label className="block text-[11.5px] text-ag-secondary mb-1">
+                                      {t(locale, 'mcpCommandLabel')}
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={srv.command}
+                                      onChange={(e) =>
+                                        updateMcpById(srv.id, (s) => ({
+                                          ...s,
+                                          command: e.target.value
+                                        }))
                                       }
-                                    ]
-                                  }))
-                                }
-                                className="px-2 py-1 rounded-md bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
-                              >
-                                <Plus className="w-3 h-3" />
-                                <span>{t(locale, 'mcpAddArg')}</span>
-                              </button>
-                            </div>
-                            {selectedMcp.args.map((arg, idx) => (
-                              <div key={arg.id} className="grid grid-cols-12 gap-2 items-center">
-                                <input
-                                  type="text"
-                                  value={arg.option}
-                                  onChange={(e) =>
-                                    updateSelectedMcp((s) => {
-                                      const next = [...s.args]
-                                      next[idx] = { ...next[idx], option: e.target.value }
-                                      return { ...s, args: next }
-                                    })
-                                  }
-                                  placeholder={t(locale, 'mcpArgOptionPlaceholder')}
-                                  className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono placeholder:text-ag-muted"
-                                />
-                                <input
-                                  type="text"
-                                  value={arg.value}
-                                  onChange={(e) =>
-                                    updateSelectedMcp((s) => {
-                                      const next = [...s.args]
-                                      next[idx] = { ...next[idx], value: e.target.value }
-                                      return { ...s, args: next }
-                                    })
-                                  }
-                                  placeholder={t(locale, 'mcpArgValuePlaceholder')}
-                                  className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono placeholder:text-ag-muted"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateSelectedMcp((s) => ({
-                                      ...s,
-                                      args: s.args.filter((_, i) => i !== idx)
-                                    }))
-                                  }
-                                  className="col-span-1 p-1 text-ag-muted hover:text-red-400 flex justify-center"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-
-                          {/* Env Vars */}
-                          <div className="space-y-2 pt-2 border-t border-white/[0.06]">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[12px] font-medium text-ag-text">
-                                {t(locale, 'mcpEnvLabel')}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateSelectedMcp((s) => ({
-                                    ...s,
-                                    env: [
-                                      ...s.env,
-                                      {
-                                        id: `env_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                                        key: '',
-                                        value: ''
+                                      placeholder="npx / node / python / uvx"
+                                      className="w-full px-3 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white font-mono"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[11.5px] text-ag-secondary mb-1">
+                                      {t(locale, 'mcpTerminalLabel')}
+                                    </label>
+                                    <select
+                                      value={srv.terminalShell || defaultPlatformShell}
+                                      onChange={(e) =>
+                                        updateMcpById(srv.id, (s) => ({
+                                          ...s,
+                                          terminalShell: e.target.value as McpTerminalShell
+                                        }))
                                       }
-                                    ]
-                                  }))
-                                }
-                                className="px-2 py-1 rounded-md bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
-                              >
-                                <Plus className="w-3 h-3" />
-                                <span>{t(locale, 'mcpAddEnv')}</span>
-                              </button>
-                            </div>
-                            {selectedMcp.env.map((pair, idx) => (
-                              <div key={pair.id} className="grid grid-cols-12 gap-2 items-center">
-                                <input
-                                  type="text"
-                                  value={pair.key}
-                                  onChange={(e) =>
-                                    updateSelectedMcp((s) => {
-                                      const next = [...s.env]
-                                      next[idx] = { ...next[idx], key: e.target.value }
-                                      return { ...s, env: next }
-                                    })
-                                  }
-                                  placeholder={t(locale, 'mcpEnvKeyPlaceholder')}
-                                  className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono placeholder:text-ag-muted"
-                                />
-                                <input
-                                  type="text"
-                                  value={pair.value}
-                                  onChange={(e) =>
-                                    updateSelectedMcp((s) => {
-                                      const next = [...s.env]
-                                      next[idx] = { ...next[idx], value: e.target.value }
-                                      return { ...s, env: next }
-                                    })
-                                  }
-                                  placeholder={t(locale, 'mcpEnvValuePlaceholder')}
-                                  className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono placeholder:text-ag-muted"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateSelectedMcp((s) => ({
-                                      ...s,
-                                      env: s.env.filter((_, i) => i !== idx)
-                                    }))
-                                  }
-                                  className="col-span-1 p-1 text-ag-muted hover:text-red-400 flex justify-center"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
+                                      className="w-full px-3 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white font-mono"
+                                    >
+                                      {availableShells.map((sh) => (
+                                        <option key={sh} value={sh}>
+                                          {sh}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                </div>
 
-                          {/* Item #21: Read-only Startup Command Preview matching selected shell */}
-                          <div className="space-y-1.5 pt-2 border-t border-white/[0.06]">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[12px] font-medium text-ag-text">
-                                {t(locale, 'mcpPwshPreviewLabel')}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleCopyCmd(
-                                    buildShellPreviewCommand(selectedMcp, defaultPlatformShell)
-                                  )
-                                }
-                                className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-ag-secondary hover:text-white flex items-center gap-1"
-                              >
-                                {copiedCmd ? (
-                                  <Check className="w-3 h-3 text-emerald-400" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
+                                {srv.userConfigSchema && srv.userConfigSchema.length > 0 && (
+                                  <div className="space-y-2 pt-3 border-t border-white/[0.07]">
+                                    <div className="text-[12px] font-medium text-ag-text">
+                                      {t(locale, 'mcpUserConfigLabel')}
+                                    </div>
+                                    {srv.userConfigSchema.map((field) => (
+                                      <div key={field.key} className="space-y-1">
+                                        <label className="block text-[11.5px] text-ag-secondary">
+                                          {field.title}
+                                          {field.required && (
+                                            <span className="text-red-400 ml-1">*</span>
+                                          )}
+                                        </label>
+                                        <input
+                                          type={field.sensitive ? 'password' : 'text'}
+                                          value={srv.userConfigValues?.[field.key] ?? ''}
+                                          onChange={(e) =>
+                                            updateMcpById(srv.id, (s) => ({
+                                              ...s,
+                                              userConfigValues: {
+                                                ...(s.userConfigValues || {}),
+                                                [field.key]: e.target.value
+                                              }
+                                            }))
+                                          }
+                                          placeholder={
+                                            field.description || field.defaultValue || ''
+                                          }
+                                          className="w-full px-3 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white"
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
                                 )}
-                                <span>{t(locale, 'copy')}</span>
-                              </button>
-                            </div>
-                            <textarea
-                              readOnly
-                              rows={Math.min(
-                                6,
-                                Math.max(
-                                  2,
-                                  buildShellPreviewCommand(selectedMcp, defaultPlatformShell).split(
-                                    '\n'
-                                  ).length
-                                )
-                              )}
-                              value={buildShellPreviewCommand(selectedMcp, defaultPlatformShell)}
-                              className="w-full px-3 py-2 rounded-[10px] bg-[#09090c] border border-white/[0.08] text-[11.5px] font-mono text-[#a8c7fa] focus:outline-none select-text resize-none cursor-default"
-                            />
-                          </div>
 
-                          <div className="flex items-center justify-between gap-3 pt-1 flex-wrap">
-                            <button
-                              type="button"
-                              disabled={testingMcpId === selectedMcp.id}
-                              onClick={() => handleTestMcp(selectedMcp)}
-                              className="px-3.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[12px] text-white flex items-center gap-1.5 transition"
-                            >
-                              {testingMcpId === selectedMcp.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <RefreshCw className="w-3.5 h-3.5" />
-                              )}
-                              <span>
-                                {testingMcpId === selectedMcp.id
-                                  ? t(locale, 'mcpTesting')
-                                  : t(locale, 'mcpTestBtn')}
-                              </span>
-                            </button>
+                                <div className="space-y-2 pt-3 border-t border-white/[0.07]">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[12px] font-medium text-ag-text">
+                                      {t(locale, 'mcpArgsLabel')}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateMcpById(srv.id, (s) => ({
+                                          ...s,
+                                          args: [
+                                            ...s.args,
+                                            {
+                                              id: `arg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                                              option: '',
+                                              value: ''
+                                            }
+                                          ]
+                                        }))
+                                      }
+                                      className="px-2 py-1 rounded-md bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                      <span>{t(locale, 'mcpAddArg')}</span>
+                                    </button>
+                                  </div>
+                                  {srv.args.map((arg, idx) => (
+                                    <div
+                                      key={arg.id}
+                                      className="grid grid-cols-12 gap-2 items-center"
+                                    >
+                                      <input
+                                        type="text"
+                                        value={arg.option}
+                                        onChange={(e) =>
+                                          updateMcpById(srv.id, (s) => {
+                                            const next = [...s.args]
+                                            next[idx] = { ...next[idx], option: e.target.value }
+                                            return { ...s, args: next }
+                                          })
+                                        }
+                                        placeholder={t(locale, 'mcpArgOptionPlaceholder')}
+                                        className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono placeholder:text-ag-muted"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={arg.value}
+                                        onChange={(e) =>
+                                          updateMcpById(srv.id, (s) => {
+                                            const next = [...s.args]
+                                            next[idx] = { ...next[idx], value: e.target.value }
+                                            return { ...s, args: next }
+                                          })
+                                        }
+                                        placeholder={t(locale, 'mcpArgValuePlaceholder')}
+                                        className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono placeholder:text-ag-muted"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateMcpById(srv.id, (s) => ({
+                                            ...s,
+                                            args: s.args.filter((_, i) => i !== idx)
+                                          }))
+                                        }
+                                        className="col-span-1 p-1 text-ag-muted hover:text-red-400 flex justify-center"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
 
-                            {mcpStates[selectedMcp.id] && (
-                              <span
-                                className={`text-[12px] ${
-                                  mcpStates[selectedMcp.id].connected
-                                    ? 'text-emerald-300'
-                                    : 'text-red-300'
-                                }`}
-                              >
-                                {mcpStates[selectedMcp.id].connected
-                                  ? t(locale, 'mcpConnectedTools', {
-                                      count: mcpStates[selectedMcp.id].tools.length
-                                    })
-                                  : mcpStates[selectedMcp.id].error || t(locale, 'mcpDisconnected')}
-                              </span>
+                                <div className="space-y-2 pt-3 border-t border-white/[0.07]">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[12px] font-medium text-ag-text">
+                                      {t(locale, 'mcpEnvLabel')}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateMcpById(srv.id, (s) => ({
+                                          ...s,
+                                          env: [
+                                            ...s.env,
+                                            {
+                                              id: `env_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                                              key: '',
+                                              value: ''
+                                            }
+                                          ]
+                                        }))
+                                      }
+                                      className="px-2 py-1 rounded-md bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                      <span>{t(locale, 'mcpAddEnv')}</span>
+                                    </button>
+                                  </div>
+                                  {srv.env.map((pair, idx) => (
+                                    <div
+                                      key={pair.id}
+                                      className="grid grid-cols-12 gap-2 items-center"
+                                    >
+                                      <input
+                                        type="text"
+                                        value={pair.key}
+                                        onChange={(e) =>
+                                          updateMcpById(srv.id, (s) => {
+                                            const next = [...s.env]
+                                            next[idx] = { ...next[idx], key: e.target.value }
+                                            return { ...s, env: next }
+                                          })
+                                        }
+                                        placeholder={t(locale, 'mcpEnvKeyPlaceholder')}
+                                        className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono placeholder:text-ag-muted"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={pair.value}
+                                        onChange={(e) =>
+                                          updateMcpById(srv.id, (s) => {
+                                            const next = [...s.env]
+                                            next[idx] = { ...next[idx], value: e.target.value }
+                                            return { ...s, env: next }
+                                          })
+                                        }
+                                        placeholder={t(locale, 'mcpEnvValuePlaceholder')}
+                                        className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono placeholder:text-ag-muted"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateMcpById(srv.id, (s) => ({
+                                            ...s,
+                                            env: s.env.filter((_, i) => i !== idx)
+                                          }))
+                                        }
+                                        className="col-span-1 p-1 text-ag-muted hover:text-red-400 flex justify-center"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+
+                                <div className="space-y-1.5 pt-3 border-t border-white/[0.07]">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[12px] font-medium text-ag-text">
+                                      {t(locale, 'mcpPwshPreviewLabel')}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopyCmd(srv.id, previewCmd)}
+                                      className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-ag-secondary hover:text-white flex items-center gap-1"
+                                    >
+                                      {copiedCmdId === srv.id ? (
+                                        <Check className="w-3 h-3 text-emerald-400" />
+                                      ) : (
+                                        <Copy className="w-3 h-3" />
+                                      )}
+                                      <span>{t(locale, 'copy')}</span>
+                                    </button>
+                                  </div>
+                                  <textarea
+                                    readOnly
+                                    rows={Math.min(6, Math.max(2, previewCmd.split('\n').length))}
+                                    value={previewCmd}
+                                    className="w-full px-3 py-2 rounded-[10px] bg-[#09090c] border border-white/[0.08] text-[11.5px] font-mono text-[#a8c7fa] focus:outline-none select-text resize-none cursor-default"
+                                  />
+                                </div>
+
+                                <div className="flex items-center justify-between gap-3 pt-2 flex-wrap">
+                                  <div className="flex items-center gap-3 flex-wrap">
+                                    <button
+                                      type="button"
+                                      disabled={testingMcpId === srv.id}
+                                      onClick={() => handleTestMcp(srv)}
+                                      className="px-3.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[12px] text-white flex items-center gap-1.5 transition"
+                                    >
+                                      {testingMcpId === srv.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <RefreshCw className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>
+                                        {testingMcpId === srv.id
+                                          ? t(locale, 'mcpTesting')
+                                          : t(locale, 'mcpTestBtn')}
+                                      </span>
+                                    </button>
+
+                                    {rt && (
+                                      <span
+                                        className={`text-[12px] ${
+                                          rt.connected ? 'text-emerald-300' : 'text-red-300'
+                                        }`}
+                                      >
+                                        {rt.connected
+                                          ? t(locale, 'mcpConnectedTools', {
+                                              count: rt.tools.length
+                                            })
+                                          : rt.error || t(locale, 'mcpDisconnected')}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSaveMcpServer()}
+                                    className="px-3.5 py-1.5 rounded-lg bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1.5 transition"
+                                  >
+                                    <Save className="w-3.5 h-3.5" />
+                                    <span>{t(locale, 'saveBtn')}</span>
+                                  </button>
+                                </div>
+                              </div>
                             )}
                           </div>
-                        </div>
-                      )}
+                        )
+                      })}
                     </div>
                   )}
-                </ConcentricSection>
+                </section>
               </>
             )}
 
-            {/* TAB 4: 存储与路径 (Item #11 standalone warning line) */}
+            {/* TAB 4: 存储与路径 */}
             {tab === 'storage' && (
-              <ConcentricSection>
-                <div className="text-[13.5px] font-medium text-white">
+              <section className="space-y-4">
+                <h2 className="text-[14px] font-medium text-white">
                   {t(locale, 'storageLocationLabel')}
-                </div>
-                <p className="text-[12px] text-ag-secondary leading-relaxed">
+                </h2>
+                <p className="text-[12.5px] text-ag-secondary leading-relaxed">
                   {t(locale, 'storageLocationDesc')}
                 </p>
-                <p className="text-[12px] text-amber-300/90 leading-relaxed">
+                <p className="text-[12.5px] text-amber-300/90 leading-relaxed">
                   {t(locale, 'storageLocationWarning')}
                 </p>
 
-                <div className="flex items-center gap-2 pt-1">
+                <div className="flex items-center gap-2 pt-2">
                   <input
                     type="text"
                     readOnly
                     value={settings.storageRoot}
-                    className="flex-1 px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white font-mono"
+                    className="flex-1 px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white font-mono"
                   />
                   <button
                     type="button"
@@ -1718,7 +1824,7 @@ export const SettingsView: React.FC = () => {
                   </div>
                 )}
 
-                <div className="pt-1 text-[11.5px] font-mono text-ag-muted space-y-1">
+                <div className="pt-2 text-[11.5px] font-mono text-ag-muted space-y-1">
                   <div>
                     {settings.storageRoot}
                     {pathSep}chat{pathSep}&lt;Workspace&gt;{pathSep}&lt;Session&gt;
@@ -1728,33 +1834,33 @@ export const SettingsView: React.FC = () => {
                     {pathSep}generated{pathSep}&lt;Workspace&gt;
                   </div>
                 </div>
-              </ConcentricSection>
+              </section>
             )}
 
-            {/* TAB 5: 界面与绘制 (Items #16 & #17 Tray + Notifications) */}
+            {/* TAB 5: 界面与绘制 */}
             {tab === 'editor' && (
               <>
-                <ConcentricSection>
-                  <label className="block text-[13px] font-medium text-white">
+                <section className="space-y-3">
+                  <label className="block text-[14px] font-medium text-white">
                     {t(locale, 'languageLabel')}
                   </label>
                   <select
                     value={localeDraft}
                     onChange={(e) => setLocaleDraft(e.target.value as Locale)}
-                    className="w-full max-w-[260px] px-3 py-2 rounded-[10px] bg-ag-bg border border-ag-border text-[13px] text-white"
+                    className="w-full max-w-[260px] px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
                   >
                     <option value="zh_CN">简体中文 (zh_CN)</option>
                     <option value="en_US">English (en_US)</option>
                   </select>
-                </ConcentricSection>
+                </section>
 
-                <ConcentricSection>
-                  <div className="flex items-center justify-between text-[13px] text-white">
+                <section className="space-y-4">
+                  <div className="flex items-center justify-between text-[13.5px] text-white">
                     <span>{t(locale, 'selStabilizer')}</span>
                     <ToggleSwitch checked={stabEnabled} onChange={setStabEnabled} />
                   </div>
                   <div>
-                    <div className="flex justify-between text-[12px] text-ag-secondary mb-1">
+                    <div className="flex justify-between text-[12px] text-ag-secondary mb-1.5">
                       <span>{t(locale, 'selStabilizerStrength')}</span>
                       <span>{stabStrength}%</span>
                     </div>
@@ -1767,33 +1873,33 @@ export const SettingsView: React.FC = () => {
                       className="w-full accent-white"
                     />
                   </div>
-                </ConcentricSection>
+                </section>
 
-                <ConcentricSection>
-                  <div className="flex items-center justify-between text-[13px] text-white">
+                <section className="space-y-5">
+                  <div className="flex items-center justify-between text-[13.5px] text-white">
                     <span>{t(locale, 'psdApplyStyles')}</span>
                     <ToggleSwitch checked={applyStylesDefault} onChange={setApplyStylesDefault} />
                   </div>
-                  <div className="flex items-center justify-between text-[13px] text-white pt-2 border-t border-white/[0.06]">
+                  <div className="flex items-center justify-between text-[13.5px] text-white">
                     <span>{t(locale, 'minimizeToTrayLabel')}</span>
                     <ToggleSwitch checked={minimizeToTray} onChange={setMinimizeToTray} />
                   </div>
-                  <div className="flex items-center justify-between text-[13px] text-white pt-2 border-t border-white/[0.06]">
+                  <div className="flex items-center justify-between text-[13.5px] text-white">
                     <span>{t(locale, 'enableNotificationsLabel')}</span>
                     <ToggleSwitch
                       checked={enableSystemNotifications}
                       onChange={setEnableSystemNotifications}
                     />
                   </div>
-                </ConcentricSection>
+                </section>
               </>
             )}
 
-            {/* TAB 6: Python 环境 (Items #10 & #22 — "Python已就绪", no vendor logo copyright!) */}
+            {/* TAB 6: Python 环境 */}
             {tab === 'runtime' && (
-              <ConcentricSection>
+              <section className="space-y-4">
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-[13.5px] font-medium text-white">
+                  <div className="flex items-center gap-2 text-[14px] font-medium text-white">
                     {pythonStatus?.ready ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400" />
                     ) : (
@@ -1815,7 +1921,7 @@ export const SettingsView: React.FC = () => {
                   </button>
                 </div>
 
-                <div className="space-y-1.5 text-[12px] font-mono text-ag-secondary bg-ag-bg p-3 rounded-[10px] border border-white/[0.06]">
+                <div className="space-y-1.5 text-[12px] font-mono text-ag-secondary pt-2">
                   <div>Python: {pythonStatus?.pythonVersion || 'N/A'}</div>
                   <div>Pillow: {pythonStatus?.pillowVersion || 'N/A'}</div>
                   <div>psd-tools: {pythonStatus?.psdToolsVersion || 'N/A'}</div>
@@ -1826,10 +1932,10 @@ export const SettingsView: React.FC = () => {
                     <div className="text-red-300 pt-1">Error: {pythonStatus.error}</div>
                   )}
                 </div>
-              </ConcentricSection>
+              </section>
             )}
           </div>
-        </div>
+        </main>
       </div>
     </div>
   )

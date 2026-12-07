@@ -101,24 +101,21 @@ const OptionPill: React.FC<OptionPillProps> = ({
             })}
 
             {onCustomClick && customOptionLabel && (
-              <>
-                <div className="my-1 border-t border-white/[0.07]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpen(false)
-                    onCustomClick()
-                  }}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-left transition ${
-                    !isPreset
-                      ? 'bg-white/[0.1] text-white font-medium'
-                      : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
-                  }`}
-                >
-                  <span>{customOptionLabel}</span>
-                  {!isPreset && <Check className="w-3 h-3 text-white shrink-0" />}
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  onCustomClick()
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-left transition ${
+                  !isPreset
+                    ? 'bg-white/[0.1] text-white font-medium'
+                    : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
+                }`}
+              >
+                <span>{customOptionLabel}</span>
+                {!isPreset && <Check className="w-3 h-3 text-white shrink-0" />}
+              </button>
             )}
           </div>
         </>

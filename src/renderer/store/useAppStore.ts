@@ -180,6 +180,9 @@ let toastTimer: ReturnType<typeof setTimeout> | null = null
 
 function findPrimaryPsd(attachments: AttachmentItem[], existing?: string): string | undefined {
   for (const att of attachments) {
+    if (att.originPsdPath && att.originPsdPath.toLowerCase().endsWith('.psd')) {
+      return att.originPsdPath
+    }
     if (att.kind === 'psd' || att.sourcePath.toLowerCase().endsWith('.psd')) {
       return att.sourcePath
     }
@@ -1290,6 +1293,54 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
+    // Per-step usage & speed update (Item #10: includes thinking steps, abort, and network error)
+    if (ev.type === 'usage' && ev.usage) {
+      const nextUsage = ev.usage
+      const nextSpeed = ev.tokensPerSecond ?? nextUsage.tokensPerSecond
+      set((prev) => ({
+        sessions: prev.sessions.map((s) => {
+          if (s.id !== ev.sessionId) return s
+          if (isSubEvent) {
+            return {
+              ...s,
+              subAgents: (s.subAgents || []).map((sub) =>
+                sub.id === ev.agentId
+                  ? {
+                      ...sub,
+                      contextUsedTokens:
+                        nextUsage.totalTokens > 0
+                          ? nextUsage.totalTokens
+                          : sub.contextUsedTokens,
+                      items: sub.items.map((it) =>
+                        it.id === ev.itemId ? { ...it, usage: nextUsage } : it
+                      )
+                    }
+                  : sub
+              )
+            }
+          }
+          return {
+            ...s,
+            contextUsedTokens:
+              nextUsage.totalTokens > 0 ? nextUsage.totalTokens : s.contextUsedTokens,
+            items: s.items.map((it) => (it.id === ev.itemId ? { ...it, usage: nextUsage } : it))
+          }
+        }),
+        ...(nextSpeed !== undefined && prev.activeTextTasks[taskKey]
+          ? {
+              activeTextTasks: {
+                ...prev.activeTextTasks,
+                [taskKey]: {
+                  ...prev.activeTextTasks[taskKey],
+                  liveTokensPerSecond: nextSpeed
+                }
+              }
+            }
+          : {})
+      }))
+      return
+    }
+
     if (
       ev.type === 'start' ||
       ev.type === 'reasoning_start' ||
@@ -1613,6 +1664,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               ? {
                   ...sub,
                   status: aborted ? 'stopped' : 'error',
+                  contextUsedTokens: ev.usage?.totalTokens || sub.contextUsedTokens,
                   updatedAt: Date.now(),
                   items: sub.items.map((it) =>
                     it.id === ev.itemId
@@ -1620,6 +1672,10 @@ export const useAppStore = create<AppState>((set, get) => ({
                           ...it,
                           isStreaming: false,
                           isReasoningActive: false,
+                          blocks: it.blocks?.map((b) =>
+                            b.type === 'reasoning' ? { ...b, active: false } : b
+                          ),
+                          usage: ev.usage ?? it.usage,
                           error: aborted ? undefined : ev.error
                         }
                       : it
@@ -1646,6 +1702,10 @@ export const useAppStore = create<AppState>((set, get) => ({
               ...it,
               isStreaming: false,
               isReasoningActive: false,
+              blocks: it.blocks?.map((b) =>
+                b.type === 'reasoning' ? { ...b, active: false } : b
+              ),
+              usage: ev.usage ?? it.usage,
               retryAttempt: undefined,
               retryDelayMs: undefined,
               error: aborted ? undefined : ev.error
@@ -1660,6 +1720,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       )
       const savedSession: Session = {
         ...session,
+        contextUsedTokens: ev.usage?.totalTokens || session.contextUsedTokens,
         hasError: aborted ? session.hasError : true,
         status: aborted ? session.status : 'error',
         items: flushedItems

@@ -33,6 +33,7 @@ import {
 import { fetchVendorLogoPath } from './vendor-logos'
 import {
   fetchOpenAIModels,
+  isLocalOnlyAttachment,
   resolveEffectiveTextConfig,
   runImageGenerationWithRetry,
   runTextStreamWithRetry
@@ -514,6 +515,7 @@ export function registerIpcHandlers(
           reasoningTokens: outcome.usage.reasoningTokens,
           totalTokens: outcome.usage.totalTokens,
           tokensPerSecond: outcome.usage.tokensPerSecond,
+          activeOutputDurationMs: outcome.usage.activeOutputDurationMs,
           durationMs: Date.now() - startedAt
         })
 
@@ -539,13 +541,45 @@ export function registerIpcHandlers(
       } catch (err) {
         const aborted = isAbortError(err)
         const errMsg = err instanceof Error ? err.message : String(err)
-        if (!aborted) {
+        const partialUsage = (err as Error & { partialUsage?: import('@shared/types').TokenUsageInfo })
+          ?.partialUsage
+
+        if (aborted) {
+          // Item #10: Still record consumed context/thinking tokens when stopped by user
+          if (
+            partialUsage &&
+            (partialUsage.outputTokens > 0 || partialUsage.reasoningTokens > 0)
+          ) {
+            usageStore.record({
+              kind: 'text',
+              workspaceId: payload.workspaceId,
+              sessionId: payload.sessionId,
+              model: payload.model,
+              success: false,
+              inputTokens: partialUsage.inputTokens,
+              outputTokens: partialUsage.outputTokens,
+              reasoningTokens: partialUsage.reasoningTokens,
+              totalTokens: partialUsage.totalTokens,
+              tokensPerSecond: partialUsage.tokensPerSecond,
+              activeOutputDurationMs: partialUsage.activeOutputDurationMs,
+              durationMs: Date.now() - startedAt,
+              error: 'ABORTED'
+            })
+          }
+        } else {
+          // Item #10: Include partial thinking/output usage on network/API errors as well
           usageStore.record({
             kind: 'text',
             workspaceId: payload.workspaceId,
             sessionId: payload.sessionId,
             model: payload.model,
             success: false,
+            inputTokens: partialUsage?.inputTokens,
+            outputTokens: partialUsage?.outputTokens,
+            reasoningTokens: partialUsage?.reasoningTokens,
+            totalTokens: partialUsage?.totalTokens,
+            tokensPerSecond: partialUsage?.tokensPerSecond,
+            activeOutputDurationMs: partialUsage?.activeOutputDurationMs,
             durationMs: Date.now() - startedAt,
             error: errMsg
           })
@@ -571,6 +605,7 @@ export function registerIpcHandlers(
           agentId: activeAgentId,
           itemId: payload.itemId,
           type: 'error',
+          usage: partialUsage,
           error: aborted ? 'ABORTED' : errMsg
         })
         return { ok: false, error: aborted ? 'ABORTED' : errMsg }
@@ -611,6 +646,8 @@ export function registerIpcHandlers(
       try {
         const normalizedAttachments: AttachmentItem[] = []
         for (const att of payload.params.attachments || []) {
+          // Item #4: Raw PSD attachments only apply locally and are NEVER sent to remote models
+          if (isLocalOnlyAttachment(att)) continue
           const targetPath =
             att.selection?.submissionMode === 'inpaint_mask'
               ? att.path
@@ -797,10 +834,9 @@ export function registerIpcHandlers(
         keepCanvasSize: boolean
       }
     ): Promise<AttachmentItem[]> => {
-      const ws = storage.getWorkspace(payload.workspaceId)
-      const sess = storage.getSession(payload.sessionId)
-      const outDir =
-        ws && sess ? storage.getSessionAssetsDir(ws, sess) : storage.getCacheDir()
+      // Item #5: Store extracted PSD layer/group cache in LocalLow cache dir (NOT workspace folder),
+      // and use the cached PNG as the attachment's primary path & sourcePath.
+      const outDir = storage.getPsdLayerCacheDir(payload.sessionId)
 
       const exported = await python.call<
         Array<{
@@ -825,7 +861,8 @@ export function registerIpcHandlers(
         kind: 'psd_layer',
         name: `${e.layerName}.png`,
         path: e.outputPath,
-        sourcePath: payload.psdPath,
+        sourcePath: e.outputPath,
+        originPsdPath: payload.psdPath,
         mimeType: 'image/png',
         width: e.width,
         height: e.height,

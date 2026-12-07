@@ -7,7 +7,6 @@ import {
   LocateFixed,
   ExternalLink,
   Clock,
-  Scissors,
   Terminal,
   Copy,
   Check,
@@ -44,7 +43,7 @@ interface AgentLane {
   items: TimelineItem[]
 }
 
-const LANE_HEIGHT = 80
+const LANE_HEIGHT = 86
 const RULER_HEIGHT = 40
 const LABEL_COL_W = 248
 const TIMELINE_PAD_X = 48
@@ -77,14 +76,6 @@ const EDGE_COLORS: Record<TraceEdgeKind, { stroke: string; dash?: string }> = {
   stop_notify: { stroke: '#fb7185' }
 }
 
-function formatOffset(ms: number): string {
-  const sec = Math.max(0, ms) / 1000
-  if (sec < 60) return `+${sec.toFixed(sec < 10 ? 1 : 0)}s`
-  const m = Math.floor(sec / 60)
-  const rem = Math.round(sec % 60)
-  return `+${m}m ${rem}s`
-}
-
 function formatDuration(ms: number): string {
   const safe = Math.max(0, ms)
   if (safe < 1000) return `${Math.round(safe)}ms`
@@ -110,7 +101,6 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
   const setActiveSubAgent = useAppStore((s) => s.setActiveSubAgent)
 
   const [zoom, setZoom] = useState(1)
-  const [compressIdleGaps, setCompressIdleGaps] = useState(true)
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
   const [hoveredEventId, setHoveredEventId] = useState<string | null>(null)
   const [isPanning, setIsPanning] = useState(false)
@@ -224,17 +214,15 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
     return { spanEvents: spans, pointEvents: points, edgeEvents: edges }
   }, [events])
 
-  // Piecewise time projection with default idle-gap elimination
+  // Active-only time projection: directly omits periods with no output, no thinking, and no tool/command calls (Item #11)
   const projection = useMemo(
     () =>
       buildTraceTimeProjection(events, {
-        compressIdleGaps,
-        idleThresholdMs: 1500,
-        gapVisualMs: 1200,
+        idleThresholdMs: 800,
         fallbackStart: session.createdAt,
         fallbackEnd: session.updatedAt
       }),
-    [events, compressIdleGaps, session.createdAt, session.updatedAt]
+    [events, session.createdAt, session.updatedAt]
   )
 
   const totalVirtualMs = Math.max(1500, projection.totalVirtualMs)
@@ -305,7 +293,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
     return bounds
   }, [lanes, events, projection.minTime, projection.maxTime])
 
-  // Time ruler ticks along active segments (skipping collapsed gaps cleanly)
+  // Time ruler ticks strictly across active periods
   const rulerTicks = useMemo(() => {
     const ticks: Array<{ x: number; label: string }> = []
     const targetTicks = Math.max(5, Math.min(20, Math.floor(usableWidth / 120)))
@@ -315,26 +303,27 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
 
     for (const seg of projection.segments) {
       const segDur = seg.realEnd - seg.realStart
-      const startOffset = seg.realStart - projection.minTime
-      ticks.push({
-        x: virtualToX(seg.virtualStart),
-        label: compressIdleGaps ? formatClock(seg.realStart) : formatOffset(startOffset)
-      })
+      const startX = virtualToX(seg.virtualStart)
+      const prevTick = ticks[ticks.length - 1]
+      if (!prevTick || startX - prevTick.x >= 72) {
+        ticks.push({
+          x: startX,
+          label: formatClock(seg.realStart)
+        })
+      }
       for (let d = step; d < segDur - step * 0.35; d += step) {
         const x = virtualToX(seg.virtualStart + d)
         const last = ticks[ticks.length - 1]
         if (!last || x - last.x >= 72) {
           ticks.push({
             x,
-            label: compressIdleGaps
-              ? formatClock(seg.realStart + d)
-              : formatOffset(startOffset + d)
+            label: formatClock(seg.realStart + d)
           })
         }
       }
     }
     return ticks
-  }, [projection, usableWidth, totalVirtualMs, virtualToX, compressIdleGaps])
+  }, [projection, usableWidth, totalVirtualMs, virtualToX])
 
   // Reset camera: centers the diagram neatly inside the viewport and resets zoom to 100%
   const resetCamera = useCallback(
@@ -545,27 +534,8 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
             </div>
           </div>
 
-          {/* Idle-gap elimination toggle, Zoom Controls & Reset Camera button */}
+          {/* Zoom Controls & Reset Camera button (Item #11: idle-cut toggle removed) */}
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setCompressIdleGaps((v) => !v)}
-              className={`h-8 px-2.5 rounded-xl border text-[11.5px] flex items-center gap-1.5 transition ${
-                compressIdleGaps
-                  ? 'bg-white/[0.1] border-white/20 text-white'
-                  : 'bg-[#16171d] border-white/[0.08] text-ag-secondary hover:text-white'
-              }`}
-              title={t(locale, 'traceSkipIdleToggle')}
-            >
-              <Scissors className="w-3.5 h-3.5" />
-              <span>{t(locale, 'traceSkipIdleToggle')}</span>
-              {compressIdleGaps && projection.totalSkippedMs > 0 && (
-                <span className="text-[10.5px] text-ag-muted tabular-nums">
-                  (-{formatDuration(projection.totalSkippedMs)})
-                </span>
-              )}
-            </button>
-
             <div className="flex items-center gap-1 p-1 rounded-xl bg-[#16171d] border border-white/[0.08]">
               <button
                 type="button"
@@ -603,7 +573,11 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
         {/* Legend Strip */}
         <div className="px-5 py-2 border-b border-white/[0.06] bg-[#0e0f13] flex items-center gap-4 flex-wrap text-[11.5px] text-ag-secondary shrink-0">
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#22d3ee]" />
+            <svg width="12" height="16" viewBox="0 0 12 16" className="shrink-0">
+              <line x1="6" y1="8" x2="6" y2="14" stroke="#22d3ee" strokeWidth="1.6" />
+              <circle cx="6" cy="5" r="3.4" fill="#22d3ee" />
+              <circle cx="6" cy="14" r="1.4" fill="#22d3ee" />
+            </svg>
             <span>{t(locale, 'traceLegendUser')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
@@ -611,19 +585,19 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
             <span>{t(locale, 'traceLegendComm')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-2 rounded-full bg-[#a78bfa]" />
+            <span className="w-4 h-2 rounded-[2px] bg-[#a78bfa]" />
             <span>{t(locale, 'traceLegendThinking')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-2 rounded-full bg-[#f59e0b]" />
+            <span className="w-4 h-2 rounded-[2px] bg-[#f59e0b]" />
             <span>{t(locale, 'traceLegendTool')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-2 rounded-full bg-[#60a5fa]" />
+            <span className="w-4 h-2 rounded-[2px] bg-[#60a5fa]" />
             <span>{t(locale, 'traceLegendOutput')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-2 rounded-full bg-[#34d399]" />
+            <span className="w-4 h-2 rounded-[2px] bg-[#34d399]" />
             <span>{t(locale, 'traceLegendCompact')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
@@ -794,43 +768,6 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                         strokeWidth={1}
                       />
 
-                      {/* Excised Idle Gap Cut Bands (visual markers showing stripped inactive periods) */}
-                      {projection.collapsedGaps.map((gap, gIdx) => {
-                        const gx1 = virtualToX(gap.virtualStart)
-                        const gx2 = virtualToX(gap.virtualEnd)
-                        const gw = Math.max(10, gx2 - gx1)
-                        const midX = gx1 + gw / 2
-                        return (
-                          <g key={`gap_${gIdx}`}>
-                            <rect
-                              x={gx1}
-                              y={RULER_HEIGHT}
-                              width={gw}
-                              height={diagramHeight - RULER_HEIGHT}
-                              fill="rgba(255,255,255,0.025)"
-                            />
-                            <line
-                              x1={midX}
-                              y1={RULER_HEIGHT}
-                              x2={midX}
-                              y2={diagramHeight}
-                              stroke="rgba(255,255,255,0.16)"
-                              strokeDasharray="4 4"
-                            />
-                            <text
-                              x={midX}
-                              y={RULER_HEIGHT - 12}
-                              textAnchor="middle"
-                              fill="#a1a1aa"
-                              fontSize={9.5}
-                              fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                            >
-                              ✂ -{formatDuration(gap.skippedMs)}
-                            </text>
-                          </g>
-                        )
-                      })}
-
                       {/* Vertical Grid Lines & Ruler Labels */}
                       {rulerTicks.map((tick, idx) => (
                         <g key={idx}>
@@ -961,17 +898,19 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                         )
                       })}
 
-                      {/* Clickable Colored Horizontal Phase Spans (Thinking / Tool / Output / Compacting) */}
+                      {/* Clickable Colored Horizontal Phase Spans (Item #12: 1/3 floored corner radius + ultra-short spans rendered as dots) */}
                       {spanEvents.map((ev) => {
                         const idx = laneIndexMap.get(ev.agentId)
                         if (idx === undefined) return null
                         const y = laneY(idx)
                         const x1 = timeToX(ev.startAt)
                         const x2 = timeToX(ev.endAt)
-                        const width = Math.max(10, x2 - x1)
+                        const rawWidth = Math.max(0, x2 - x1)
                         const cfg = SPAN_COLORS[ev.phase] || SPAN_COLORS.output
                         const active = selectedEventId === ev.id || hoveredEventId === ev.id
+                        const isUltraShort = rawWidth < 8
                         const barHeight = active ? 20 : 15
+                        const cornerRadius = Math.floor(barHeight / 2 / 3)
 
                         return (
                           <g
@@ -985,36 +924,55 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                             onMouseEnter={() => setHoveredEventId(ev.id)}
                             onMouseLeave={() => setHoveredEventId(null)}
                           >
-                            <rect
-                              x={x1}
-                              y={y - barHeight / 2}
-                              width={width}
-                              height={barHeight}
-                              rx={barHeight / 2}
-                              fill={cfg.fill}
-                              fillOpacity={active ? 0.96 : 0.82}
-                              stroke={active ? '#ffffff' : cfg.stroke}
-                              strokeWidth={active ? 1.8 : 0.8}
-                            />
-                            {width >= 48 && (
-                              <text
-                                x={x1 + 8}
-                                y={y + 3.5}
-                                fill="#09090b"
-                                fontSize={10}
-                                fontWeight={600}
-                                className="pointer-events-none"
-                              >
-                                {ev.label.length > Math.floor((width - 14) / 7)
-                                  ? `${ev.label.slice(0, Math.max(2, Math.floor((width - 18) / 7)))}…`
-                                  : ev.label}
-                              </text>
+                            {isUltraShort ? (
+                              <>
+                                {active && (
+                                  <circle cx={x1} cy={y} r={11} fill={cfg.fill} fillOpacity={0.22} />
+                                )}
+                                <circle
+                                  cx={x1}
+                                  cy={y}
+                                  r={active ? 6.2 : 4.8}
+                                  fill={cfg.fill}
+                                  stroke={active ? '#ffffff' : '#0b0c10'}
+                                  strokeWidth={2}
+                                />
+                              </>
+                            ) : (
+                              <>
+                                <rect
+                                  x={x1}
+                                  y={y - barHeight / 2}
+                                  width={rawWidth}
+                                  height={barHeight}
+                                  rx={cornerRadius}
+                                  ry={cornerRadius}
+                                  fill={cfg.fill}
+                                  fillOpacity={active ? 0.96 : 0.82}
+                                  stroke={active ? '#ffffff' : cfg.stroke}
+                                  strokeWidth={active ? 1.8 : 0.8}
+                                />
+                                {rawWidth >= 48 && (
+                                  <text
+                                    x={x1 + 8}
+                                    y={y + 3.5}
+                                    fill="#09090b"
+                                    fontSize={10}
+                                    fontWeight={600}
+                                    className="pointer-events-none"
+                                  >
+                                    {ev.label.length > Math.floor((rawWidth - 14) / 7)
+                                      ? `${ev.label.slice(0, Math.max(2, Math.floor((rawWidth - 18) / 7)))}…`
+                                      : ev.label}
+                                  </text>
+                                )}
+                              </>
                             )}
                           </g>
                         )
                       })}
 
-                      {/* Clickable Colored Time-Point Dots */}
+                      {/* Clickable Colored Time-Point Markers (Item #13: Input points styled as map pins: top circle + downward stem + anchor dot) */}
                       {pointEvents.map((ev) => {
                         const idx = laneIndexMap.get(ev.agentId)
                         if (idx === undefined) return null
@@ -1022,6 +980,64 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                         const x = timeToX(ev.timestamp)
                         const cfg = POINT_COLORS[ev.pointType] || POINT_COLORS.context_inject
                         const active = selectedEventId === ev.id || hoveredEventId === ev.id
+                        const isInputPin = ev.pointType === 'user_input'
+
+                        if (isInputPin) {
+                          const headR = active ? 6.5 : 5.4
+                          const headY = y - 18
+                          return (
+                            <g
+                              key={ev.id}
+                              data-trace-interactive="true"
+                              className="cursor-pointer"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setSelectedEventId(ev.id)
+                              }}
+                              onMouseEnter={() => setHoveredEventId(ev.id)}
+                              onMouseLeave={() => setHoveredEventId(null)}
+                            >
+                              {/* Generous invisible hit area covering head + stem */}
+                              <rect
+                                x={x - 10}
+                                y={headY - 10}
+                                width={20}
+                                height={32}
+                                fill="transparent"
+                              />
+                              {active && (
+                                <circle
+                                  cx={x}
+                                  cy={headY}
+                                  r={11.5}
+                                  fill={cfg.fill}
+                                  fillOpacity={0.22}
+                                />
+                              )}
+                              {/* Downward straight line pointing from top circle to the agent baseline */}
+                              <line
+                                x1={x}
+                                y1={headY + headR - 1}
+                                x2={x}
+                                y2={y}
+                                stroke={active ? '#ffffff' : cfg.fill}
+                                strokeWidth={active ? 2.2 : 1.8}
+                                strokeLinecap="round"
+                              />
+                              {/* Anchor dot right on the agent horizontal line */}
+                              <circle cx={x} cy={y} r={2.3} fill={cfg.fill} />
+                              {/* Top circle retaining exact input-point style */}
+                              <circle
+                                cx={x}
+                                cy={headY}
+                                r={headR}
+                                fill={cfg.fill}
+                                stroke={active ? '#ffffff' : '#0b0c10'}
+                                strokeWidth={2}
+                              />
+                            </g>
+                          )
+                        }
 
                         return (
                           <g

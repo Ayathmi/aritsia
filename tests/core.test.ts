@@ -38,6 +38,8 @@ import {
   parseRawArgsToPairs
 } from '../src/shared/mcp-utils'
 import {
+  computeStepUsageMetrics,
+  isLocalOnlyAttachment,
   resolveEffectiveImageConfig,
   resolveEffectiveTextConfig
 } from '../src/main/openai-service'
@@ -819,7 +821,7 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
     expect(entries[2].label).toContain('Lighting Check')
   })
 
-  it('excises inactive idle gaps by default in Trace time projection while keeping timestamps monotonic', () => {
+  it('directly omits inactive idle periods in Trace time projection while keeping timestamps monotonic', () => {
     const events: TraceEvent[] = [
       {
         id: 'p1',
@@ -839,7 +841,7 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
         label: 'Output 1',
         detail: 'First reply'
       },
-      // 10-minute idle gap (600,000 ms) with zero input, output, or tool calls!
+      // 10-minute idle gap (600,000 ms) with zero output, thinking, or tool calls!
       {
         id: 'p2',
         kind: 'point',
@@ -861,21 +863,112 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
       }
     ]
 
-    const compressed = buildTraceTimeProjection(events, { compressIdleGaps: true })
-    expect(compressed.collapsedGaps).toHaveLength(1)
-    expect(compressed.totalSkippedMs).toBeGreaterThan(590_000)
-    expect(compressed.totalVirtualMs).toBeLessThan(15_000)
+    const proj = buildTraceTimeProjection(events)
+    expect(proj.segments).toHaveLength(2)
+    expect(proj.totalOmittedMs).toBeGreaterThan(590_000)
+    expect(proj.totalVirtualMs).toBeLessThan(8_000)
 
-    const v1 = mapTimestampToVirtual(1_000, compressed)
-    const v2 = mapTimestampToVirtual(3_000, compressed)
-    const v3 = mapTimestampToVirtual(603_000, compressed)
-    const v4 = mapTimestampToVirtual(605_000, compressed)
+    const v1 = mapTimestampToVirtual(1_000, proj)
+    const v2 = mapTimestampToVirtual(3_000, proj)
+    const v3 = mapTimestampToVirtual(603_000, proj)
+    const v4 = mapTimestampToVirtual(605_000, proj)
     expect(v1).toBeLessThan(v2)
     expect(v2).toBeLessThan(v3)
     expect(v3).toBeLessThan(v4)
+  })
 
-    const raw = buildTraceTimeProjection(events, { compressIdleGaps: false })
-    expect(raw.collapsedGaps).toHaveLength(0)
-    expect(raw.totalVirtualMs).toBeGreaterThanOrEqual(604_000)
+  it('treats raw PSD attachments as local-only while allowing extracted psd_layer cache PNGs', () => {
+    expect(
+      isLocalOnlyAttachment({
+        id: 'a1',
+        kind: 'psd',
+        name: 'hero.psd',
+        path: '/cache/hero_preview.png',
+        sourcePath: '/ws/hero.psd',
+        mimeType: 'image/vnd.adobe.photoshop'
+      })
+    ).toBe(true)
+
+    expect(
+      isLocalOnlyAttachment({
+        id: 'a2',
+        kind: 'psd_layer',
+        name: 'Hair.png',
+        path: '/locallow/aritsia/cache/psd-layers/s1/hair.png',
+        sourcePath: '/locallow/aritsia/cache/psd-layers/s1/hair.png',
+        originPsdPath: '/ws/hero.psd',
+        mimeType: 'image/png'
+      })
+    ).toBe(false)
+  })
+
+  it('counts thinking tokens as output context and computes average rate as total output / active output time', () => {
+    const metrics = computeStepUsageMetrics({
+      serverInputTokens: 1000,
+      fallbackInputTokens: 800,
+      serverOutputTokens: 0,
+      serverReasoningTokens: 0,
+      fullReasoningChars: 640, // 200 thinking tokens
+      fullTextChars: 320, // 100 text tokens
+      activeOutputDurationMs: 5000 // 5s active output time (excludes tool/idle wait)
+    })
+    expect(metrics.reasoningTokens).toBe(200)
+    expect(metrics.outputTokens).toBe(300) // thinking (200) + text (100)
+    expect(metrics.totalTokens).toBe(1300)
+    expect(metrics.tokensPerSecond).toBe(60) // 300 / 5s = 60 tok/s
+
+    // Timeline token estimator includes reasoning and skips raw PSD attachments
+    const withReasoning = estimateTimelineTokens([
+      {
+        id: 't1',
+        role: 'assistant',
+        mode: 'text',
+        createdAt: 1,
+        content: 'Short answer',
+        reasoning: 'R'.repeat(3200)
+      }
+    ])
+    expect(withReasoning).toBeGreaterThan(1500)
+
+    // Usage stats average speed strictly = total output / total active output time
+    const now = Date.now()
+    const stats = buildStatsOverview(
+      [
+        {
+          id: 'r1',
+          timestamp: now - 10_000,
+          kind: 'text',
+          workspaceId: 'w1',
+          sessionId: 's1',
+          model: 'gpt-5',
+          success: true,
+          inputTokens: 500,
+          outputTokens: 100,
+          reasoningTokens: 50,
+          totalTokens: 600,
+          activeOutputDurationMs: 1_000, // 100 tok/s
+          tokensPerSecond: 100
+        },
+        {
+          id: 'r2',
+          timestamp: now - 5_000,
+          kind: 'text',
+          workspaceId: 'w1',
+          sessionId: 's1',
+          model: 'gpt-5',
+          success: true,
+          inputTokens: 500,
+          outputTokens: 300,
+          reasoningTokens: 100,
+          totalTokens: 800,
+          activeOutputDurationMs: 9_000, // 33.3 tok/s
+          tokensPerSecond: 33.3
+        }
+      ],
+      '1h',
+      now
+    )
+    // Weighted total output / active output time = (100 + 300) / (1s + 9s) = 40.0 tok/s (NOT naive mean 66.7)
+    expect(stats.totals.avgOutputSpeed).toBe(40)
   })
 })

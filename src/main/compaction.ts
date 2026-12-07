@@ -34,11 +34,15 @@ export function estimateTimelineTokens(items: TimelineItem[]): number {
   let total = 600 // base system prompt + tool schema budget
   for (const item of active) {
     total += estimateTokens(item.content || '')
+    if (item.reasoning) {
+      total += estimateTokens(item.reasoning)
+    }
     if (item.compactionSummary?.summary) {
       total += estimateTokens(item.compactionSummary.summary)
     }
-    if (item.attachments && item.attachments.length > 0) {
-      total += item.attachments.length * 760
+    const sendableAtts = (item.attachments || []).filter((a) => a.kind !== 'psd')
+    if (sendableAtts.length > 0) {
+      total += sendableAtts.length * 760
     }
     if (item.images && item.images.length > 0) {
       total += Math.min(2, item.images.length) * 760

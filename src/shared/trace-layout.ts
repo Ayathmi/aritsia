@@ -7,44 +7,30 @@ export interface ActiveTimelineSegment {
   virtualEnd: number
 }
 
-export interface CollapsedIdleGap {
-  realStart: number
-  realEnd: number
-  skippedMs: number
-  virtualStart: number
-  virtualEnd: number
-}
-
 export interface TraceTimeProjection {
   minTime: number
   maxTime: number
   totalVirtualMs: number
-  totalSkippedMs: number
+  totalOmittedMs: number
   segments: ActiveTimelineSegment[]
-  collapsedGaps: CollapsedIdleGap[]
 }
 
 export interface TraceProjectionOptions {
-  compressIdleGaps: boolean
-  /** Gaps longer than this with zero input/output/command activity are collapsed */
+  /** Gaps longer than this with zero thinking/output/tool/event activity are directly omitted */
   idleThresholdMs?: number
-  /** Visual virtual duration allocated to each collapsed gap cut marker */
-  gapVisualMs?: number
   fallbackStart?: number
   fallbackEnd?: number
 }
 
 /**
- * Builds a monotonic piecewise-linear time projection for the Trajectory Trace canvas.
- * When `compressIdleGaps` is true (default), stretches with no user input, no model output,
- * no thinking, and no tool/command execution are excised into compact cut markers.
+ * Builds a monotonic piecewise-linear time projection that directly omits inactive stretches
+ * (periods with no output, no thinking, and no tool/command calls) without inserting cut markers.
  */
 export function buildTraceTimeProjection(
   events: TraceEvent[],
-  options: TraceProjectionOptions
+  options: TraceProjectionOptions = {}
 ): TraceTimeProjection {
-  const idleThresholdMs = options.idleThresholdMs ?? 1500
-  const gapVisualMs = options.gapVisualMs ?? 1200
+  const idleThresholdMs = options.idleThresholdMs ?? 800
 
   const intervals: Array<{ start: number; end: number }> = []
   let minT = Number.POSITIVE_INFINITY
@@ -72,7 +58,7 @@ export function buildTraceTimeProjection(
       minTime: fbStart,
       maxTime: fbEnd,
       totalVirtualMs: fbEnd - fbStart,
-      totalSkippedMs: 0,
+      totalOmittedMs: 0,
       segments: [
         {
           realStart: fbStart,
@@ -80,12 +66,10 @@ export function buildTraceTimeProjection(
           virtualStart: 0,
           virtualEnd: fbEnd - fbStart
         }
-      ],
-      collapsedGaps: []
+      ]
     }
   }
 
-  // Clamp interval starts so point padding doesn't pull before minT
   const normalized = intervals
     .map((iv) => ({
       start: Math.max(minT, iv.start),
@@ -95,26 +79,7 @@ export function buildTraceTimeProjection(
 
   maxT = Math.max(maxT, normalized[normalized.length - 1]?.end ?? minT + 1000)
 
-  if (!options.compressIdleGaps || normalized.length === 0) {
-    const span = Math.max(1500, maxT - minT)
-    return {
-      minTime: minT,
-      maxTime: minT + span,
-      totalVirtualMs: span,
-      totalSkippedMs: 0,
-      segments: [
-        {
-          realStart: minT,
-          realEnd: minT + span,
-          virtualStart: 0,
-          virtualEnd: span
-        }
-      ],
-      collapsedGaps: []
-    }
-  }
-
-  // Merge active intervals separated by <= idleThresholdMs
+  // Merge active intervals separated by <= idleThresholdMs; directly omit longer inactive periods
   const merged: Array<{ start: number; end: number }> = [normalized[0]]
   for (let i = 1; i < normalized.length; i++) {
     const cur = normalized[i]
@@ -127,24 +92,14 @@ export function buildTraceTimeProjection(
   }
 
   const segments: ActiveTimelineSegment[] = []
-  const collapsedGaps: CollapsedIdleGap[] = []
   let virtualCursor = 0
-  let totalSkippedMs = 0
+  let totalOmittedMs = 0
 
   for (let i = 0; i < merged.length; i++) {
     const m = merged[i]
     if (i > 0) {
       const prev = merged[i - 1]
-      const skippedMs = m.start - prev.end
-      totalSkippedMs += skippedMs
-      collapsedGaps.push({
-        realStart: prev.end,
-        realEnd: m.start,
-        skippedMs,
-        virtualStart: virtualCursor,
-        virtualEnd: virtualCursor + gapVisualMs
-      })
-      virtualCursor += gapVisualMs
+      totalOmittedMs += Math.max(0, m.start - prev.end)
     }
     const segDur = Math.max(80, m.end - m.start)
     segments.push({
@@ -159,18 +114,17 @@ export function buildTraceTimeProjection(
   return {
     minTime: minT,
     maxTime: maxT,
-    totalVirtualMs: Math.max(1500, virtualCursor),
-    totalSkippedMs,
-    segments,
-    collapsedGaps
+    totalVirtualMs: Math.max(1200, virtualCursor),
+    totalOmittedMs,
+    segments
   }
 }
 
 /**
- * Projects any real wall-clock timestamp monotonically into virtual compressed milliseconds.
+ * Projects any real wall-clock timestamp monotonically onto the active-only timeline.
  */
 export function mapTimestampToVirtual(ts: number, proj: TraceTimeProjection): number {
-  const { segments, collapsedGaps } = proj
+  const { segments } = proj
   if (segments.length === 0) return 0
   if (ts <= segments[0].realStart) return segments[0].virtualStart
 
@@ -181,11 +135,10 @@ export function mapTimestampToVirtual(ts: number, proj: TraceTimeProjection): nu
       const ratio = Math.max(0, Math.min(1, (ts - seg.realStart) / span))
       return seg.virtualStart + ratio * (seg.virtualEnd - seg.virtualStart)
     }
-    const gap = collapsedGaps[i]
-    if (gap && ts < gap.realEnd) {
-      const gapSpan = Math.max(1, gap.realEnd - gap.realStart)
-      const ratio = Math.max(0, Math.min(1, (ts - gap.realStart) / gapSpan))
-      return gap.virtualStart + ratio * (gap.virtualEnd - gap.virtualStart)
+    const nextSeg = segments[i + 1]
+    if (nextSeg && ts < nextSeg.realStart) {
+      // Timestamps inside omitted idle intervals snap cleanly to the active boundary
+      return seg.virtualEnd
     }
   }
 

@@ -15,8 +15,8 @@ export function buildStatsOverview(
   let cumulativeInputTokens = 0
   let cumulativeOutputTokens = 0
   let cumulativeReasoningTokens = 0
-  let speedSum = 0
-  let speedCount = 0
+  let totalOutputForSpeed = 0
+  let totalOutputSec = 0
   let latestOutputSpeed = 0
   let latestTextTs = 0
 
@@ -30,12 +30,27 @@ export function buildStatsOverview(
       cumulativeOutputTokens += r.outputTokens || 0
       cumulativeReasoningTokens += r.reasoningTokens || 0
       cumulativeTokens += r.totalTokens || (r.inputTokens || 0) + (r.outputTokens || 0)
-      if (r.success && typeof r.tokensPerSecond === 'number' && r.tokensPerSecond > 0) {
-        speedSum += r.tokensPerSecond
-        speedCount += 1
-        if (r.timestamp >= latestTextTs) {
-          latestTextTs = r.timestamp
-          latestOutputSpeed = r.tokensPerSecond
+
+      // Item #10: Average output rate strictly = total output / active output time
+      const outTok = r.outputTokens || 0
+      if (outTok > 0) {
+        if (typeof r.activeOutputDurationMs === 'number' && r.activeOutputDurationMs > 0) {
+          totalOutputForSpeed += outTok
+          totalOutputSec += r.activeOutputDurationMs / 1000
+          if (r.timestamp >= latestTextTs) {
+            latestTextTs = r.timestamp
+            latestOutputSpeed =
+              typeof r.tokensPerSecond === 'number' && r.tokensPerSecond > 0
+                ? r.tokensPerSecond
+                : outTok / Math.max(0.05, r.activeOutputDurationMs / 1000)
+          }
+        } else if (typeof r.tokensPerSecond === 'number' && r.tokensPerSecond > 0) {
+          totalOutputForSpeed += outTok
+          totalOutputSec += outTok / r.tokensPerSecond
+          if (r.timestamp >= latestTextTs) {
+            latestTextTs = r.timestamp
+            latestOutputSpeed = r.tokensPerSecond
+          }
         }
       }
     } else if (r.kind === 'image') {
@@ -79,8 +94,8 @@ export function buildStatsOverview(
       timestamp: ts,
       label,
       textTokens: 0,
-      speedSum: 0,
-      speedCount: 0,
+      outputForSpeed: 0,
+      outputSec: 0,
       imageRequests: 0,
       imageSuccesses: 0,
       imagesObtained: 0
@@ -94,9 +109,15 @@ export function buildStatsOverview(
     const b = buckets[idx]
     if (r.kind === 'text') {
       b.textTokens += r.totalTokens || (r.inputTokens || 0) + (r.outputTokens || 0)
-      if (r.success && typeof r.tokensPerSecond === 'number' && r.tokensPerSecond > 0) {
-        b.speedSum += r.tokensPerSecond
-        b.speedCount += 1
+      const outTok = r.outputTokens || 0
+      if (outTok > 0) {
+        if (typeof r.activeOutputDurationMs === 'number' && r.activeOutputDurationMs > 0) {
+          b.outputForSpeed += outTok
+          b.outputSec += r.activeOutputDurationMs / 1000
+        } else if (typeof r.tokensPerSecond === 'number' && r.tokensPerSecond > 0) {
+          b.outputForSpeed += outTok
+          b.outputSec += outTok / r.tokensPerSecond
+        }
       }
     } else if (r.kind === 'image') {
       b.imageRequests += 1
@@ -111,7 +132,7 @@ export function buildStatsOverview(
     timestamp: b.timestamp,
     label: b.label,
     textTokens: b.textTokens,
-    textOutputSpeed: b.speedCount > 0 ? Number((b.speedSum / b.speedCount).toFixed(1)) : 0,
+    textOutputSpeed: b.outputSec > 0 ? Number((b.outputForSpeed / b.outputSec).toFixed(1)) : 0,
     imageRequests: b.imageRequests,
     imagesObtained: b.imagesObtained,
     imageSuccessRate:
@@ -125,7 +146,8 @@ export function buildStatsOverview(
       cumulativeInputTokens,
       cumulativeOutputTokens,
       cumulativeReasoningTokens,
-      avgOutputSpeed: speedCount > 0 ? Number((speedSum / speedCount).toFixed(1)) : 0,
+      avgOutputSpeed:
+        totalOutputSec > 0 ? Number((totalOutputForSpeed / totalOutputSec).toFixed(1)) : 0,
       latestOutputSpeed: Number(latestOutputSpeed.toFixed(1)),
       imageRequests,
       totalImagesObtained,

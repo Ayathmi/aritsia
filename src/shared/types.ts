@@ -68,6 +68,9 @@ export interface ProviderConfig {
   customBaseUrl: string
   textApiType: TextApiType
   imageApiType: ImageApiType
+  /** Item #4: Independently enable/disable text models and image models per provider (both default true) */
+  enableTextModels?: boolean
+  enableImageModels?: boolean
   models: ProviderModelEntry[]
 }
 
@@ -384,6 +387,8 @@ export interface AttachmentItem {
   psdLayerId?: string
   psdLayerName?: string
   psdApplyStyles?: boolean
+  /** Original .psd file path kept locally for Merge-to-PSD while path/sourcePath point to LocalLow cache PNG */
+  originPsdPath?: string
   selection?: SelectionExtractInfo
   selectionMaskDataUrl?: string
   selectionDraftOptions?: {
@@ -398,6 +403,8 @@ export interface TokenUsageInfo {
   reasoningTokens: number
   totalTokens: number
   tokensPerSecond?: number
+  /** Active milliseconds spent emitting output/thinking tokens (excludes tool/idle wait) */
+  activeOutputDurationMs?: number
 }
 
 export interface GeneratedImageItem {
@@ -505,6 +512,8 @@ export interface UsageRecord {
   tokensPerSecond?: number
   imageCount?: number
   durationMs?: number
+  /** Active milliseconds spent producing thinking/text output tokens */
+  activeOutputDurationMs?: number
   error?: string
 }
 

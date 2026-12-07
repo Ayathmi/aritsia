@@ -113,6 +113,8 @@ export function normalizeProvidersOnSettings(settings: AppSettings): AppSettings
           customBaseUrl: settings.textApi.customBaseUrl,
           textApiType: settings.textApi.apiType,
           imageApiType: settings.imageApi.apiType,
+          enableTextModels: true,
+          enableImageModels: true,
           models: Array.from(mergedMap.values())
         }
       ]
@@ -130,6 +132,8 @@ export function normalizeProvidersOnSettings(settings: AppSettings): AppSettings
           customBaseUrl: settings.textApi.customBaseUrl,
           textApiType: settings.textApi.apiType,
           imageApiType: 'images',
+          enableTextModels: true,
+          enableImageModels: false,
           models: textModels
         },
         {
@@ -140,6 +144,8 @@ export function normalizeProvidersOnSettings(settings: AppSettings): AppSettings
           customBaseUrl: settings.imageApi.customBaseUrl,
           textApiType: 'responses',
           imageApiType: settings.imageApi.apiType,
+          enableTextModels: false,
+          enableImageModels: true,
           models: imageModels
         }
       ]
@@ -148,8 +154,10 @@ export function normalizeProvidersOnSettings(settings: AppSettings): AppSettings
     }
   }
 
-  // Ensure every provider model entry has a valid kind
+  // Ensure every provider has valid text/image enable flags (default true) & model kinds
   for (const p of providers) {
+    p.enableTextModels = p.enableTextModels !== false
+    p.enableImageModels = p.enableImageModels !== false
     p.models = (p.models || []).map((m) => ({
       id: m.id,
       enabled: m.enabled !== false,
@@ -158,11 +166,13 @@ export function normalizeProvidersOnSettings(settings: AppSettings): AppSettings
   }
 
   if (providers.length > 0) {
-    if (!providers.some((p) => p.id === settings.defaultTextProviderId)) {
-      settings.defaultTextProviderId = providers[0].id
+    const firstTextP = providers.find((p) => p.enableTextModels !== false) || providers[0]
+    const firstImgP = providers.find((p) => p.enableImageModels !== false) || providers[0]
+    if (!providers.some((p) => p.id === settings.defaultTextProviderId && p.enableTextModels !== false)) {
+      settings.defaultTextProviderId = firstTextP.id
     }
-    if (!providers.some((p) => p.id === settings.defaultImageProviderId)) {
-      settings.defaultImageProviderId = providers[0].id
+    if (!providers.some((p) => p.id === settings.defaultImageProviderId && p.enableImageModels !== false)) {
+      settings.defaultImageProviderId = firstImgP.id
     }
 
     const defTextP = providers.find((p) => p.id === settings.defaultTextProviderId)
@@ -291,6 +301,17 @@ export class StorageManager {
 
   public getCacheDir(): string {
     const dir = path.join(this.storageRoot, 'cache')
+    fs.mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  /**
+   * Dedicated cache directory for extracted PSD layers/groups (stored under LocalLow/AppData cache,
+   * NEVER inside user workspace folders).
+   */
+  public getPsdLayerCacheDir(sessionId?: string): string {
+    const baseCache = path.join(getDefaultStorageRoot(), 'cache', 'psd-layers')
+    const dir = path.join(baseCache, sanitizeFsName(sessionId || 'draft', 'draft'))
     fs.mkdirSync(dir, { recursive: true })
     return dir
   }

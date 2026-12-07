@@ -26,7 +26,7 @@ import {
   getChatCompletionsTools,
   getResponsesApiTools
 } from '@shared/agent-tools'
-import { pruneHistoryForPrompt } from './compaction'
+import { estimateTimelineTokens, pruneHistoryForPrompt } from './compaction'
 import { withAutoRetry } from './retry'
 
 function guessMimeType(filePath: string): string {
@@ -199,16 +199,64 @@ export function resolveEffectiveImageConfig(settings: AppSettings, providerId?: 
   }
 }
 
-function getSendableAttachmentPaths(attachments?: AttachmentItem[]): string[] {
+/**
+ * PSD container attachments are strictly local-only (used for local layer extraction and Merge-to-PSD)
+ * and are NEVER transmitted to remote text or image models. Extracted `psd_layer` PNGs ARE sent.
+ */
+export function isLocalOnlyAttachment(att: AttachmentItem): boolean {
+  if (att.kind === 'psd') return true
+  const target = att.selection?.extractedPath || att.path
+  return Boolean(target && path.extname(target).toLowerCase() === '.psd')
+}
+
+export function getSendableAttachmentPaths(attachments?: AttachmentItem[]): string[] {
   if (!attachments || attachments.length === 0) return []
   const paths: string[] = []
   for (const att of attachments) {
+    if (isLocalOnlyAttachment(att)) continue
     const p = att.selection?.extractedPath || att.path
     if (p && fs.existsSync(p)) {
       paths.push(p)
     }
   }
   return paths
+}
+
+/**
+ * Item #10: Thinking counts as output context, and output speed strictly equals
+ * total output tokens (including thinking) divided by active output time only.
+ */
+export function computeStepUsageMetrics(input: {
+  serverInputTokens: number
+  fallbackInputTokens: number
+  serverOutputTokens: number
+  serverReasoningTokens: number
+  fullReasoningChars: number
+  fullTextChars: number
+  activeOutputDurationMs: number
+}): TokenUsageInfo {
+  const estReasoning =
+    input.fullReasoningChars > 0 ? Math.max(1, Math.ceil(input.fullReasoningChars / 3.2)) : 0
+  const estText =
+    input.fullTextChars > 0 ? Math.max(1, Math.ceil(input.fullTextChars / 3.2)) : 0
+  const reasoningTokens = Math.max(input.serverReasoningTokens, estReasoning)
+  const outputTokens = Math.max(input.serverOutputTokens, reasoningTokens + estText)
+  const inputTokens =
+    input.serverInputTokens > 0 ? input.serverInputTokens : input.fallbackInputTokens
+  const totalTokens = inputTokens + outputTokens
+  const activeMs = Math.max(0, Math.round(input.activeOutputDurationMs))
+  const tokensPerSecond =
+    outputTokens > 0 && activeMs > 0
+      ? Number((outputTokens / Math.max(0.05, activeMs / 1000)).toFixed(1))
+      : 0
+  return {
+    inputTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens,
+    tokensPerSecond,
+    activeOutputDurationMs: activeMs
+  }
 }
 
 export type ToolCallExecutor = (
@@ -378,16 +426,39 @@ async function executeResponsesTextStream(
     type: 'start'
   })
 
-  const streamStart = Date.now()
-  let firstTokenTime: number | null = null
+  const fallbackInputTokens = estimateTimelineTokens(prunedHistory)
   let fullText = ''
   let fullReasoning = ''
   let responseId: string | undefined
-  let approxChars = 0
   const inlineImages: GeneratedImageItem[] = []
   let totalInputTokens = 0
   let totalOutputTokens = 0
   let totalReasoningTokens = 0
+  let activeOutputDurationMs = 0
+
+  const buildCurrentUsage = (): TokenUsageInfo =>
+    computeStepUsageMetrics({
+      serverInputTokens: totalInputTokens,
+      fallbackInputTokens,
+      serverOutputTokens: totalOutputTokens,
+      serverReasoningTokens: totalReasoningTokens,
+      fullReasoningChars: fullReasoning.length,
+      fullTextChars: fullText.length,
+      activeOutputDurationMs
+    })
+
+  const emitStepUsage = (): TokenUsageInfo => {
+    const u = buildCurrentUsage()
+    params.emit({
+      requestId: params.requestId,
+      sessionId: params.sessionId,
+      itemId: params.itemId,
+      type: 'usage',
+      usage: u,
+      tokensPerSecond: u.tokensPerSecond
+    })
+    return u
+  }
 
   const MAX_TOOL_ROUNDS = 10
 
@@ -411,48 +482,65 @@ async function executeResponsesTextStream(
       }
     }
 
-    let res = await fetch(`${baseUrl}/responses`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body),
-      signal: params.signal
-    })
+    let res: Response
+    try {
+      res = await fetch(`${baseUrl}/responses`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(body),
+        signal: params.signal
+      })
 
-    // Fallback: if reasoning.summary is rejected by a model/org tier, retry once without reasoning block
-    if (!res.ok && res.status === 400 && body.reasoning) {
-      const errText = await res.clone().text().catch(() => '')
-      if (errText.toLowerCase().includes('summary') || errText.toLowerCase().includes('reasoning')) {
-        delete body.reasoning
-        res = await fetch(`${baseUrl}/responses`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify(body),
-          signal: params.signal
-        })
+      // Fallback: if reasoning.summary is rejected by a model/org tier, retry once without reasoning block
+      if (!res.ok && res.status === 400 && body.reasoning) {
+        const errText = await res.clone().text().catch(() => '')
+        if (errText.toLowerCase().includes('summary') || errText.toLowerCase().includes('reasoning')) {
+          delete body.reasoning
+          res = await fetch(`${baseUrl}/responses`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(body),
+            signal: params.signal
+          })
+        }
       }
-    }
 
-    if (!res.ok) {
-      throw new Error(await parseErrorResponse(res))
-    }
-    if (!res.body) {
-      throw new Error('Empty streaming response body')
+      if (!res.ok) {
+        throw new Error(await parseErrorResponse(res))
+      }
+      if (!res.body) {
+        throw new Error('Empty streaming response body')
+      }
+    } catch (err) {
+      if (fullReasoning.length > 0 || fullText.length > 0 || totalOutputTokens > 0) {
+        const partial = emitStepUsage()
+        ;(err as Error & { partialUsage?: TokenUsageInfo }).partialUsage = partial
+      }
+      throw err
     }
 
     let reasoningOpen = false
     let reasoningSpanStart: number | null = null
+    let reasoningActiveCursor: number | null = null
     let reasoningSpanText = ''
+    let reasoningStepChars = 0
     let outputSpanStart: number | null = null
+    let outputActiveCursor: number | null = null
     let outputSpanText = ''
-    const flushReasoningSpan = () => {
+
+    const flushReasoningSpan = (emitUsageNow = true) => {
+      const now = Date.now()
+      if (reasoningActiveCursor !== null) {
+        activeOutputDurationMs += Math.max(1, now - reasoningActiveCursor)
+        reasoningActiveCursor = null
+      }
       if (reasoningSpanStart !== null) {
-        const now = Date.now()
         params.onTrace?.({
           id: `tr_thk_${now}_${Math.random().toString(36).slice(2, 5)}`,
           kind: 'span',
@@ -465,11 +553,17 @@ async function executeResponsesTextStream(
         })
         reasoningSpanStart = null
         reasoningSpanText = ''
+        reasoningStepChars = 0
+        if (emitUsageNow) emitStepUsage()
       }
     }
-    const flushOutputSpan = () => {
+    const flushOutputSpan = (emitUsageNow = true) => {
+      const now = Date.now()
+      if (outputActiveCursor !== null) {
+        activeOutputDurationMs += Math.max(1, now - outputActiveCursor)
+        outputActiveCursor = null
+      }
       if (outputSpanStart !== null) {
-        const now = Date.now()
         params.onTrace?.({
           id: `tr_out_${now}_${Math.random().toString(36).slice(2, 5)}`,
           kind: 'span',
@@ -482,6 +576,7 @@ async function executeResponsesTextStream(
         })
         outputSpanStart = null
         outputSpanText = ''
+        if (emitUsageNow) emitStepUsage()
       }
     }
     const fnCallByItemId = new Map<
@@ -490,179 +585,195 @@ async function executeResponsesTextStream(
     >()
     const completedFnCalls: Array<{ call_id: string; name: string; arguments: string }> = []
 
-    for await (const sse of iterateSseEvents(res.body, params.signal)) {
-      if (sse.data === '[DONE]') break
-      let ev: Record<string, unknown>
-      try {
-        ev = JSON.parse(sse.data)
-      } catch {
-        continue
-      }
+    try {
+      for await (const sse of iterateSseEvents(res.body, params.signal)) {
+        if (sse.data === '[DONE]') break
+        let ev: Record<string, unknown>
+        try {
+          ev = JSON.parse(sse.data)
+        } catch {
+          continue
+        }
 
-      const evType = String(ev.type || sse.event || '')
+        const evType = String(ev.type || sse.event || '')
 
-      if (evType === 'response.created') {
-        const resp = ev.response as Record<string, unknown> | undefined
-        if (resp?.id) responseId = String(resp.id)
-      } else if (evType === 'response.output_item.added') {
-        const item = ev.item as Record<string, unknown> | undefined
-        if (item?.type === 'reasoning') {
-          flushOutputSpan()
-          reasoningOpen = true
-          if (reasoningSpanStart === null) reasoningSpanStart = Date.now()
-          params.emit({
-            requestId: params.requestId,
-            sessionId: params.sessionId,
-            itemId: params.itemId,
-            type: 'reasoning_start'
-          })
-        } else if (item?.type === 'function_call') {
-          const itemIdKey = String(item.id || item.call_id || `fc_${fnCallByItemId.size}`)
-          fnCallByItemId.set(itemIdKey, {
-            call_id: String(item.call_id || itemIdKey),
-            name: String(item.name || ''),
-            arguments: String(item.arguments || '')
-          })
-        }
-      } else if (evType === 'response.function_call_arguments.delta') {
-        const itemIdKey = String(ev.item_id || '')
-        const entry = fnCallByItemId.get(itemIdKey)
-        if (entry && typeof ev.delta === 'string') {
-          entry.arguments += ev.delta
-        }
-      } else if (evType === 'response.function_call_arguments.done') {
-        const itemIdKey = String(ev.item_id || '')
-        const entry = fnCallByItemId.get(itemIdKey)
-        if (entry && typeof ev.arguments === 'string') {
-          entry.arguments = ev.arguments
-        }
-      } else if (
-        evType === 'response.reasoning_summary_text.delta' ||
-        evType === 'response.reasoning_text.delta'
-      ) {
-        if (!reasoningOpen) {
-          flushOutputSpan()
-          reasoningOpen = true
-          if (reasoningSpanStart === null) reasoningSpanStart = Date.now()
-          params.emit({
-            requestId: params.requestId,
-            sessionId: params.sessionId,
-            itemId: params.itemId,
-            type: 'reasoning_start'
-          })
-        }
-        const delta = String(ev.delta || '')
-        if (delta) {
-          if (!firstTokenTime) firstTokenTime = Date.now()
-          fullReasoning += delta
-          reasoningSpanText += delta
-          approxChars += delta.length
-          const elapsed = Math.max(0.15, (Date.now() - (firstTokenTime || streamStart)) / 1000)
-          params.emit({
-            requestId: params.requestId,
-            sessionId: params.sessionId,
-            itemId: params.itemId,
-            type: 'reasoning_delta',
-            delta,
-            tokensPerSecond: Number((approxChars / 3.5 / elapsed).toFixed(1))
-          })
-        }
-      } else if (
-        evType === 'response.reasoning_summary_part.done' ||
-        evType === 'response.reasoning_summary_text.done'
-      ) {
-        if (reasoningOpen) {
-          reasoningOpen = false
-          flushReasoningSpan()
-          params.emit({
-            requestId: params.requestId,
-            sessionId: params.sessionId,
-            itemId: params.itemId,
-            type: 'reasoning_done'
-          })
-        }
-      } else if (evType === 'response.output_item.done') {
-        const item = ev.item as Record<string, unknown> | undefined
-        if (item?.type === 'reasoning' && reasoningOpen) {
-          reasoningOpen = false
-          flushReasoningSpan()
-          params.emit({
-            requestId: params.requestId,
-            sessionId: params.sessionId,
-            itemId: params.itemId,
-            type: 'reasoning_done'
-          })
-        } else if (item?.type === 'function_call') {
-          const itemIdKey = String(item.id || item.call_id || '')
-          const cached = fnCallByItemId.get(itemIdKey)
-          completedFnCalls.push({
-            call_id: String(item.call_id || cached?.call_id || itemIdKey),
-            name: String(item.name || cached?.name || ''),
-            arguments: String(item.arguments || cached?.arguments || '{}')
-          })
-        } else if (item?.type === 'image_generation_call' && typeof item.result === 'string') {
-          const saved = saveBase64Image(item.result, params.generatedDir, 'resp_img')
-          const imgEntry: GeneratedImageItem = {
-            id: `img_${Date.now()}_${inlineImages.length}`,
-            path: saved,
-            revisedPrompt: item.revised_prompt ? String(item.revised_prompt) : undefined
+        if (evType === 'response.created') {
+          const resp = ev.response as Record<string, unknown> | undefined
+          if (resp?.id) responseId = String(resp.id)
+        } else if (evType === 'response.output_item.added') {
+          const item = ev.item as Record<string, unknown> | undefined
+          if (item?.type === 'reasoning') {
+            flushOutputSpan()
+            reasoningOpen = true
+            if (reasoningSpanStart === null) reasoningSpanStart = Date.now()
+            params.emit({
+              requestId: params.requestId,
+              sessionId: params.sessionId,
+              itemId: params.itemId,
+              type: 'reasoning_start'
+            })
+          } else if (item?.type === 'function_call') {
+            const itemIdKey = String(item.id || item.call_id || `fc_${fnCallByItemId.size}`)
+            fnCallByItemId.set(itemIdKey, {
+              call_id: String(item.call_id || itemIdKey),
+              name: String(item.name || ''),
+              arguments: String(item.arguments || '')
+            })
           }
-          inlineImages.push(imgEntry)
-          params.emit({
-            requestId: params.requestId,
-            sessionId: params.sessionId,
-            itemId: params.itemId,
-            type: 'inline_image',
-            imagePath: saved,
-            revisedPrompt: imgEntry.revisedPrompt
-          })
+        } else if (evType === 'response.function_call_arguments.delta') {
+          const itemIdKey = String(ev.item_id || '')
+          const entry = fnCallByItemId.get(itemIdKey)
+          if (entry && typeof ev.delta === 'string') {
+            entry.arguments += ev.delta
+          }
+        } else if (evType === 'response.function_call_arguments.done') {
+          const itemIdKey = String(ev.item_id || '')
+          const entry = fnCallByItemId.get(itemIdKey)
+          if (entry && typeof ev.arguments === 'string') {
+            entry.arguments = ev.arguments
+          }
+        } else if (
+          evType === 'response.reasoning_summary_text.delta' ||
+          evType === 'response.reasoning_text.delta'
+        ) {
+          if (!reasoningOpen) {
+            flushOutputSpan()
+            reasoningOpen = true
+            if (reasoningSpanStart === null) reasoningSpanStart = Date.now()
+            params.emit({
+              requestId: params.requestId,
+              sessionId: params.sessionId,
+              itemId: params.itemId,
+              type: 'reasoning_start'
+            })
+          }
+          const delta = String(ev.delta || '')
+          if (delta) {
+            const now = Date.now()
+            if (reasoningActiveCursor === null) reasoningActiveCursor = now
+            fullReasoning += delta
+            reasoningSpanText += delta
+            reasoningStepChars += delta.length
+            params.emit({
+              requestId: params.requestId,
+              sessionId: params.sessionId,
+              itemId: params.itemId,
+              type: 'reasoning_delta',
+              delta
+            })
+            // Account context & output rate once per reasoning step (paragraph boundary)
+            if (delta.includes('\n\n') && reasoningStepChars >= 60) {
+              activeOutputDurationMs += Math.max(1, now - reasoningActiveCursor)
+              reasoningActiveCursor = now
+              reasoningStepChars = 0
+              emitStepUsage()
+            }
+          }
+        } else if (
+          evType === 'response.reasoning_summary_part.done' ||
+          evType === 'response.reasoning_summary_text.done'
+        ) {
+          if (reasoningOpen) {
+            reasoningOpen = false
+            flushReasoningSpan()
+            params.emit({
+              requestId: params.requestId,
+              sessionId: params.sessionId,
+              itemId: params.itemId,
+              type: 'reasoning_done'
+            })
+          }
+        } else if (evType === 'response.output_item.done') {
+          const item = ev.item as Record<string, unknown> | undefined
+          if (item?.type === 'reasoning' && reasoningOpen) {
+            reasoningOpen = false
+            flushReasoningSpan()
+            params.emit({
+              requestId: params.requestId,
+              sessionId: params.sessionId,
+              itemId: params.itemId,
+              type: 'reasoning_done'
+            })
+          } else if (item?.type === 'function_call') {
+            const itemIdKey = String(item.id || item.call_id || '')
+            const cached = fnCallByItemId.get(itemIdKey)
+            completedFnCalls.push({
+              call_id: String(item.call_id || cached?.call_id || itemIdKey),
+              name: String(item.name || cached?.name || ''),
+              arguments: String(item.arguments || cached?.arguments || '{}')
+            })
+          } else if (item?.type === 'image_generation_call' && typeof item.result === 'string') {
+            const saved = saveBase64Image(item.result, params.generatedDir, 'resp_img')
+            const imgEntry: GeneratedImageItem = {
+              id: `img_${Date.now()}_${inlineImages.length}`,
+              path: saved,
+              revisedPrompt: item.revised_prompt ? String(item.revised_prompt) : undefined
+            }
+            inlineImages.push(imgEntry)
+            params.emit({
+              requestId: params.requestId,
+              sessionId: params.sessionId,
+              itemId: params.itemId,
+              type: 'inline_image',
+              imagePath: saved,
+              revisedPrompt: imgEntry.revisedPrompt
+            })
+          }
+        } else if (evType === 'response.output_text.delta' || evType === 'response.text.delta') {
+          if (reasoningOpen) {
+            reasoningOpen = false
+            flushReasoningSpan()
+            params.emit({
+              requestId: params.requestId,
+              sessionId: params.sessionId,
+              itemId: params.itemId,
+              type: 'reasoning_done'
+            })
+          }
+          const delta = String(ev.delta || '')
+          if (delta) {
+            const now = Date.now()
+            if (outputSpanStart === null) outputSpanStart = now
+            if (outputActiveCursor === null) outputActiveCursor = now
+            fullText += delta
+            outputSpanText += delta
+            params.emit({
+              requestId: params.requestId,
+              sessionId: params.sessionId,
+              itemId: params.itemId,
+              type: 'text_delta',
+              delta
+            })
+          }
+        } else if (evType === 'response.completed') {
+          const resp = (ev.response || {}) as Record<string, unknown>
+          if (resp.id) responseId = String(resp.id)
+          const u = (resp.usage || {}) as Record<string, unknown>
+          const outDetails = (u.output_tokens_details || {}) as Record<string, unknown>
+          totalInputTokens = Math.max(totalInputTokens, Number(u.input_tokens || 0))
+          totalOutputTokens += Number(u.output_tokens || 0)
+          totalReasoningTokens += Number(outDetails.reasoning_tokens || 0)
+        } else if (evType === 'response.failed' || evType === 'error') {
+          const errObj = (ev.error ||
+            (ev.response as Record<string, unknown> | undefined)?.error ||
+            {}) as Record<string, unknown>
+          throw new Error(String(errObj.message || 'OpenAI Responses stream failed'))
         }
-      } else if (evType === 'response.output_text.delta' || evType === 'response.text.delta') {
-        if (reasoningOpen) {
-          reasoningOpen = false
-          flushReasoningSpan()
-          params.emit({
-            requestId: params.requestId,
-            sessionId: params.sessionId,
-            itemId: params.itemId,
-            type: 'reasoning_done'
-          })
-        }
-        const delta = String(ev.delta || '')
-        if (delta) {
-          if (outputSpanStart === null) outputSpanStart = Date.now()
-          if (!firstTokenTime) firstTokenTime = Date.now()
-          fullText += delta
-          outputSpanText += delta
-          approxChars += delta.length
-          const elapsed = Math.max(0.15, (Date.now() - (firstTokenTime || streamStart)) / 1000)
-          params.emit({
-            requestId: params.requestId,
-            sessionId: params.sessionId,
-            itemId: params.itemId,
-            type: 'text_delta',
-            delta,
-            tokensPerSecond: Number((approxChars / 3.5 / elapsed).toFixed(1))
-          })
-        }
-      } else if (evType === 'response.completed') {
-        const resp = (ev.response || {}) as Record<string, unknown>
-        if (resp.id) responseId = String(resp.id)
-        const u = (resp.usage || {}) as Record<string, unknown>
-        const outDetails = (u.output_tokens_details || {}) as Record<string, unknown>
-        totalInputTokens = Math.max(totalInputTokens, Number(u.input_tokens || 0))
-        totalOutputTokens += Number(u.output_tokens || 0)
-        totalReasoningTokens += Number(outDetails.reasoning_tokens || 0)
-      } else if (evType === 'response.failed' || evType === 'error') {
-        const errObj = (ev.error ||
-          (ev.response as Record<string, unknown> | undefined)?.error ||
-          {}) as Record<string, unknown>
-        throw new Error(String(errObj.message || 'OpenAI Responses stream failed'))
       }
+
+      if (params.signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError')
+      }
+    } catch (err) {
+      flushReasoningSpan(false)
+      flushOutputSpan(false)
+      const partial = emitStepUsage()
+      ;(err as Error & { partialUsage?: TokenUsageInfo }).partialUsage = partial
+      throw err
     }
 
     if (reasoningOpen) {
-      flushReasoningSpan()
+      flushReasoningSpan(false)
       params.emit({
         requestId: params.requestId,
         sessionId: params.sessionId,
@@ -670,7 +781,8 @@ async function executeResponsesTextStream(
         type: 'reasoning_done'
       })
     }
-    flushOutputSpan()
+    flushOutputSpan(false)
+    emitStepUsage()
 
     // If no function calls or no tool executor, we're done!
     if (completedFnCalls.length === 0 || !params.executeTool) {
@@ -706,18 +818,7 @@ async function executeResponsesTextStream(
     }
   }
 
-  const elapsedSec = Math.max(0.1, (Date.now() - (firstTokenTime || streamStart)) / 1000)
-  let outputTokens = totalOutputTokens
-  if (outputTokens === 0 && (fullText.length > 0 || fullReasoning.length > 0)) {
-    outputTokens = Math.max(1, Math.round((fullText.length + fullReasoning.length) / 3.5))
-  }
-  const usage: TokenUsageInfo = {
-    inputTokens: totalInputTokens,
-    outputTokens,
-    reasoningTokens: totalReasoningTokens,
-    totalTokens: totalInputTokens + outputTokens,
-    tokensPerSecond: outputTokens > 0 ? Number((outputTokens / elapsedSec).toFixed(1)) : 0
-  }
+  const usage = buildCurrentUsage()
 
   return {
     text: fullText,
@@ -807,14 +908,37 @@ async function executeChatCompletionsStream(
     type: 'start'
   })
 
-  const streamStart = Date.now()
-  let firstTokenTime: number | null = null
+  const fallbackInputTokens = estimateTimelineTokens(prunedHistory)
   let fullText = ''
   let fullReasoning = ''
-  let approxChars = 0
   let totalInputTokens = 0
   let totalOutputTokens = 0
   let totalReasoningTokens = 0
+  let activeOutputDurationMs = 0
+
+  const buildCurrentUsage = (): TokenUsageInfo =>
+    computeStepUsageMetrics({
+      serverInputTokens: totalInputTokens,
+      fallbackInputTokens,
+      serverOutputTokens: totalOutputTokens,
+      serverReasoningTokens: totalReasoningTokens,
+      fullReasoningChars: fullReasoning.length,
+      fullTextChars: fullText.length,
+      activeOutputDurationMs
+    })
+
+  const emitStepUsage = (): TokenUsageInfo => {
+    const u = buildCurrentUsage()
+    params.emit({
+      requestId: params.requestId,
+      sessionId: params.sessionId,
+      itemId: params.itemId,
+      type: 'usage',
+      usage: u,
+      tokensPerSecond: u.tokensPerSecond
+    })
+    return u
+  }
 
   const MAX_TOOL_ROUNDS = 10
 
@@ -835,31 +959,48 @@ async function executeChatCompletionsStream(
       body.reasoning_effort = effectiveEffort
     }
 
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body),
-      signal: params.signal
-    })
+    let res: Response
+    try {
+      res = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(body),
+        signal: params.signal
+      })
 
-    if (!res.ok) {
-      throw new Error(await parseErrorResponse(res))
-    }
-    if (!res.body) {
-      throw new Error('Empty streaming response body')
+      if (!res.ok) {
+        throw new Error(await parseErrorResponse(res))
+      }
+      if (!res.body) {
+        throw new Error('Empty streaming response body')
+      }
+    } catch (err) {
+      if (fullReasoning.length > 0 || fullText.length > 0 || totalOutputTokens > 0) {
+        const partial = emitStepUsage()
+        ;(err as Error & { partialUsage?: TokenUsageInfo }).partialUsage = partial
+      }
+      throw err
     }
 
     let reasoningOpen = false
     let reasoningSpanStart: number | null = null
+    let reasoningActiveCursor: number | null = null
     let reasoningSpanText = ''
+    let reasoningStepChars = 0
     let outputSpanStart: number | null = null
+    let outputActiveCursor: number | null = null
     let outputSpanText = ''
-    const flushReasoningSpan = () => {
+
+    const flushReasoningSpan = (emitUsageNow = true) => {
+      const now = Date.now()
+      if (reasoningActiveCursor !== null) {
+        activeOutputDurationMs += Math.max(1, now - reasoningActiveCursor)
+        reasoningActiveCursor = null
+      }
       if (reasoningSpanStart !== null) {
-        const now = Date.now()
         params.onTrace?.({
           id: `tr_thk_${now}_${Math.random().toString(36).slice(2, 5)}`,
           kind: 'span',
@@ -872,11 +1013,17 @@ async function executeChatCompletionsStream(
         })
         reasoningSpanStart = null
         reasoningSpanText = ''
+        reasoningStepChars = 0
+        if (emitUsageNow) emitStepUsage()
       }
     }
-    const flushOutputSpan = () => {
+    const flushOutputSpan = (emitUsageNow = true) => {
+      const now = Date.now()
+      if (outputActiveCursor !== null) {
+        activeOutputDurationMs += Math.max(1, now - outputActiveCursor)
+        outputActiveCursor = null
+      }
       if (outputSpanStart !== null) {
-        const now = Date.now()
         params.onTrace?.({
           id: `tr_out_${now}_${Math.random().toString(36).slice(2, 5)}`,
           kind: 'span',
@@ -889,6 +1036,7 @@ async function executeChatCompletionsStream(
         })
         outputSpanStart = null
         outputSpanText = ''
+        if (emitUsageNow) emitStepUsage()
       }
     }
     let roundText = ''
@@ -897,110 +1045,126 @@ async function executeChatCompletionsStream(
       { id: string; type: 'function'; function: { name: string; arguments: string } }
     >()
 
-    for await (const sse of iterateSseEvents(res.body, params.signal)) {
-      if (sse.data === '[DONE]') break
-      let chunk: Record<string, unknown>
-      try {
-        chunk = JSON.parse(sse.data)
-      } catch {
-        continue
-      }
+    try {
+      for await (const sse of iterateSseEvents(res.body, params.signal)) {
+        if (sse.data === '[DONE]') break
+        let chunk: Record<string, unknown>
+        try {
+          chunk = JSON.parse(sse.data)
+        } catch {
+          continue
+        }
 
-      const choices = (chunk.choices || []) as Array<Record<string, unknown>>
-      const delta = (choices[0]?.delta || {}) as Record<string, unknown>
+        const choices = (chunk.choices || []) as Array<Record<string, unknown>>
+        const delta = (choices[0]?.delta || {}) as Record<string, unknown>
 
-      const reasoningDelta = String(delta.reasoning_content || delta.reasoning || '')
-      if (reasoningDelta) {
-        if (!reasoningOpen) {
-          flushOutputSpan()
-          reasoningOpen = true
-          if (reasoningSpanStart === null) reasoningSpanStart = Date.now()
+        const reasoningDelta = String(delta.reasoning_content || delta.reasoning || '')
+        if (reasoningDelta) {
+          if (!reasoningOpen) {
+            flushOutputSpan()
+            reasoningOpen = true
+            if (reasoningSpanStart === null) reasoningSpanStart = Date.now()
+            params.emit({
+              requestId: params.requestId,
+              sessionId: params.sessionId,
+              itemId: params.itemId,
+              type: 'reasoning_start'
+            })
+          }
+          const now = Date.now()
+          if (reasoningActiveCursor === null) reasoningActiveCursor = now
+          fullReasoning += reasoningDelta
+          reasoningSpanText += reasoningDelta
+          reasoningStepChars += reasoningDelta.length
           params.emit({
             requestId: params.requestId,
             sessionId: params.sessionId,
             itemId: params.itemId,
-            type: 'reasoning_start'
+            type: 'reasoning_delta',
+            delta: reasoningDelta
           })
-        }
-        if (!firstTokenTime) firstTokenTime = Date.now()
-        fullReasoning += reasoningDelta
-        reasoningSpanText += reasoningDelta
-        approxChars += reasoningDelta.length
-        const elapsed = Math.max(0.15, (Date.now() - firstTokenTime) / 1000)
-        params.emit({
-          requestId: params.requestId,
-          sessionId: params.sessionId,
-          itemId: params.itemId,
-          type: 'reasoning_delta',
-          delta: reasoningDelta,
-          tokensPerSecond: Number((approxChars / 3.5 / elapsed).toFixed(1))
-        })
-      }
-
-      const contentDelta = typeof delta.content === 'string' ? delta.content : ''
-      if (contentDelta) {
-        if (reasoningOpen) {
-          reasoningOpen = false
-          flushReasoningSpan()
-          params.emit({
-            requestId: params.requestId,
-            sessionId: params.sessionId,
-            itemId: params.itemId,
-            type: 'reasoning_done'
-          })
-        }
-        if (outputSpanStart === null) outputSpanStart = Date.now()
-        if (!firstTokenTime) firstTokenTime = Date.now()
-        roundText += contentDelta
-        fullText += contentDelta
-        outputSpanText += contentDelta
-        approxChars += contentDelta.length
-        const elapsed = Math.max(0.15, (Date.now() - firstTokenTime) / 1000)
-        params.emit({
-          requestId: params.requestId,
-          sessionId: params.sessionId,
-          itemId: params.itemId,
-          type: 'text_delta',
-          delta: contentDelta,
-          tokensPerSecond: Number((approxChars / 3.5 / elapsed).toFixed(1))
-        })
-      }
-
-      const deltaTools = delta.tool_calls as Array<Record<string, unknown>> | undefined
-      if (Array.isArray(deltaTools)) {
-        for (const tc of deltaTools) {
-          const idx = Number(tc.index ?? 0)
-          const fn = (tc.function || {}) as Record<string, unknown>
-          let existing = toolCallsByIdx.get(idx)
-          if (!existing) {
-            existing = {
-              id: String(tc.id || `call_${round}_${idx}`),
-              type: 'function',
-              function: {
-                name: String(fn.name || ''),
-                arguments: String(fn.arguments || '')
-              }
-            }
-            toolCallsByIdx.set(idx, existing)
-          } else {
-            if (tc.id) existing.id = String(tc.id)
-            if (fn.name) existing.function.name += String(fn.name)
-            if (fn.arguments) existing.function.arguments += String(fn.arguments)
+          // Account context & output rate once per reasoning step (paragraph boundary)
+          if (reasoningDelta.includes('\n\n') && reasoningStepChars >= 60) {
+            activeOutputDurationMs += Math.max(1, now - reasoningActiveCursor)
+            reasoningActiveCursor = now
+            reasoningStepChars = 0
+            emitStepUsage()
           }
         }
+
+        const contentDelta = typeof delta.content === 'string' ? delta.content : ''
+        if (contentDelta) {
+          if (reasoningOpen) {
+            reasoningOpen = false
+            flushReasoningSpan()
+            params.emit({
+              requestId: params.requestId,
+              sessionId: params.sessionId,
+              itemId: params.itemId,
+              type: 'reasoning_done'
+            })
+          }
+          const now = Date.now()
+          if (outputSpanStart === null) outputSpanStart = now
+          if (outputActiveCursor === null) outputActiveCursor = now
+          roundText += contentDelta
+          fullText += contentDelta
+          outputSpanText += contentDelta
+          params.emit({
+            requestId: params.requestId,
+            sessionId: params.sessionId,
+            itemId: params.itemId,
+            type: 'text_delta',
+            delta: contentDelta
+          })
+        }
+
+        const deltaTools = delta.tool_calls as Array<Record<string, unknown>> | undefined
+        if (Array.isArray(deltaTools)) {
+          for (const tc of deltaTools) {
+            const idx = Number(tc.index ?? 0)
+            const fn = (tc.function || {}) as Record<string, unknown>
+            let existing = toolCallsByIdx.get(idx)
+            if (!existing) {
+              existing = {
+                id: String(tc.id || `call_${round}_${idx}`),
+                type: 'function',
+                function: {
+                  name: String(fn.name || ''),
+                  arguments: String(fn.arguments || '')
+                }
+              }
+              toolCallsByIdx.set(idx, existing)
+            } else {
+              if (tc.id) existing.id = String(tc.id)
+              if (fn.name) existing.function.name += String(fn.name)
+              if (fn.arguments) existing.function.arguments += String(fn.arguments)
+            }
+          }
+        }
+
+        if (chunk.usage && typeof chunk.usage === 'object') {
+          const u = chunk.usage as Record<string, unknown>
+          const compDetails = (u.completion_tokens_details || {}) as Record<string, unknown>
+          totalInputTokens = Math.max(totalInputTokens, Number(u.prompt_tokens || 0))
+          totalOutputTokens += Number(u.completion_tokens || 0)
+          totalReasoningTokens += Number(compDetails.reasoning_tokens || 0)
+        }
       }
 
-      if (chunk.usage && typeof chunk.usage === 'object') {
-        const u = chunk.usage as Record<string, unknown>
-        const compDetails = (u.completion_tokens_details || {}) as Record<string, unknown>
-        totalInputTokens = Math.max(totalInputTokens, Number(u.prompt_tokens || 0))
-        totalOutputTokens += Number(u.completion_tokens || 0)
-        totalReasoningTokens += Number(compDetails.reasoning_tokens || 0)
+      if (params.signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError')
       }
+    } catch (err) {
+      flushReasoningSpan(false)
+      flushOutputSpan(false)
+      const partial = emitStepUsage()
+      ;(err as Error & { partialUsage?: TokenUsageInfo }).partialUsage = partial
+      throw err
     }
 
     if (reasoningOpen) {
-      flushReasoningSpan()
+      flushReasoningSpan(false)
       params.emit({
         requestId: params.requestId,
         sessionId: params.sessionId,
@@ -1008,7 +1172,8 @@ async function executeChatCompletionsStream(
         type: 'reasoning_done'
       })
     }
-    flushOutputSpan()
+    flushOutputSpan(false)
+    emitStepUsage()
 
     const completedToolCalls = Array.from(toolCallsByIdx.entries())
       .sort((a, b) => a[0] - b[0])
@@ -1045,18 +1210,7 @@ async function executeChatCompletionsStream(
     }
   }
 
-  const elapsedSec = Math.max(0.1, (Date.now() - (firstTokenTime || streamStart)) / 1000)
-  let outputTokens = totalOutputTokens
-  if (outputTokens === 0 && (fullText.length > 0 || fullReasoning.length > 0)) {
-    outputTokens = Math.max(1, Math.round((fullText.length + fullReasoning.length) / 3.5))
-  }
-  const usage: TokenUsageInfo = {
-    inputTokens: totalInputTokens,
-    outputTokens,
-    reasoningTokens: totalReasoningTokens,
-    totalTokens: totalInputTokens + outputTokens,
-    tokensPerSecond: outputTokens > 0 ? Number((outputTokens / elapsedSec).toFixed(1)) : 0
-  }
+  const usage = buildCurrentUsage()
 
   return {
     text: fullText,
@@ -1160,6 +1314,7 @@ async function executeImagesApiGeneration(
 ): Promise<GeneratedImageItem[]> {
   const { params, generatedDir, signal } = req
   const validAttachments = (params.attachments || []).filter((att) => {
+    if (isLocalOnlyAttachment(att)) return false
     const p = att.selection?.submissionMode === 'inpaint_mask' ? att.path : att.selection?.extractedPath || att.path
     return p && fs.existsSync(p)
   })
@@ -1283,6 +1438,7 @@ async function executeResponsesImageGeneration(
   ]
 
   for (const att of params.attachments || []) {
+    if (isLocalOnlyAttachment(att)) continue
     const imgPath = att.selection?.extractedPath || att.path
     if (imgPath && fs.existsSync(imgPath)) {
       content.push({
@@ -1396,6 +1552,7 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
 function collectValidAttachmentDataUris(attachments?: AttachmentItem[]): string[] {
   const uris: string[] = []
   for (const att of attachments || []) {
+    if (isLocalOnlyAttachment(att)) continue
     const p =
       att.selection?.submissionMode === 'inpaint_mask'
         ? att.path

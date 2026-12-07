@@ -97,11 +97,12 @@ export interface ToolExecutionOutput {
 }
 
 function collectLatestReferenceAttachments(history: TimelineItem[]): AttachmentItem[] {
-  // Search backwards for the most recent user message containing attachments
+  // Search backwards for the most recent user message containing sendable (non-PSD-container) attachments
   for (let i = history.length - 1; i >= 0; i--) {
     const it = history[i]
     if (it.role === 'user' && it.attachments && it.attachments.length > 0) {
-      return it.attachments
+      const sendable = it.attachments.filter((att) => att.kind !== 'psd')
+      if (sendable.length > 0) return sendable
     }
   }
   return []
@@ -116,6 +117,9 @@ function findLatestSourcePsdPath(
     return primaryPsdPath
   }
   for (const att of attachments) {
+    if (att.originPsdPath?.toLowerCase().endsWith('.psd') && fs.existsSync(att.originPsdPath)) {
+      return att.originPsdPath
+    }
     if (att.sourcePath?.toLowerCase().endsWith('.psd') && fs.existsSync(att.sourcePath)) {
       return att.sourcePath
     }
@@ -129,6 +133,9 @@ function findLatestSourcePsdPath(
       return it.sourcePsdPath
     }
     for (const att of it.attachments || []) {
+      if (att.originPsdPath?.toLowerCase().endsWith('.psd') && fs.existsSync(att.originPsdPath)) {
+        return att.originPsdPath
+      }
       if (att.sourcePath?.toLowerCase().endsWith('.psd') && fs.existsSync(att.sourcePath)) {
         return att.sourcePath
       }
@@ -247,7 +254,8 @@ export async function executeSafeAgentTool(
     const allowedRoots: string[] = [
       ...(ws?.folders || []),
       ctx.generatedDir,
-      ctx.storage.getStorageRoot()
+      ctx.storage.getStorageRoot(),
+      ctx.storage.getPsdLayerCacheDir(ctx.sessionId)
     ]
 
     let output: ToolExecutionOutput

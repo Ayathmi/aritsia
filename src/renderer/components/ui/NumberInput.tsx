@@ -83,7 +83,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
         }}
         className={`flex-1 min-w-0 bg-transparent text-white tabular-nums placeholder:text-ag-muted focus:outline-none ${padCls} ${inputClassName}`}
       />
-      <div className="flex flex-col w-6 border-l border-white/[0.08] bg-white/[0.02] shrink-0">
+      <div className="flex flex-col w-6 shrink-0">
         <button
           type="button"
           tabIndex={-1}
@@ -94,7 +94,6 @@ export const NumberInput: React.FC<NumberInputProps> = ({
         >
           <ChevronUp className="w-3 h-3 stroke-[2.2]" />
         </button>
-        <div className="h-[1px] bg-white/[0.07]" />
         <button
           type="button"
           tabIndex={-1}

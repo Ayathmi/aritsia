@@ -46,9 +46,17 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const submenuCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  const eligibleProviders = useMemo(
+    () =>
+      providers.filter((p) =>
+        mode === 'text' ? p.enableTextModels !== false : p.enableImageModels !== false
+      ),
+    [providers, mode]
+  )
+
   const activeProvider = useMemo(
-    () => providers.find((p) => p.id === currentProviderId) || providers[0] || null,
-    [providers, currentProviderId]
+    () => eligibleProviders.find((p) => p.id === currentProviderId) || eligibleProviders[0] || null,
+    [eligibleProviders, currentProviderId]
   )
 
   const { currentEntries, otherEntries } = useMemo(() => {
@@ -70,7 +78,7 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
     const curr: ModelOptionEntry[] = []
     const other: ModelOptionEntry[] = []
 
-    for (const p of providers) {
+    for (const p of eligibleProviders) {
       const isCurrent = activeProvider ? p.id === activeProvider.id : false
       const list = p.models
         .filter((m) => m.enabled && matchesMode(m.kind))
@@ -106,7 +114,7 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
     other.sort(cmp)
 
     return { currentEntries: curr, otherEntries: other }
-  }, [providers, activeProvider, mode, selectedModel, sortBy, sortDir])
+  }, [eligibleProviders, activeProvider, mode, selectedModel, sortBy, sortDir])
 
   const updateScrollEdges = useCallback(() => {
     const el = listRef.current
@@ -305,13 +313,13 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
               currentEntries.map((entry) => renderModelRow(entry, false))
             )}
 
-            {/* Item #15: Other providers collapsed into a single inline block (no sub-level flyout jump) */}
+            {/* Item #6: Other providers title + content inside ONE unified rounded rectangle, NO horizontal divider above */}
             {otherEntries.length > 0 && (
-              <div className="pt-1.5 mt-1.5 border-t border-white/[0.07]">
+              <div className="mt-1.5 rounded-lg bg-white/[0.03] border border-white/[0.06] overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setOtherExpanded((v) => !v)}
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.06] flex items-center justify-between text-[11.5px] text-ag-secondary hover:text-white transition"
+                  className="w-full px-2.5 py-1.5 hover:bg-white/[0.04] flex items-center justify-between text-[11.5px] text-ag-secondary hover:text-white transition"
                 >
                   <span className="flex items-center gap-1.5">
                     {otherExpanded ? (
@@ -324,7 +332,7 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
                 </button>
 
                 {otherExpanded && (
-                  <div className="mt-1 p-1 rounded-lg bg-white/[0.025] border border-white/[0.06] space-y-0.5">
+                  <div className="px-1 pb-1 space-y-0.5">
                     {otherEntries.map((entry) => renderModelRow(entry, true))}
                   </div>
                 )}
