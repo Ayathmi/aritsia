@@ -32,15 +32,7 @@ jobs:
           path: release/*.exe
 
   build-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-14
-            arch: arm64
-          - os: macos-15-intel
-            arch: x64
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -51,13 +43,13 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: bash scripts/prepare-python-mac.sh ${{ matrix.arch }}
+      - run: bash scripts/prepare-python-mac.sh arm64
       - run: pnpm run typecheck
       - run: pnpm test
-      - run: pnpm run build && npx electron-builder --mac --${{ matrix.arch }}
+      - run: pnpm run build:mac
       - uses: actions/upload-artifact@v4
         with:
-          name: Aritsia-macOS-${{ matrix.arch }}
+          name: Aritsia-macOS-arm64
           path: |
             release/*.dmg
             release/*.zip

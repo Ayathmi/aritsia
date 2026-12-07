@@ -14,9 +14,9 @@
     "prepare:python": "powershell -ExecutionPolicy Bypass -File scripts/prepare-python.ps1",
     "prepare:python:mac": "bash scripts/prepare-python-mac.sh",
     "prepare:fonts": "powershell -ExecutionPolicy Bypass -File scripts/fetch-fonts.ps1",
-    "build:win": "pnpm run build && electron-builder --win --x64",
-    "build:mac": "pnpm run build && electron-builder --mac --arm64 --x64",
-    "build:mac:zip": "pnpm run build && electron-builder --mac zip --arm64 --x64",
+    "build:win": "pnpm run build && electron-builder --win --x64 --publish never",
+    "build:mac": "pnpm run build && electron-builder --mac --arm64 --publish never",
+    "build:mac:zip": "pnpm run build && electron-builder --mac zip --arm64 --publish never",
     "build:dir": "pnpm run build && electron-builder --win --x64 --dir"
   },
   "dependencies": {
