@@ -68,6 +68,16 @@ export function isPosixPathInsideRoots(targetPath: string, allowedRoots: string[
   return false
 }
 
+export function isPosixToolPathAllowed(
+  targetPath: string,
+  allowedRoots: string[],
+  controlMode: string
+): boolean {
+  if (!targetPath || !targetPath.trim()) return false
+  if (controlMode === 'unrestricted') return true
+  return isPosixPathInsideRoots(targetPath, allowedRoots)
+}
+
 export function guessImageMimeType(filePath: string): string {
   const ext = extname(filePath).toLowerCase()
   if (ext === '.png') return 'image/png'

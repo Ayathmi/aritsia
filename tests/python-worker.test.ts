@@ -152,26 +152,44 @@ describe('Bundled offline Python JSON-RPC worker', () => {
 
       const xlsInfo = await rpc<{
         category: string
-        excel: { sheets: Array<{ name: string; rows: string[][] }> }
+        excel: {
+          sheets: Array<{
+            name: string
+            rows: string[][]
+            styledRows?: Array<Array<{ v: string; bg?: string; bold?: boolean }>>
+            merges?: Array<{ r1: number; c1: number; r2: number; c2: number }>
+            colWidths?: number[]
+          }>
+        }
       }>('inspect_office_doc', {
         file_path: samples.xlsx,
         thumb_dir: path.join(tmpDir, 'thumbs')
       })
       expect(xlsInfo.category).toBe('excel')
       expect(xlsInfo.excel.sheets[0].name).toBe('Assets')
-      expect(xlsInfo.excel.sheets[0].rows[1][1]).toBe('Hero_Idle')
+      expect(xlsInfo.excel.sheets[0].rows[2][1]).toBe('Hero_Idle')
+      expect(xlsInfo.excel.sheets[0].merges).toContainEqual({ r1: 0, c1: 0, r2: 0, c2: 3 })
+      expect(xlsInfo.excel.sheets[0].styledRows?.[0][0].bold).toBe(true)
+      expect(xlsInfo.excel.sheets[0].styledRows?.[0][0].bg?.toLowerCase()).toBe('#2563eb')
+      expect((xlsInfo.excel.sheets[0].colWidths?.length || 0)).toBeGreaterThanOrEqual(4)
 
       const pptInfo = await rpc<{
         category: string
-        powerpoint: { slides: Array<{ title: string; notes: string }> }
+        powerpoint: {
+          slides: Array<{ title: string; notes: string }>
+          slideWidthEmu?: number
+          slideHeightEmu?: number
+        }
       }>('inspect_office_doc', {
         file_path: samples.pptx,
         thumb_dir: path.join(tmpDir, 'thumbs')
       })
       expect(pptInfo.category).toBe('powerpoint')
       expect(pptInfo.powerpoint.slides[0].title).toContain('Aritsia')
+      expect(pptInfo.powerpoint.slideWidthEmu || 0).toBeGreaterThan(10_000_000)
+      expect(pptInfo.powerpoint.slideHeightEmu || 0).toBeGreaterThan(5_000_000)
 
-      // 2. Render paginated screenshots + stitched long screenshot PNG
+      // 2. Render high-fidelity scene-graph paginated screenshots + stitched long screenshot PNG
       for (const file of [samples.docx, samples.xlsx, samples.pptx]) {
         const rendered = await rpc<{
           pages: Array<{ path: string; width: number; height: number }>
@@ -190,54 +208,13 @@ describe('Bundled offline Python JSON-RPC worker', () => {
         expect(rendered.longHeight).toBeGreaterThan(200)
       }
 
-      // 3. Light edit Word, Excel, PowerPoint and re-inspect
-      const editedDocx = await rpc<{
-        outputPath: string
-        info: { summaryText: string }
-      }>('edit_office_doc', {
-        file_path: samples.docx,
-        edits: {
-          paragraphs: [
-            { style: 'Heading 1', text: 'Updated Concept Spec' },
-            { style: 'Normal', text: 'Added light mode and mobile layout.' }
-          ]
-        }
-      })
-      expect(editedDocx.info.summaryText).toContain('Updated Concept Spec')
-
-      const editedXlsx = await rpc<{
-        outputPath: string
-        info: { excel: { sheets: Array<{ name: string; rows: string[][] }> } }
-      }>('edit_office_doc', {
-        file_path: samples.xlsx,
-        edits: {
-          sheets: [
-            {
-              name: 'UI_Assets',
-              rows: [
-                ['ID', 'Name'],
-                ['U01', 'LightTheme_Icon']
-              ]
-            }
-          ]
-        }
-      })
-      expect(editedXlsx.info.excel.sheets[0].name).toBe('UI_Assets')
-      expect(editedXlsx.info.excel.sheets[0].rows[1][1]).toBe('LightTheme_Icon')
-
-      const editedPptx = await rpc<{
-        outputPath: string
-        info: { powerpoint: { slides: Array<{ title: string; texts: string[]; notes: string }> } }
-      }>('edit_office_doc', {
-        file_path: samples.pptx,
-        edits: {
-          slides: [
-            { title: 'Updated Deck', texts: ['Slide Bullet A', 'Slide Bullet B'], notes: 'Reviewed' }
-          ]
-        }
-      })
-      expect(editedPptx.info.powerpoint.slides[0].title).toBe('Updated Deck')
-      expect(editedPptx.info.powerpoint.slides[0].notes).toBe('Reviewed')
+      // 3. Direct editing RPC must be strictly removed (read-only Office architecture)
+      await expect(
+        rpc('edit_office_doc', {
+          file_path: samples.docx,
+          edits: {}
+        })
+      ).rejects.toThrow(/Unknown method/i)
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }

@@ -51,6 +51,7 @@ import { ADOBE_READ_TOOLS, ADOBE_WRITE_TOOLS } from '@shared/agent-tools'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
+import { RangeSlider } from '../ui/RangeSlider'
 import { VendorIcon } from '../ui/VendorIcon'
 import { NumberInput } from '../ui/NumberInput'
 
@@ -1897,13 +1898,11 @@ export const SettingsView: React.FC = () => {
                       <span>{t(locale, 'selStabilizerStrength')}</span>
                       <span>{stabStrength}%</span>
                     </div>
-                    <input
-                      type="range"
+                    <RangeSlider
                       min={5}
                       max={95}
                       value={stabStrength}
-                      onChange={(e) => setStabStrength(Number(e.target.value))}
-                      className="w-full accent-white"
+                      onChange={setStabStrength}
                     />
                   </div>
                 </section>

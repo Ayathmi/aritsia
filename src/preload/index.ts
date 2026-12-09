@@ -11,8 +11,6 @@ import type {
   McpServerConfig,
   McpServerRuntimeState,
   McpTerminalShell,
-  OfficeDocInfo,
-  OfficeEditPayload,
   OfficeRenderResult,
   PythonRuntimeStatus,
   Session,
@@ -292,17 +290,19 @@ export const aritsiaApi: AritsiaBridge = {
     }): Promise<OfficeRenderResult> =>
       ipcRenderer.invoke('art:renderOfficeScreenshots', payload),
 
-    editOfficeDoc: (payload: {
+    exportDataUrlPng: (payload: {
       workspaceId: string
-      filePath: string
-      edits: OfficeEditPayload
-      mode: 'save' | 'save_as'
-    }): Promise<{
-      canceled: boolean
-      outputPath?: string
-      upgradedFromLegacy?: boolean
-      info?: OfficeDocInfo
-    }> => ipcRenderer.invoke('art:editOfficeDoc', payload)
+      dataUrl: string
+      suggestedName?: string
+    }): Promise<{ canceled: boolean; outputPath?: string }> =>
+      ipcRenderer.invoke('art:exportDataUrlPng', payload),
+
+    stageDataUrlPng: (payload: {
+      sessionId: string
+      dataUrl: string
+      suggestedName?: string
+    }): Promise<{ path: string }> =>
+      ipcRenderer.invoke('art:stageDataUrlPng', payload)
   },
 
   stats: {

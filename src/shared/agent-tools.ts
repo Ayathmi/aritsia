@@ -4,7 +4,8 @@ export const CONTROL_MODE_ORDER: readonly ControlMode[] = [
   'read_only',
   'fill_prompt',
   'auto_generate',
-  'accelerate'
+  'accelerate',
+  'unrestricted'
 ] as const
 
 export interface ToolSchemaSpec {
@@ -17,13 +18,18 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   list_workspace_files: {
     name: 'list_workspace_files',
     description:
-      'Read-only: List supported art and Office document files (PSD, PNG, JPG, JPEG, WEBP, GIF, BMP, DOC, DOCX, XLS, XLSX, PPT, PPTX) inside the current workspace folders.',
+      'Read-only: List supported art and Office document files (PSD, PNG, JPG, JPEG, WEBP, GIF, BMP, DOC, DOCX, XLS, XLSX, PPT, PPTX) inside the current workspace folders (or an optional external directory when in Unrestricted mode).',
     parameters: {
       type: 'object',
       properties: {
         query: {
           type: 'string',
           description: 'Optional case-insensitive filename substring filter.'
+        },
+        directory: {
+          type: 'string',
+          description:
+            'Optional directory path to scan (workspace subdirectories, or any accessible local directory when in Unrestricted mode).'
         }
       },
       additionalProperties: false
@@ -32,13 +38,13 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   inspect_art_file: {
     name: 'inspect_art_file',
     description:
-      'Read-only: Inspect image dimensions, PNG transparency/8-bit info, GIF frame count, PSD layer/group hierarchy, or Office document structure for a file inside the current workspace.',
+      'Read-only: Inspect image dimensions, PNG transparency/8-bit info, GIF frame count, PSD layer/group hierarchy, or Office document structure for a file inside the workspace (or any accessible local file in Unrestricted mode).',
     parameters: {
       type: 'object',
       properties: {
         file_path: {
           type: 'string',
-          description: 'Path of an art or Office file located within the current workspace.'
+          description: 'Path of an art or Office file (workspace path, or any accessible local path in Unrestricted mode).'
         }
       },
       required: ['file_path'],
@@ -48,13 +54,13 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   inspect_office_doc: {
     name: 'inspect_office_doc',
     description:
-      'Read-only: Parse a Word (.doc/.docx), Excel (.xls/.xlsx), or PowerPoint (.ppt/.pptx) document inside the workspace and return its structured content (paragraphs/tables, sheets/rows, or slides/notes) and plain text summary.',
+      'Read-only: Parse a Word (.doc/.docx), Excel (.xls/.xlsx), or PowerPoint (.ppt/.pptx) document inside the workspace (or any accessible local path in Unrestricted mode) and return its structured content and plain text summary.',
     parameters: {
       type: 'object',
       properties: {
         file_path: {
           type: 'string',
-          description: 'Path of an Office document inside the current workspace.'
+          description: 'Path of an Office document (workspace path, or any accessible local path in Unrestricted mode).'
         }
       },
       required: ['file_path'],
@@ -64,13 +70,13 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   render_office_screenshots: {
     name: 'render_office_screenshots',
     description:
-      'Read-only: Render visual PNG page/sheet/slide screenshots and a stitched vertical long screenshot for a Word, Excel, or PowerPoint file inside the workspace.',
+      'Read-only: Render visual PNG page/sheet/slide screenshots and a stitched vertical long screenshot for a Word, Excel, or PowerPoint file inside the workspace (or any accessible local path in Unrestricted mode).',
     parameters: {
       type: 'object',
       properties: {
         file_path: {
           type: 'string',
-          description: 'Path of an Office document inside the current workspace.'
+          description: 'Path of an Office document (workspace path, or any accessible local path in Unrestricted mode).'
         },
         max_pages: {
           type: 'integer',
@@ -81,79 +87,6 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
         include_long_screenshot: {
           type: 'boolean',
           description: 'Whether to stitch all pages vertically into a single long screenshot PNG (default true).'
-        }
-      },
-      required: ['file_path'],
-      additionalProperties: false
-    }
-  },
-  edit_office_doc: {
-    name: 'edit_office_doc',
-    description:
-      'Perform light structured editing on a Word (.doc/.docx), Excel (.xls/.xlsx), or PowerPoint (.ppt/.pptx) file inside the workspace. Legacy binary formats (.doc/.xls/.ppt) are safely saved as modern .docx/.xlsx/.pptx.',
-    parameters: {
-      type: 'object',
-      properties: {
-        file_path: {
-          type: 'string',
-          description: 'Source Office document path inside the current workspace.'
-        },
-        output_path: {
-          type: 'string',
-          description: 'Optional destination path inside the workspace (defaults to updating/upgrading in place).'
-        },
-        paragraphs: {
-          type: 'array',
-          description: 'For Word: ordered list of paragraphs ({ style: "Normal"|"Heading 1"|"Heading 2"|"Heading 3", text }).',
-          items: {
-            type: 'object',
-            properties: {
-              style: { type: 'string' },
-              text: { type: 'string' }
-            },
-            required: ['text']
-          }
-        },
-        tables: {
-          type: 'array',
-          description: 'For Word: optional list of tables ({ rows: string[][] }).',
-          items: {
-            type: 'object',
-            properties: {
-              rows: {
-                type: 'array',
-                items: { type: 'array', items: { type: 'string' } }
-              }
-            }
-          }
-        },
-        sheets: {
-          type: 'array',
-          description: 'For Excel: list of sheets ({ name, rows: string[][] }).',
-          items: {
-            type: 'object',
-            properties: {
-              name: { type: 'string' },
-              rows: {
-                type: 'array',
-                items: { type: 'array', items: { type: 'string' } }
-              }
-            },
-            required: ['name', 'rows']
-          }
-        },
-        slides: {
-          type: 'array',
-          description: 'For PowerPoint: list of slides ({ title, texts: string[], notes?: string }).',
-          items: {
-            type: 'object',
-            properties: {
-              title: { type: 'string' },
-              texts: { type: 'array', items: { type: 'string' } },
-              notes: { type: 'string' }
-            },
-            required: ['title']
-          }
         }
       },
       required: ['file_path'],
@@ -584,7 +517,6 @@ export const ADOBE_WRITE_TOOLS = [
 ] as const
 
 export const OFFICE_READ_TOOLS = ['inspect_office_doc', 'render_office_screenshots'] as const
-export const OFFICE_WRITE_TOOLS = ['edit_office_doc'] as const
 
 export const SUBAGENT_TOOLS = ['spawn_subagent', 'message_subagent', 'stop_subagent'] as const
 
@@ -612,18 +544,17 @@ export function getAllowedToolNames(
         'list_workspace_files',
         'inspect_art_file',
         ...OFFICE_READ_TOOLS,
-        ...OFFICE_WRITE_TOOLS,
         'ask_user',
         'generate_image',
         ...(subAgentsEnabled ? [...SUBAGENT_TOOLS] : []),
         ...(adobeEnabled ? [...ADOBE_READ_TOOLS, ...ADOBE_WRITE_TOOLS] : [])
       ]
     case 'accelerate':
+    case 'unrestricted':
       return [
         'list_workspace_files',
         'inspect_art_file',
         ...OFFICE_READ_TOOLS,
-        ...OFFICE_WRITE_TOOLS,
         'ask_user',
         'set_iteration_goal',
         'generate_image',
@@ -701,6 +632,14 @@ Workflow for each turn:
 1. Establish or update the Goal using "set_iteration_goal" when starting or when the user pivots direction.
 2. Call "generate_image" ONCE for this iteration round using the refined visual prompt (respecting any edited mask or original full reference image provided by the user).
 3. Immediately after "generate_image" finishes, present a concise review summary and wait for user review feedback or "End Iteration". Never run back-to-back generation rounds without pausing for user review.${goalContext}`
+    }
+
+    case 'unrestricted': {
+      const goalContext =
+        activeGoal && activeGoal.status !== 'ended'
+          ? `\nActive Iteration Goal: "${activeGoal.title}" (Round ${activeGoal.currentRound}; Criteria: ${activeGoal.criteria.join('; ')}).`
+          : ''
+      return `Control Mode: Unrestricted. You have full access to all image generation, Office inspection/screenshot, Adobe automation, and SubAgent tools, AND you may pass external local file/directory paths outside the active workspace to file tools using standard user-level OS file access (no special privilege escalation).${goalContext}`
     }
   }
 }

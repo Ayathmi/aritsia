@@ -10,8 +10,6 @@ import type {
   McpServerConfig,
   McpServerRuntimeState,
   McpTerminalShell,
-  OfficeDocInfo,
-  OfficeEditPayload,
   OfficeRenderResult,
   PythonRuntimeStatus,
   Session,
@@ -232,17 +230,17 @@ export interface AritsiaBridge {
       includeLongScreenshot?: boolean
     }) => Promise<OfficeRenderResult>
 
-    editOfficeDoc: (payload: {
+    exportDataUrlPng: (payload: {
       workspaceId: string
-      filePath: string
-      edits: OfficeEditPayload
-      mode: 'save' | 'save_as'
-    }) => Promise<{
-      canceled: boolean
-      outputPath?: string
-      upgradedFromLegacy?: boolean
-      info?: OfficeDocInfo
-    }>
+      dataUrl: string
+      suggestedName?: string
+    }) => Promise<{ canceled: boolean; outputPath?: string }>
+
+    stageDataUrlPng: (payload: {
+      sessionId: string
+      dataUrl: string
+      suggestedName?: string
+    }) => Promise<{ path: string }>
   }
 
   stats: {

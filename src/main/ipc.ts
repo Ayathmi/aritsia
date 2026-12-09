@@ -13,7 +13,6 @@ import type {
   IterationGoal,
   McpServerConfig,
   OfficeDocInfo,
-  OfficeEditPayload,
   OfficeRenderResult,
   PsdInspectResult,
   Session,
@@ -1084,61 +1083,47 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle(
-    'art:editOfficeDoc',
+    'art:exportDataUrlPng',
     async (
       _ev,
-      payload: {
-        workspaceId: string
-        filePath: string
-        edits: OfficeEditPayload
-        mode: 'save' | 'save_as'
-      }
-    ): Promise<{
-      canceled: boolean
-      outputPath?: string
-      upgradedFromLegacy?: boolean
-      info?: OfficeDocInfo
-    }> => {
+      payload: { workspaceId: string; dataUrl: string; suggestedName?: string }
+    ): Promise<{ canceled: boolean; outputPath?: string }> => {
       const ws = storage.getWorkspace(payload.workspaceId)
-      const ext = path.extname(payload.filePath).toLowerCase()
-      const targetExt =
-        ext === '.doc' || ext === '.docx'
-          ? 'docx'
-          : ext === '.xls' || ext === '.xlsx'
-            ? 'xlsx'
-            : 'pptx'
-      let targetPath: string | null = null
+      const win = getMainWindow()
+      const defaultDir = ws?.primaryFolder || storage.getStorageRoot()
+      const defaultName = payload.suggestedName || `aritsia_doc_${Date.now()}.png`
 
-      if (payload.mode === 'save_as') {
-        const win = getMainWindow()
-        const stem = path.basename(payload.filePath, ext) || 'document'
-        const defaultDir = ws?.primaryFolder || path.dirname(payload.filePath)
-        const saveRes = await dialog.showSaveDialog(win ?? undefined!, {
-          defaultPath: path.join(defaultDir, `${stem}_edited.${targetExt}`),
-          filters: [{ name: `${targetExt.toUpperCase()} Document (*.${targetExt})`, extensions: [targetExt] }]
-        })
-        if (saveRes.canceled || !saveRes.filePath) {
-          return { canceled: true }
-        }
-        targetPath = saveRes.filePath
-      }
-
-      const res = await python.call<{
-        outputPath: string
-        upgradedFromLegacy: boolean
-        info: OfficeDocInfo
-      }>('edit_office_doc', {
-        file_path: payload.filePath,
-        edits: payload.edits,
-        output_path: targetPath,
-        thumb_dir: storage.getCacheDir()
+      const saveRes = await dialog.showSaveDialog(win ?? undefined!, {
+        defaultPath: path.join(defaultDir, defaultName),
+        filters: [{ name: 'PNG Image (*.png)', extensions: ['png'] }]
       })
-      return {
-        canceled: false,
-        outputPath: res.outputPath,
-        upgradedFromLegacy: res.upgradedFromLegacy,
-        info: res.info
+      if (saveRes.canceled || !saveRes.filePath) {
+        return { canceled: true }
       }
+
+      const rawB64 = String(payload.dataUrl || '').replace(/^data:image\/[^;]+;base64,/, '')
+      fs.mkdirSync(path.dirname(saveRes.filePath), { recursive: true })
+      fs.writeFileSync(saveRes.filePath, Buffer.from(rawB64, 'base64'))
+      return { canceled: false, outputPath: saveRes.filePath }
+    }
+  )
+
+  ipcMain.handle(
+    'art:stageDataUrlPng',
+    async (
+      _ev,
+      payload: { sessionId: string; dataUrl: string; suggestedName?: string }
+    ): Promise<{ path: string }> => {
+      const safeSession = (payload.sessionId || 'draft').replace(/[^a-zA-Z0-9_-]/g, '_')
+      const safeName = (payload.suggestedName || `office_capture_${Date.now()}.png`)
+        .replace(/[^a-zA-Z0-9._\u4e00-\u9fa5-]/g, '_')
+        .replace(/\.png$/i, '')
+      const outDir = path.join(storage.getCacheDir(), 'office_captures', safeSession)
+      fs.mkdirSync(outDir, { recursive: true })
+      const outPath = path.join(outDir, `${safeName}_${Date.now()}.png`)
+      const rawB64 = String(payload.dataUrl || '').replace(/^data:image\/[^;]+;base64,/, '')
+      fs.writeFileSync(outPath, Buffer.from(rawB64, 'base64'))
+      return { path: outPath }
     }
   )
 

@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react'
-import { marked } from 'marked'
 import {
   ChevronDown,
   ChevronRight,
@@ -34,8 +33,7 @@ import type {
 import { t, type TranslationKey } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { VendorIcon } from '../ui/VendorIcon'
-
-marked.setOptions({ breaks: true, gfm: true })
+import { MarkdownRenderer } from './MarkdownRenderer'
 
 interface MessageItemProps {
   item: TimelineItem
@@ -71,11 +69,14 @@ const FlatReasoningBlock: React.FC<{
       </button>
 
       {expanded && text && (
-        <div
-          onContextMenu={onContextMenu}
-          className="mt-1 ml-1.5 pl-3.5 border-l border-white/[0.1] text-[12.5px] leading-relaxed text-ag-secondary/90 whitespace-pre-wrap select-text"
-        >
-          {text}
+        <div className="mt-1 ml-1.5 pl-3.5 border-l border-white/[0.1]">
+          <MarkdownRenderer
+            text={text}
+            streaming={Boolean(active)}
+            variant="reasoning"
+            locale={locale}
+            onContextMenu={onContextMenu}
+          />
         </div>
       )}
     </div>
@@ -406,24 +407,23 @@ const AskQuestionCard: React.FC<{
   )
 }
 
-/** Markdown text block renderer */
+/** Markdown text block renderer (GFM, tables, syntax highlighting, KaTeX math) */
 const MarkdownBlock: React.FC<{
   text: string
+  streaming?: boolean
+  locale: Locale
   onContextMenu: (e: React.MouseEvent) => void
-}> = ({ text, onContextMenu }) => {
-  const html = useMemo(() => {
-    if (!text) return ''
-    try {
-      return marked.parse(text) as string
-    } catch {
-      return text
-    }
-  }, [text])
-
+}> = ({ text, streaming, locale, onContextMenu }) => {
   if (!text) return null
   return (
-    <div onContextMenu={onContextMenu} className="py-0.5 select-text">
-      <div className="ag-markdown" dangerouslySetInnerHTML={{ __html: html }} />
+    <div className="py-0.5">
+      <MarkdownRenderer
+        text={text}
+        streaming={streaming}
+        variant="reply"
+        locale={locale}
+        onContextMenu={onContextMenu}
+      />
     </div>
   )
 }
@@ -673,6 +673,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             <MarkdownBlock
               key={block.id}
               text={block.text}
+              streaming={Boolean(item.isStreaming)}
+              locale={locale}
               onContextMenu={handleContextMenu}
             />
           )

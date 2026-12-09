@@ -987,9 +987,11 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const effectiveControlMode: ControlMode =
       session.controlMode || st.settings.controlMode || 'read_only'
+    const supportsGoalMode =
+      effectiveControlMode === 'accelerate' || effectiveControlMode === 'unrestricted'
     const nextGoal =
       !activeSub &&
-      effectiveControlMode === 'accelerate' &&
+      supportsGoalMode &&
       session.iterationGoal &&
       session.iterationGoal.status === 'awaiting_review'
         ? { ...session.iterationGoal, status: 'active' as const, updatedAt: now }
@@ -1085,7 +1087,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         n: st.imageCount
       },
       activeGoal:
-        !activeSub && effectiveControlMode === 'accelerate' && nextGoal && nextGoal.status !== 'ended'
+        !activeSub && supportsGoalMode && nextGoal && nextGoal.status !== 'ended'
           ? nextGoal
           : null,
       history: historyToSend

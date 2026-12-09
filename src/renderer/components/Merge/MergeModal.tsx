@@ -13,6 +13,7 @@ import {
 import type { GeneratedImageItem, TimelineItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { RangeSlider } from '../ui/RangeSlider'
 
 interface MergeModalProps {
   open: boolean
@@ -264,13 +265,11 @@ export const MergeModal: React.FC<MergeModalProps> = ({
                 <span className="text-ag-secondary">{t(locale, 'mergeOpacity')}</span>
                 <span className="text-white">{opacity}%</span>
               </div>
-              <input
-                type="range"
+              <RangeSlider
                 min={5}
                 max={100}
                 value={opacity}
-                onChange={(e) => setOpacity(Number(e.target.value))}
-                className="w-full accent-[#9cc2ff]"
+                onChange={setOpacity}
               />
             </div>
 

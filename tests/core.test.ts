@@ -45,9 +45,9 @@ import {
   getChatCompletionsTools,
   getResponsesApiTools,
   OFFICE_READ_TOOLS,
-  OFFICE_WRITE_TOOLS,
   SAFE_AGENT_TOOL_SPECS
 } from '../src/shared/agent-tools'
+import { renderFullMarkdownToHtml } from '../src/shared/markdown'
 import {
   buildPwshPreviewCommand,
   buildShellPreviewCommand,
@@ -61,7 +61,8 @@ import {
   resolveEffectiveImageConfig,
   resolveEffectiveTextConfig
 } from '../src/main/openai-service'
-import { isPathInsideAllowedRoots } from '../src/main/agent-executor'
+import { isPathInsideAllowedRoots, isToolPathAllowed } from '../src/main/agent-executor'
+import { isPosixToolPathAllowed } from '../src/core/path-utils'
 import {
   estimateTimelineTokens,
   getActiveContextSlice,
@@ -297,13 +298,14 @@ describe('Usage statistics bucketing & totals', () => {
   })
 })
 
-describe('4-tier Agent control modes & workspace sandbox security', () => {
-  it('orders control modes ascending from Read-Only to Accelerate', () => {
+describe('5-tier Agent control modes & workspace sandbox security', () => {
+  it('orders control modes ascending from Read-Only to Unrestricted', () => {
     expect(Array.from(CONTROL_MODE_ORDER)).toEqual([
       'read_only',
       'fill_prompt',
       'auto_generate',
-      'accelerate'
+      'accelerate',
+      'unrestricted'
     ])
   })
 
@@ -329,9 +331,17 @@ describe('4-tier Agent control modes & workspace sandbox security', () => {
     expect(t3).toContain('generate_image')
     expect(getResponsesApiTools('accelerate')).toHaveLength(t3.length)
     expect(getChatCompletionsTools('accelerate')).toHaveLength(t3.length)
+
+    const t4 = getAllowedToolNames('unrestricted')
+    expect(t4).toContain('set_iteration_goal')
+    expect(t4).toContain('generate_image')
+    expect(t4).toContain('inspect_art_file')
+    expect(t4).toContain('inspect_office_doc')
+    expect(t4).toContain('render_office_screenshots')
+    expect(getResponsesApiTools('unrestricted')).toHaveLength(t4.length)
   })
 
-  it('prevents path traversal and out-of-workspace file access', () => {
+  it('prevents out-of-workspace access below Unrestricted and permits external paths in Unrestricted mode', () => {
     const baseDir = path.resolve(process.platform === 'win32' ? 'D:\\ArtProject' : '/tmp/ArtProject')
     const charRoot = path.join(baseDir, 'Characters')
     const appDataRoot = path.resolve(
@@ -351,8 +361,19 @@ describe('4-tier Agent control modes & workspace sandbox security', () => {
     expect(isPathInsideAllowedRoots(path.join(baseDir, 'Characters2', 'secret.psd'), roots)).toBe(
       false
     )
-    const outsideRoot = path.resolve(process.platform === 'win32' ? 'C:\\Windows\\System32\\cmd.exe' : '/etc/passwd')
+    const outsideRoot = path.resolve(process.platform === 'win32' ? 'C:\\Users\\Demo\\Desktop\\ref.pptx' : '/tmp/external/ref.pptx')
     expect(isPathInsideAllowedRoots(outsideRoot, roots)).toBe(false)
+
+    // Modes 0..3 strictly enforce workspace sandbox; Mode 4 ('unrestricted') permits external paths
+    expect(isToolPathAllowed(outsideRoot, roots, 'fill_prompt')).toBe(false)
+    expect(isToolPathAllowed(outsideRoot, roots, 'auto_generate')).toBe(false)
+    expect(isToolPathAllowed(outsideRoot, roots, 'accelerate')).toBe(false)
+    expect(isToolPathAllowed(outsideRoot, roots, 'unrestricted')).toBe(true)
+    expect(isToolPathAllowed('', roots, 'unrestricted')).toBe(false)
+
+    // Android POSIX helper matches exact same behavior
+    expect(isPosixToolPathAllowed('/sdcard/Download/deck.pptx', ['/data/user/0/app/ws'], 'accelerate')).toBe(false)
+    expect(isPosixToolPathAllowed('/sdcard/Download/deck.pptx', ['/data/user/0/app/ws'], 'unrestricted')).toBe(true)
   })
 })
 
@@ -711,7 +732,7 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
 
   it('gates ask_user and SubAgent tools per control mode and resolves pending Ask promises', async () => {
     expect(getAllowedToolNames('read_only')).toEqual([])
-    for (const mode of ['fill_prompt', 'auto_generate', 'accelerate'] as const) {
+    for (const mode of ['fill_prompt', 'auto_generate', 'accelerate', 'unrestricted'] as const) {
       const names = getAllowedToolNames(mode)
       expect(names).toContain('ask_user')
       expect(names).toContain('spawn_subagent')
@@ -1181,14 +1202,58 @@ describe('2024+ multi-vendor text model context auto-fill & app interruption rec
     expect(ctx).toContain('character_brief.docx')
     expect(ctx).toContain('Ice blue armor')
 
-    // Office tools strictly gated by control mode
+    // Office tools are strictly READ-ONLY across all modes (zero direct user/agent editing)
+    expect(SAFE_AGENT_TOOL_SPECS).not.toHaveProperty('edit_office_doc')
     const fillTools = getAllowedToolNames('fill_prompt')
     for (const r of OFFICE_READ_TOOLS) expect(fillTools).toContain(r)
-    for (const w of OFFICE_WRITE_TOOLS) expect(fillTools).not.toContain(w)
+    expect(fillTools).not.toContain('edit_office_doc')
 
     const autoTools = getAllowedToolNames('auto_generate')
     for (const r of OFFICE_READ_TOOLS) expect(autoTools).toContain(r)
-    for (const w of OFFICE_WRITE_TOOLS) expect(autoTools).toContain(w)
+    expect(autoTools).not.toContain('edit_office_doc')
+
+    const accelTools = getAllowedToolNames('accelerate')
+    for (const r of OFFICE_READ_TOOLS) expect(accelTools).toContain(r)
+    expect(accelTools).not.toContain('edit_office_doc')
+  })
+
+  it('renders full GFM Markdown, syntax-highlighted code blocks, KaTeX math, and streaming fences', () => {
+    const sample = [
+      '## 构图分析',
+      '',
+      '| 模块 | 分辨率 | 状态 |',
+      '| --- | --- | --- |',
+      '| 立绘 | 2048×2048 | **完成** |',
+      '',
+      '内联公式 $E = mc^2$ 与价格 \\$100，以及代码 `$HOME` 不会被公式化。',
+      '',
+      '$$',
+      '\\int_0^1 x^2 \\, dx = \\frac{1}{3}',
+      '$$',
+      '',
+      '```ts',
+      'const alpha: number = 42',
+      '```'
+    ].join('\n')
+
+    const html = renderFullMarkdownToHtml(sample, { locale: 'zh_CN', streaming: false })
+    expect(html).toContain('<h2>构图分析</h2>')
+    expect(html).toContain('class="ag-table-wrap"')
+    expect(html).toContain('<table>')
+    expect(html).toContain('class="katex"')
+    expect(html).toContain('class="ag-math-block"')
+    expect(html).toContain('<code>$HOME</code>')
+    expect(html).toContain('class="ag-code-block"')
+    expect(html).toContain('data-copy-code=')
+    expect(html).toContain('hljs-keyword')
+
+    // Streaming partial unclosed code fence should balance cleanly instead of breaking layout
+    const streamingHtml = renderFullMarkdownToHtml('```python\ndef hello():\n  return 1', {
+      locale: 'en_US',
+      streaming: true
+    })
+    expect(streamingHtml).toContain('class="ag-code-block"')
+    expect(streamingHtml).toContain('hljs-keyword')
   })
 
   it('parses base64 returns, GPT-Image partial SSE streams, and Google Gemini / Nano Banana native payloads', () => {

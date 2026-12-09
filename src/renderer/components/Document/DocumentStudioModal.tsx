@@ -1,28 +1,31 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { init as initPptxPreview } from 'pptx-preview'
+import { renderAsync as renderDocxAsync } from 'docx-preview'
+import { toCanvas } from 'html-to-image'
 import {
-  X,
-  FileText,
-  FileSpreadsheet,
-  Presentation,
-  Camera,
-  Edit3,
-  AlignLeft,
-  Download,
-  RefreshCw,
-  Plus,
-  Trash2,
-  Save,
+  ChevronLeft,
+  ChevronRight,
   Copy,
-  Paperclip,
+  Download,
+  Eye,
+  FileSpreadsheet,
+  FileText,
+  Layers,
   Loader2,
+  Paperclip,
+  Presentation,
+  RefreshCw,
+  ScrollText,
+  X,
   ZoomIn,
-  ArrowUp,
-  ArrowDown
+  ZoomOut
 } from 'lucide-react'
 import type {
   AttachmentItem,
   OfficeDocInfo,
-  OfficeEditPayload,
+  OfficeExcelCell,
+  OfficeExcelMerge,
+  OfficeExcelSheet,
   OfficeRenderResult
 } from '@shared/types'
 import { t } from '@shared/i18n'
@@ -34,31 +37,225 @@ interface DocumentStudioModalProps {
   workspaceId: string
   sessionId: string
   onClose: () => void
-  onDocumentSaved?: (attachmentId: string, newInfo: OfficeDocInfo, outputPath: string) => void
-  onAttachScreenshot?: (imagePath: string) => Promise<void> | void
+  onAttachScreenshot?: (imagePath: string) => void
 }
 
-type StudioTab = 'screenshots' | 'edit' | 'text'
+type StudioTab = 'document' | 'text'
+type ViewMode = 'paginated' | 'long'
+type RenderEngineMode = 'pptx_dom' | 'docx_dom' | 'excel_univer' | 'python_fallback'
+type PptxPreviewInstance = ReturnType<typeof initPptxPreview>
 
-function colLetter(idx: number): string {
-  let res = ''
-  let n = idx + 1
+function colIndexToLetter(index: number): string {
+  let n = index + 1
+  let out = ''
   while (n > 0) {
     const rem = (n - 1) % 26
+    out = String.fromCharCode(65 + rem) + out
     n = Math.floor((n - 1) / 26)
-    res = String.fromCharCode(65 + rem) + res
   }
-  return res
+  return out
 }
 
-function getCategoryBadgeStyle(category?: string): { bg: string; text: string; Icon: React.FC<{ className?: string }> } {
+function getCategoryMeta(category: OfficeDocInfo['category']) {
   if (category === 'excel') {
-    return { bg: 'bg-emerald-500/15 border-emerald-400/30', text: 'text-emerald-400', Icon: FileSpreadsheet }
+    return {
+      Icon: FileSpreadsheet,
+      badgeBg: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+      unitKey: 'officeUnitSheets' as const
+    }
   }
   if (category === 'powerpoint') {
-    return { bg: 'bg-orange-500/15 border-orange-400/30', text: 'text-orange-400', Icon: Presentation }
+    return {
+      Icon: Presentation,
+      badgeBg: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
+      unitKey: 'officeUnitSlides' as const
+    }
   }
-  return { bg: 'bg-sky-500/15 border-sky-400/30', text: 'text-sky-400', Icon: FileText }
+  return {
+    Icon: FileText,
+    badgeBg: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
+    unitKey: 'officeUnitPages' as const
+  }
+}
+
+/**
+ * Stitch an array of rendered HTML canvases vertically with clean padding and page separation,
+ * safely clamping final height <= 15000px so both Electron & Android WebView export crisply.
+ */
+function stitchCanvasesVertically(canvases: HTMLCanvasElement[], gap = 24, pad = 24): HTMLCanvasElement {
+  const valid = canvases.filter((c) => c.width > 0 && c.height > 0)
+  if (valid.length === 0) {
+    const empty = document.createElement('canvas')
+    empty.width = 1
+    empty.height = 1
+    return empty
+  }
+  if (valid.length === 1) {
+    return valid[0]
+  }
+
+  const maxW = Math.max(...valid.map((c) => c.width))
+  const rawTotalH =
+    pad * 2 + valid.reduce((sum, c) => sum + c.height, 0) + gap * (valid.length - 1)
+  const MAX_CANVAS_HEIGHT = 15000
+  const scale = rawTotalH > MAX_CANVAS_HEIGHT ? MAX_CANVAS_HEIGHT / rawTotalH : 1
+
+  const outW = Math.max(1, Math.round((maxW + pad * 2) * scale))
+  const outH = Math.max(1, Math.round(rawTotalH * scale))
+  const out = document.createElement('canvas')
+  out.width = outW
+  out.height = outH
+  const ctx = out.getContext('2d')
+  if (!ctx) return valid[0]
+
+  ctx.fillStyle = '#e2e8f0'
+  ctx.fillRect(0, 0, outW, outH)
+
+  let y = Math.round(pad * scale)
+  for (const c of valid) {
+    const drawW = Math.round(c.width * scale)
+    const drawH = Math.round(c.height * scale)
+    const x = Math.round((outW - drawW) / 2)
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(x, y, drawW, drawH)
+    ctx.drawImage(c, x, y, drawW, drawH)
+    y += drawH + Math.round(gap * scale)
+  }
+  return out
+}
+
+/**
+ * Univer-inspired strictly READ-ONLY Excel spreadsheet renderer.
+ * Renders real column widths, row heights, merged cell spans, fills, fonts, alignments, and borders.
+ */
+const OfficeSheetCard: React.FC<{
+  sheet: OfficeExcelSheet
+  index: number
+  isActive: boolean
+}> = ({ sheet, index, isActive }) => {
+  const { grid, colWidths, rowHeights, mergeTopLeft, mergeCovered, numCols } = useMemo(() => {
+    const styled: OfficeExcelCell[][] =
+      sheet.styledRows && sheet.styledRows.length > 0
+        ? sheet.styledRows
+        : (sheet.rows || [['']]).map((row) => row.map((v) => ({ v })))
+
+    const cols = Math.max(
+      1,
+      sheet.colWidths?.length || 0,
+      ...styled.map((r) => r.length)
+    )
+    const widths: number[] = Array.from({ length: cols }, (_, i) => sheet.colWidths?.[i] || 112)
+    const heights: number[] = Array.from(
+      { length: Math.max(1, styled.length) },
+      (_, i) => sheet.rowHeights?.[i] || 28
+    )
+
+    const topLeft = new Map<string, OfficeExcelMerge>()
+    const covered = new Set<string>()
+    for (const m of sheet.merges || []) {
+      topLeft.set(`${m.r1}:${m.c1}`, m)
+      for (let r = m.r1; r <= m.r2; r++) {
+        for (let c = m.c1; c <= m.c2; c++) {
+          if (r !== m.r1 || c !== m.c1) {
+            covered.add(`${r}:${c}`)
+          }
+        }
+      }
+    }
+
+    return {
+      grid: styled.length > 0 ? styled : [[{ v: '' }]],
+      colWidths: widths,
+      rowHeights: heights,
+      mergeTopLeft: topLeft,
+      mergeCovered: covered,
+      numCols: cols
+    }
+  }, [sheet])
+
+  return (
+    <div
+      className="aritsia-sheet-card"
+      data-sheet-capture-index={index}
+      data-active-sheet={isActive ? 'true' : 'false'}
+    >
+      {/* Univer-style sheet banner */}
+      <div
+        className="flex items-center justify-between px-3 py-2 border-b"
+        style={{ background: '#f8fafc', borderColor: '#cbd5e1', color: '#0f172a' }}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="inline-block w-2 h-2 rounded-full shrink-0"
+            style={{ background: '#10b981' }}
+          />
+          <span className="text-xs font-semibold truncate">{sheet.name}</span>
+        </div>
+        <span className="text-[11px] font-mono shrink-0" style={{ color: '#64748b' }}>
+          {sheet.maxRow || grid.length} × {sheet.maxCol || numCols}
+        </span>
+      </div>
+
+      <table className="aritsia-univer-table">
+        <colgroup>
+          <col style={{ width: '42px' }} />
+          {colWidths.map((w, ci) => (
+            <col key={ci} style={{ width: `${w}px` }} />
+          ))}
+        </colgroup>
+        <thead>
+          <tr>
+            <th style={{ width: '42px' }}>#</th>
+            {colWidths.map((_, ci) => (
+              <th key={ci}>{colIndexToLetter(ci)}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {grid.map((row, ri) => (
+            <tr key={ri} style={{ height: `${rowHeights[ri] || 28}px` }}>
+              <th>{ri + 1}</th>
+              {Array.from({ length: numCols }, (_, ci) => {
+                const key = `${ri}:${ci}`
+                if (mergeCovered.has(key)) return null
+                const merge = mergeTopLeft.get(key)
+                const colSpan = merge ? merge.c2 - merge.c1 + 1 : 1
+                const rowSpan = merge ? merge.r2 - merge.r1 + 1 : 1
+                const cell: OfficeExcelCell = row[ci] || { v: '' }
+
+                const cellStyle: React.CSSProperties = {
+                  backgroundColor: cell.bg || undefined,
+                  color: cell.fg || '#0f172a',
+                  fontWeight: cell.bold ? 700 : 400,
+                  fontStyle: cell.italic ? 'italic' : 'normal',
+                  fontSize: cell.fontSize ? `${Math.max(10, Math.min(24, cell.fontSize + 1))}px` : '12.5px',
+                  textAlign: cell.align || 'left',
+                  verticalAlign: cell.valign || 'middle',
+                  whiteSpace: cell.wrap ? 'pre-wrap' : 'nowrap',
+                  wordBreak: cell.wrap ? 'break-word' : 'normal',
+                  borderTop: cell.border?.t ? `1.5px solid ${cell.border.t}` : undefined,
+                  borderRight: cell.border?.r ? `1.5px solid ${cell.border.r}` : undefined,
+                  borderBottom: cell.border?.b ? `1.5px solid ${cell.border.b}` : undefined,
+                  borderLeft: cell.border?.l ? `1.5px solid ${cell.border.l}` : undefined
+                }
+
+                return (
+                  <td
+                    key={ci}
+                    colSpan={colSpan > 1 ? colSpan : undefined}
+                    rowSpan={rowSpan > 1 ? rowSpan : undefined}
+                    style={cellStyle}
+                  >
+                    {cell.v}
+                  </td>
+                )
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
 }
 
 export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
@@ -67,347 +264,524 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
   workspaceId,
   sessionId,
   onClose,
-  onDocumentSaved,
   onAttachScreenshot
 }) => {
-  const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
+  const settings = useAppStore((s) => s.settings)
   const showToast = useAppStore((s) => s.showToast)
+  const locale = settings?.locale || 'zh_CN'
 
-  const [tab, setTab] = useState<StudioTab>('screenshots')
-  const [docInfo, setDocInfo] = useState<OfficeDocInfo | null>(null)
-  const [renderResult, setRenderResult] = useState<OfficeRenderResult | null>(null)
+  const [tab, setTab] = useState<StudioTab>('document')
+  const [viewMode, setViewMode] = useState<ViewMode>('paginated')
+  const [pageIdx, setPageIdx] = useState(0)
+  const [totalPages, setTotalPages] = useState(1)
+  const [zoom, setZoom] = useState(1)
+
+  const [liveInfo, setLiveInfo] = useState<OfficeDocInfo | null>(null)
+  const [engineMode, setEngineMode] = useState<RenderEngineMode>('python_fallback')
   const [rendering, setRendering] = useState(false)
+  const [capturing, setCapturing] = useState(false)
   const [renderError, setRenderError] = useState<string | null>(null)
-  const [viewMode, setViewMode] = useState<'paginated' | 'long'>('paginated')
-  const [activePageIdx, setActivePageIdx] = useState(0)
-  const [zoomImage, setZoomImage] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
+  const [pythonRender, setPythonRender] = useState<OfficeRenderResult | null>(null)
 
-  // Editable local state hydrated from docInfo
-  const [wordParagraphs, setWordParagraphs] = useState<Array<{ style: string; text: string }>>([])
-  const [wordTables, setWordTables] = useState<Array<{ rows: string[][] }>>([])
-  const [excelSheets, setExcelSheets] = useState<Array<{ name: string; rows: string[][] }>>([])
-  const [activeSheetIdx, setActiveSheetIdx] = useState(0)
-  const [pptSlides, setPptSlides] = useState<Array<{ title: string; texts: string[]; notes: string }>>([])
-  const [activeSlideIdx, setActiveSlideIdx] = useState(0)
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const scrollAreaRef = useRef<HTMLDivElement | null>(null)
+  const pptxHostRef = useRef<HTMLDivElement | null>(null)
+  const docxHostRef = useRef<HTMLDivElement | null>(null)
+  const pptxInstanceRef = useRef<PptxPreviewInstance | null>(null)
 
-  const hydrateEditableState = useCallback((info: OfficeDocInfo | null) => {
-    if (!info) return
-    if (info.category === 'word') {
-      const paras = (info.word?.paragraphs || []).map((p) => ({
-        style: p.style || 'Normal',
-        text: p.text || ''
-      }))
-      setWordParagraphs(paras.length > 0 ? paras : [{ style: 'Normal', text: '' }])
-      setWordTables(
-        (info.word?.tables || []).map((tb) => ({
-          rows: tb.rows.map((r) => [...r])
-        }))
-      )
-    } else if (info.category === 'excel') {
-      const sheets = (info.excel?.sheets || []).map((sh) => ({
-        name: sh.name || 'Sheet1',
-        rows: sh.rows.length > 0 ? sh.rows.map((r) => [...r]) : [['', '', '']]
-      }))
-      setExcelSheets(sheets.length > 0 ? sheets : [{ name: 'Sheet1', rows: [['', '', '']] }])
-      setActiveSheetIdx(0)
-    } else if (info.category === 'powerpoint') {
-      const slides = (info.powerpoint?.slides || []).map((sl) => ({
-        title: sl.title || '',
-        texts: [...(sl.texts || [])],
-        notes: sl.notes || ''
-      }))
-      setPptSlides(slides.length > 0 ? slides : [{ title: 'Slide 1', texts: [], notes: '' }])
-      setActiveSlideIdx(0)
+  const docInfo = liveInfo || attachment?.officeInfo || null
+  const docPath = docInfo?.path || attachment?.sourcePath || attachment?.path || ''
+  const docFormat = (docInfo?.format || '').toLowerCase()
+  const docCategory = docInfo?.category || 'word'
+
+  // Determine ideal rendering engine for this document
+  const targetEngine = useMemo<RenderEngineMode>(() => {
+    if (!docInfo) return 'python_fallback'
+    if (docFormat === 'pptx') return 'pptx_dom'
+    if (docFormat === 'docx') return 'docx_dom'
+    if (docCategory === 'excel') return 'excel_univer'
+    return 'python_fallback'
+  }, [docInfo, docFormat, docCategory])
+
+  // Load Python fallback screenshots when needed (legacy .doc/.ppt or DOM fallback)
+  const loadPythonFallback = useCallback(async () => {
+    if (!docPath) return
+    setEngineMode('python_fallback')
+    setRendering(true)
+    setRenderError(null)
+    try {
+      const res = await window.aritsia.art.renderOfficeScreenshots({
+        workspaceId,
+        sessionId,
+        filePath: docPath,
+        maxPages: 30,
+        includeLongScreenshot: true
+      })
+      setPythonRender(res)
+      setTotalPages(Math.max(1, res.pages.length))
+      setPageIdx(0)
+    } catch (err) {
+      setRenderError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRendering(false)
     }
+  }, [docPath, sessionId, workspaceId])
+
+  // Reset state whenever modal opens for a document
+  useEffect(() => {
+    if (!open || !attachment?.officeInfo) {
+      if (pptxInstanceRef.current) {
+        try {
+          pptxInstanceRef.current.destroy()
+        } catch {
+          // ignore
+        }
+        pptxInstanceRef.current = null
+      }
+      return
+    }
+
+    setLiveInfo(attachment.officeInfo)
+    setTab('document')
+    setViewMode('paginated')
+    setPageIdx(0)
+    setZoom(1)
+    setPythonRender(null)
+    setRenderError(null)
+  }, [open, attachment?.id])
+
+  // Compute responsive auto-fit zoom for narrow mobile viewports
+  const computeAutoFitZoom = useCallback((contentWidth: number) => {
+    const avail = (scrollAreaRef.current?.clientWidth || window.innerWidth) - 36
+    if (avail > 180 && contentWidth > avail) {
+      return Math.max(0.35, Math.min(1, Number((avail / contentWidth).toFixed(2))))
+    }
+    return 1
   }, [])
 
-  const runRenderScreenshots = useCallback(
-    async (filePath: string) => {
-      setRendering(true)
-      setRenderError(null)
+  // Mount / render the selected high-fidelity engine
+  useEffect(() => {
+    if (!open || !docInfo || !docPath || tab !== 'document') return
+    let cancelled = false
+
+    const cleanupPptx = () => {
+      if (pptxInstanceRef.current) {
+        try {
+          pptxInstanceRef.current.destroy()
+        } catch {
+          // ignore
+        }
+        pptxInstanceRef.current = null
+      }
+      if (pptxHostRef.current) {
+        pptxHostRef.current.innerHTML = ''
+      }
+    }
+
+    const run = async () => {
+      cleanupPptx()
+      if (docxHostRef.current) {
+        docxHostRef.current.innerHTML = ''
+      }
+
+      if (targetEngine === 'pptx_dom') {
+        setEngineMode('pptx_dom')
+        setRendering(true)
+        setRenderError(null)
+        try {
+          const url = window.aritsia.toFileUrl(docPath)
+          const resp = await fetch(url)
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+          const buf = await resp.arrayBuffer()
+          if (cancelled || !pptxHostRef.current) return
+
+          const slideW = 960
+          const previewer = initPptxPreview(pptxHostRef.current, {
+            width: slideW,
+            mode: 'list'
+          })
+          pptxInstanceRef.current = previewer
+          await previewer.preview(buf)
+          if (cancelled || !pptxHostRef.current) return
+
+          const slides = pptxHostRef.current.querySelectorAll<HTMLElement>(
+            '.pptx-preview-slide-wrapper'
+          )
+          slides.forEach((el, idx) => {
+            el.dataset.activeSlide = idx === 0 ? 'true' : 'false'
+          })
+          const count = Math.max(1, slides.length || previewer.slideCount || docInfo.pageCount || 1)
+          setTotalPages(count)
+          setPageIdx(0)
+          setZoom(computeAutoFitZoom(slideW))
+          setRendering(false)
+        } catch (err) {
+          console.warn('[Aritsia Office] pptx-preview fallback to Python renderer:', err)
+          if (!cancelled) {
+            await loadPythonFallback()
+          }
+        }
+        return
+      }
+
+      if (targetEngine === 'docx_dom') {
+        setEngineMode('docx_dom')
+        setRendering(true)
+        setRenderError(null)
+        try {
+          const url = window.aritsia.toFileUrl(docPath)
+          const resp = await fetch(url)
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+          const buf = await resp.arrayBuffer()
+          if (cancelled || !docxHostRef.current) return
+
+          await renderDocxAsync(buf, docxHostRef.current, undefined, {
+            className: 'aritsia-docx',
+            inWrapper: true,
+            ignoreWidth: false,
+            ignoreHeight: false,
+            breakPages: true,
+            experimental: true,
+            useBase64URL: true,
+            renderHeaders: true,
+            renderFooters: true
+          })
+          if (cancelled || !docxHostRef.current) return
+
+          const sections = docxHostRef.current.querySelectorAll<HTMLElement>('section.aritsia-docx')
+          sections.forEach((el, idx) => {
+            el.dataset.activePage = idx === 0 ? 'true' : 'false'
+          })
+          const count = Math.max(1, sections.length || docInfo.pageCount || 1)
+          const firstW = sections[0]?.offsetWidth || 794
+          setTotalPages(count)
+          setPageIdx(0)
+          setZoom(computeAutoFitZoom(firstW))
+          setRendering(false)
+        } catch (err) {
+          console.warn('[Aritsia Office] docx-preview fallback to Python renderer:', err)
+          if (!cancelled) {
+            await loadPythonFallback()
+          }
+        }
+        return
+      }
+
+      if (targetEngine === 'excel_univer') {
+        setEngineMode('excel_univer')
+        setRenderError(null)
+        const sheets = docInfo.excel?.sheets || []
+        const needsRichRefresh =
+          sheets.length === 0 || (sheets[0] && !sheets[0].styledRows)
+        if (needsRichRefresh) {
+          setRendering(true)
+          try {
+            const refreshed = await window.aritsia.art.inspectFile(docPath)
+            if (!cancelled && refreshed.officeInfo) {
+              setLiveInfo(refreshed.officeInfo)
+              setTotalPages(Math.max(1, refreshed.officeInfo.excel?.sheets?.length || 1))
+            }
+          } catch {
+            // Keep existing sheets if refresh fails
+            if (!cancelled) {
+              setTotalPages(Math.max(1, sheets.length))
+            }
+          } finally {
+            if (!cancelled) setRendering(false)
+          }
+        } else {
+          setTotalPages(Math.max(1, sheets.length))
+          setRendering(false)
+        }
+        return
+      }
+
+      // Legacy .doc / .ppt -> Python high-DPI layout renderer
+      await loadPythonFallback()
+    }
+
+    void run()
+    return () => {
+      cancelled = true
+      cleanupPptx()
+    }
+  }, [open, docPath, targetEngine, tab, computeAutoFitZoom, loadPythonFallback])
+
+  // Sync active slide/page attributes on pptx-preview & docx-preview DOM nodes
+  useEffect(() => {
+    if (engineMode === 'pptx_dom' && pptxHostRef.current) {
+      const slides = pptxHostRef.current.querySelectorAll<HTMLElement>(
+        '.pptx-preview-slide-wrapper'
+      )
+      slides.forEach((el, idx) => {
+        el.dataset.activeSlide = idx === pageIdx ? 'true' : 'false'
+      })
+    } else if (engineMode === 'docx_dom' && docxHostRef.current) {
+      const pages = docxHostRef.current.querySelectorAll<HTMLElement>('section.aritsia-docx')
+      pages.forEach((el, idx) => {
+        el.dataset.activePage = idx === pageIdx ? 'true' : 'false'
+      })
+    }
+  }, [engineMode, pageIdx, totalPages, rendering])
+
+  // Capture high-DPI PNG dataUrl from live DOM (or fallback to Python renderer)
+  const captureLiveDomPng = useCallback(
+    async (kind: 'page' | 'long'): Promise<string | null> => {
+      if (!stageRef.current) return null
+      const stage = stageRef.current
+
+      let targets: HTMLElement[] = []
+      if (engineMode === 'pptx_dom' && pptxHostRef.current) {
+        targets = Array.from(
+          pptxHostRef.current.querySelectorAll<HTMLElement>('.pptx-preview-slide-wrapper')
+        )
+      } else if (engineMode === 'docx_dom' && docxHostRef.current) {
+        targets = Array.from(
+          docxHostRef.current.querySelectorAll<HTMLElement>('section.aritsia-docx')
+        )
+      } else if (engineMode === 'excel_univer') {
+        targets = Array.from(stage.querySelectorAll<HTMLElement>('.aritsia-sheet-card'))
+      }
+
+      if (targets.length === 0) return null
+
+      const selected =
+        kind === 'page'
+          ? [targets[Math.min(pageIdx, targets.length - 1)]]
+          : targets.slice(0, 30)
+
+      const prevAttr = stage.getAttribute('data-capturing-all')
+      if (kind === 'long') {
+        stage.setAttribute('data-capturing-all', 'true')
+        // Allow browser 1 animation frame to lay out newly revealed slides/pages
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
+      }
+
       try {
-        const res = await window.aritsia.art.renderOfficeScreenshots({
+        const pixelRatio = kind === 'page' ? 2 : selected.length > 8 ? 1.35 : 1.75
+        const canvases: HTMLCanvasElement[] = []
+        for (const el of selected) {
+          const canvas = await toCanvas(el, {
+            pixelRatio,
+            backgroundColor: '#ffffff',
+            cacheBust: true
+          })
+          canvases.push(canvas)
+        }
+        const finalCanvas =
+          canvases.length === 1 ? canvases[0] : stitchCanvasesVertically(canvases)
+        return finalCanvas.toDataURL('image/png')
+      } finally {
+        if (prevAttr === null) {
+          stage.removeAttribute('data-capturing-all')
+        } else {
+          stage.setAttribute('data-capturing-all', prevAttr)
+        }
+      }
+    },
+    [engineMode, pageIdx]
+  )
+
+  const handleExportOrAttach = useCallback(
+    async (action: 'export' | 'attach', kind: 'page' | 'long') => {
+      if (!docInfo || !docPath || capturing) return
+      const stem = (docInfo.name || 'document').replace(/\.[^.]+$/, '')
+      const suggestedName =
+        kind === 'long' ? `${stem}_long.png` : `${stem}_p${pageIdx + 1}.png`
+
+      setCapturing(true)
+      try {
+        // Path A: Python fallback already rendered image files on disk
+        if (engineMode === 'python_fallback' && pythonRender) {
+          const imgPath =
+            kind === 'long'
+              ? pythonRender.longScreenshotPath || pythonRender.pages[0]?.path
+              : pythonRender.pages[pageIdx]?.path || pythonRender.pages[0]?.path
+          if (!imgPath) throw new Error('No rendered screenshot available')
+          if (action === 'export') {
+            const res = await window.aritsia.art.exportPng({
+              workspaceId,
+              imagePath: imgPath,
+              suggestedName
+            })
+            if (!res.canceled && res.outputPath) {
+              showToast(t(locale, 'imageSavedToast', { path: res.outputPath }))
+            }
+          } else if (onAttachScreenshot) {
+            onAttachScreenshot(imgPath)
+          }
+          return
+        }
+
+        // Path B: Capture directly from live high-fidelity DOM viewer
+        let dataUrl: string | null = null
+        try {
+          dataUrl = await captureLiveDomPng(kind)
+        } catch (domErr) {
+          console.warn('[Aritsia Office] DOM capture fallback to Python:', domErr)
+          dataUrl = null
+        }
+
+        if (dataUrl) {
+          if (action === 'export') {
+            const res = await window.aritsia.art.exportDataUrlPng({
+              workspaceId,
+              dataUrl,
+              suggestedName
+            })
+            if (!res.canceled && res.outputPath) {
+              showToast(t(locale, 'imageSavedToast', { path: res.outputPath }))
+            }
+          } else if (onAttachScreenshot) {
+            const staged = await window.aritsia.art.stageDataUrlPng({
+              sessionId,
+              dataUrl,
+              suggestedName
+            })
+            onAttachScreenshot(staged.path)
+          }
+          return
+        }
+
+        // Path C: Safety fallback to Python scene-graph renderer
+        const fallback = await window.aritsia.art.renderOfficeScreenshots({
           workspaceId,
           sessionId,
-          filePath,
+          filePath: docPath,
           maxPages: 30,
           includeLongScreenshot: true
         })
-        setRenderResult(res)
-        setActivePageIdx(0)
+        const fbPath =
+          kind === 'long'
+            ? fallback.longScreenshotPath || fallback.pages[0]?.path
+            : fallback.pages[pageIdx]?.path || fallback.pages[0]?.path
+        if (!fbPath) throw new Error('Failed to capture document screenshot')
+
+        if (action === 'export') {
+          const res = await window.aritsia.art.exportPng({
+            workspaceId,
+            imagePath: fbPath,
+            suggestedName
+          })
+          if (!res.canceled && res.outputPath) {
+            showToast(t(locale, 'imageSavedToast', { path: res.outputPath }))
+          }
+        } else if (onAttachScreenshot) {
+          onAttachScreenshot(fbPath)
+        }
       } catch (err) {
-        setRenderError(err instanceof Error ? err.message : String(err))
+        showToast(err instanceof Error ? err.message : String(err))
       } finally {
-        setRendering(false)
+        setCapturing(false)
       }
     },
-    [workspaceId, sessionId]
+    [
+      capturing,
+      captureLiveDomPng,
+      docInfo,
+      docPath,
+      engineMode,
+      locale,
+      onAttachScreenshot,
+      pageIdx,
+      pythonRender,
+      sessionId,
+      showToast,
+      workspaceId
+    ]
   )
-
-  useEffect(() => {
-    if (!open || !attachment) return
-    setTab('screenshots')
-    setViewMode('paginated')
-    setZoomImage(null)
-    setRenderResult(null)
-    setRenderError(null)
-
-    const init = async () => {
-      let info = attachment.officeInfo || null
-      if (!info && attachment.sourcePath) {
-        try {
-          const inspected = await window.aritsia.art.inspectFile(attachment.sourcePath)
-          info = inspected.officeInfo || null
-        } catch (err) {
-          setRenderError(err instanceof Error ? err.message : String(err))
-        }
-      }
-      setDocInfo(info)
-      hydrateEditableState(info)
-      const targetPath = info?.path || attachment.sourcePath
-      if (targetPath) {
-        await runRenderScreenshots(targetPath)
-      }
-    }
-    void init()
-  }, [open, attachment, hydrateEditableState, runRenderScreenshots])
-
-  if (!open || !attachment) return null
-
-  const category = docInfo?.category || 'word'
-  const badge = getCategoryBadgeStyle(category)
-  const BadgeIcon = badge.Icon
-  const currentPage = renderResult?.pages[activePageIdx] || renderResult?.pages[0] || null
-  const stem = (docInfo?.name || attachment.name || 'document').replace(/\.[^.]+$/, '')
-  const targetModernExt =
-    category === 'word' ? 'docx' : category === 'excel' ? 'xlsx' : 'pptx'
-
-  const unitBadgeText =
-    category === 'excel'
-      ? t(locale, 'officeUnitSheets', { count: docInfo?.pageCount || excelSheets.length || 1 })
-      : category === 'powerpoint'
-        ? t(locale, 'officeUnitSlides', { count: docInfo?.pageCount || pptSlides.length || 1 })
-        : t(locale, 'officeUnitPages', { count: renderResult?.pages.length || docInfo?.pageCount || 1 })
-
-  const handleExportPng = async (imagePath: string | null | undefined, suffix: string) => {
-    if (!imagePath) return
-    try {
-      const res = await window.aritsia.art.exportPng({
-        workspaceId,
-        imagePath,
-        suggestedName: `${stem}_${suffix}.png`
-      })
-      if (!res.canceled && res.outputPath) {
-        showToast(t(locale, 'imageSavedToast', { path: res.outputPath }))
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  const handleSaveEdits = async (mode: 'save' | 'save_as') => {
-    const filePath = docInfo?.path || attachment.sourcePath
-    if (!filePath || saving) return
-    setSaving(true)
-    try {
-      const edits: OfficeEditPayload =
-        category === 'word'
-          ? { paragraphs: wordParagraphs, tables: wordTables }
-          : category === 'excel'
-            ? { sheets: excelSheets }
-            : { slides: pptSlides }
-
-      const res = await window.aritsia.art.editOfficeDoc({
-        workspaceId,
-        filePath,
-        edits,
-        mode
-      })
-      if (res.canceled) return
-      if (res.info) {
-        setDocInfo(res.info)
-        hydrateEditableState(res.info)
-      }
-      if (res.outputPath) {
-        showToast(t(locale, 'officeSavedToast', { path: res.outputPath }))
-        if (res.info && onDocumentSaved) {
-          onDocumentSaved(attachment.id, res.info, res.outputPath)
-        }
-        const renderTarget = res.info?.path || res.outputPath
-        if (renderTarget && mode === 'save') {
-          await runRenderScreenshots(renderTarget)
-        }
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err))
-    } finally {
-      setSaving(false)
-    }
-  }
 
   const handleCopyText = async () => {
     const txt = docInfo?.summaryText || ''
     if (!txt) return
-    await navigator.clipboard.writeText(txt)
-    showToast(t(locale, 'officeCopiedToast'))
+    try {
+      await navigator.clipboard.writeText(txt)
+      showToast(t(locale, 'officeCopiedToast'))
+    } catch {
+      // ignore
+    }
   }
 
-  // --- Word helpers ---
-  const moveParagraph = (idx: number, delta: -1 | 1) => {
-    const target = idx + delta
-    if (target < 0 || target >= wordParagraphs.length) return
-    setWordParagraphs((prev) => {
-      const next = [...prev]
-      ;[next[idx], next[target]] = [next[target], next[idx]]
-      return next
-    })
-  }
+  if (!open || !attachment || !docInfo) return null
 
-  // --- Excel helpers ---
-  const activeSheet = excelSheets[activeSheetIdx] || excelSheets[0]
-  const activeSheetCols = Math.max(
-    1,
-    activeSheet ? Math.max(...activeSheet.rows.map((r) => r.length), 1) : 1
-  )
-
-  const updateExcelCell = (rIdx: number, cIdx: number, value: string) => {
-    setExcelSheets((prev) =>
-      prev.map((sh, sIdx) => {
-        if (sIdx !== activeSheetIdx) return sh
-        const rows = sh.rows.map((r, ri) => {
-          if (ri !== rIdx) return r
-          const copy = [...r]
-          while (copy.length <= cIdx) copy.push('')
-          copy[cIdx] = value
-          return copy
-        })
-        return { ...sh, rows }
-      })
-    )
-  }
-
-  const addExcelRow = () => {
-    setExcelSheets((prev) =>
-      prev.map((sh, sIdx) =>
-        sIdx === activeSheetIdx
-          ? { ...sh, rows: [...sh.rows, Array.from({ length: activeSheetCols }, () => '')] }
-          : sh
-      )
-    )
-  }
-
-  const addExcelCol = () => {
-    setExcelSheets((prev) =>
-      prev.map((sh, sIdx) =>
-        sIdx === activeSheetIdx
-          ? { ...sh, rows: sh.rows.map((r) => [...r, '']) }
-          : sh
-      )
-    )
-  }
-
-  const addExcelSheet = () => {
-    const nextIdx = excelSheets.length
-    setExcelSheets((prev) => [
-      ...prev,
-      { name: `Sheet${nextIdx + 1}`, rows: [['Col1', 'Col2', 'Col3'], ['', '', '']] }
-    ])
-    setActiveSheetIdx(nextIdx)
-  }
-
-  // --- PowerPoint helpers ---
-  const activeSlide = pptSlides[activeSlideIdx] || pptSlides[0]
+  const { Icon: CatIcon, badgeBg, unitKey } = getCategoryMeta(docCategory)
+  const excelSheets = docInfo.excel?.sheets || []
+  const effectivePages = Math.max(1, totalPages)
+  const safePageIdx = Math.min(pageIdx, effectivePages - 1)
+  const unitLabel = t(locale, unitKey, { count: effectivePages })
 
   return (
-    <div
-      data-no-sidebar-swipe="true"
-      className="fixed inset-0 z-50 bg-black/78 backdrop-blur-sm flex items-center justify-center sm:p-4"
-      style={{
-        paddingTop: 'var(--aritsia-inset-top, 0px)',
-        paddingBottom: 'var(--aritsia-inset-bottom, 0px)',
-        paddingLeft: 'var(--aritsia-inset-left, 0px)',
-        paddingRight: 'var(--aritsia-inset-right, 0px)'
-      }}
-    >
-      <div className="w-full h-full sm:h-[90vh] sm:max-w-[1160px] sm:rounded-2xl bg-[#111216] border-0 sm:border border-white/[0.11] shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
-        {/* Strict 3-Zone Non-Crowding Header */}
-        <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-white/[0.08] grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 sm:gap-3 shrink-0">
-          {/* Left Zone */}
-          <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
-            <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold uppercase ${badge.bg} ${badge.text}`}
-            >
-              <BadgeIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>{(docInfo?.format || 'DOC').toUpperCase()}</span>
-            </span>
-            <h3 className="text-[13.5px] sm:text-[14.5px] font-medium text-white whitespace-nowrap">
-              {t(locale, 'officeStudioTitle')}
-            </h3>
-          </div>
-
-          {/* Center Zone: truncates independently */}
-          <div className="min-w-0 flex items-center justify-center gap-2 overflow-hidden">
-            <span
-              className="text-[12px] text-ag-secondary truncate"
-              title={docInfo?.name || attachment.name}
-            >
-              {docInfo?.name || attachment.name}
-            </span>
-            <span className="hidden sm:inline text-[11px] text-ag-muted whitespace-nowrap shrink-0">
-              · {unitBadgeText}
-            </span>
-          </div>
-
-          {/* Right Zone */}
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
+      <div className="relative flex flex-col w-full max-w-6xl h-[92dvh] max-h-[880px] rounded-2xl bg-[#111216] border border-white/10 shadow-2xl overflow-hidden">
+        {/* Strict 3-Zone Header (Left: Badge, Center: Filename, Right: Close) */}
+        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 sm:gap-3 px-3 sm:px-5 py-3 border-b border-white/[0.08] shrink-0">
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06] transition shrink-0"
-              aria-label={t(locale, 'close')}
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border ${badgeBg}`}
             >
-              <X className="w-4 h-4" />
-            </button>
+              <CatIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="uppercase">{docInfo.format}</span>
+            </span>
+            <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-white/[0.06] text-white/65 border border-white/[0.08]">
+              <Eye className="w-3 h-3" />
+              <span>{t(locale, 'officeReadOnlyBadge')}</span>
+            </span>
           </div>
+
+          <div className="min-w-0 flex flex-col">
+            <span className="text-sm font-medium text-white truncate">{docInfo.name}</span>
+            <span className="text-[11px] text-white/45 truncate">
+              {t(locale, 'officeStudioTitle')} · {unitLabel}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-lg text-white/60 hover:text-white hover:bg-white/[0.08] transition shrink-0"
+            title={t(locale, 'close')}
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        {/* Mode Tabs Strip */}
-        <div className="px-3 sm:px-5 py-2 border-b border-white/[0.06] bg-ag-surface flex items-center justify-between gap-2 flex-wrap shrink-0">
-          <div className="flex items-center gap-1">
-            {(
-              [
-                { id: 'screenshots', label: t(locale, 'officeTabScreenshots'), Icon: Camera },
-                { id: 'edit', label: t(locale, 'officeTabEdit'), Icon: Edit3 },
-                { id: 'text', label: t(locale, 'officeTabText'), Icon: AlignLeft }
-              ] as const
-            ).map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setTab(id)}
-                className={`h-8 px-3 rounded-lg text-[12px] flex items-center gap-1.5 transition whitespace-nowrap ${
-                  tab === id
-                    ? 'bg-white/[0.12] text-white font-medium'
-                    : 'text-ag-secondary hover:text-white hover:bg-white/[0.05]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span>{label}</span>
-              </button>
-            ))}
+        {/* 2-Tab Bar (Strictly Read-Only: Document View + Extracted Text) */}
+        <div className="flex items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-white/[0.06] shrink-0 overflow-x-auto">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {[
+              { id: 'document' as StudioTab, label: t(locale, 'officeTabDocument'), Icon: Eye },
+              { id: 'text' as StudioTab, label: t(locale, 'officeTabText'), Icon: ScrollText }
+            ].map(({ id, label, Icon }) => {
+              const active = tab === id
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition ${
+                    active
+                      ? 'bg-white/[0.12] text-white'
+                      : 'text-white/55 hover:text-white/90 hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              )
+            })}
           </div>
 
-          {tab === 'screenshots' && (
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <div className="h-7 flex items-center p-0.5 rounded-lg bg-ag-bg border border-white/[0.07]">
+          {/* Right: Zoom & View Mode controls */}
+          {tab === 'document' && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center rounded-lg bg-white/[0.05] p-0.5">
                 <button
                   type="button"
                   onClick={() => setViewMode('paginated')}
-                  className={`h-6 px-2.5 rounded-md text-[11.5px] transition whitespace-nowrap ${
+                  className={`px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition ${
                     viewMode === 'paginated'
-                      ? 'bg-white/[0.12] text-white font-medium'
-                      : 'text-ag-muted hover:text-white'
+                      ? 'bg-white/[0.14] text-white font-medium'
+                      : 'text-white/55 hover:text-white'
                   }`}
                 >
                   {t(locale, 'officeViewPaginated')}
@@ -415,639 +789,280 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setViewMode('long')}
-                  className={`h-6 px-2.5 rounded-md text-[11.5px] transition whitespace-nowrap ${
+                  className={`px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition ${
                     viewMode === 'long'
-                      ? 'bg-white/[0.12] text-white font-medium'
-                      : 'text-ag-muted hover:text-white'
+                      ? 'bg-white/[0.14] text-white font-medium'
+                      : 'text-white/55 hover:text-white'
                   }`}
                 >
                   {t(locale, 'officeViewLong')}
                 </button>
               </div>
 
-              <button
-                type="button"
-                disabled={rendering}
-                onClick={() =>
-                  void runRenderScreenshots(docInfo?.path || attachment.sourcePath)
-                }
-                className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1 transition"
-              >
-                <RefreshCw className={`w-3 h-3 ${rendering ? 'animate-spin' : ''}`} />
-              </button>
+              <div className="hidden sm:flex items-center gap-1 rounded-lg bg-white/[0.05] px-1.5 py-0.5">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.15).toFixed(2))))}
+                  className="p-1 text-white/60 hover:text-white transition"
+                  title="-15%"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom(1)}
+                  className="px-1.5 text-[11px] font-mono text-white/75 hover:text-white transition"
+                  title="100%"
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))}
+                  className="p-1 text-white/60 hover:text-white transition"
+                  title="+15%"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
         </div>
 
-        {/* Tab 1: Paginated Screenshot Viewer & Long Screenshot Export */}
-        {tab === 'screenshots' && (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {/* Export / Attach Action Strip */}
-            {renderResult && (
-              <div className="px-3 sm:px-5 py-2 border-b border-white/[0.06] flex items-center gap-1.5 flex-wrap bg-ag-bg/60 shrink-0">
-                <button
-                  type="button"
-                  disabled={!renderResult.longScreenshotPath}
-                  onClick={() => handleExportPng(renderResult.longScreenshotPath, 'long')}
-                  className="h-8 px-3 rounded-full bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 disabled:opacity-40 flex items-center gap-1.5 transition whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{t(locale, 'officeExportLongBtn')}</span>
-                </button>
+        {/* Body Content */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {tab === 'document' && (
+            <div className="flex-1 min-h-0 flex flex-col">
+              {/* Action Toolbar: Pagination + High-Fidelity Export & Attach to AI */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-white/[0.05] bg-white/[0.02] shrink-0">
+                <div className="flex items-center gap-2">
+                  {viewMode === 'paginated' && effectivePages > 1 ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={safePageIdx <= 0}
+                        onClick={() => setPageIdx((i) => Math.max(0, i - 1))}
+                        className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-30 text-white/80 transition"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="px-2 text-xs font-mono text-white/75">
+                        {safePageIdx + 1} / {effectivePages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safePageIdx >= effectivePages - 1}
+                        onClick={() => setPageIdx((i) => Math.min(effectivePages - 1, i + 1))}
+                        className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-30 text-white/80 transition"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-xs text-white/50 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5" />
+                      <span>{unitLabel}</span>
+                    </span>
+                  )}
 
-                {currentPage && (
+                  {engineMode === 'python_fallback' && !rendering && (
+                    <span className="hidden md:inline text-[11px] text-white/45">
+                      · {t(locale, 'officeFallbackRenderNotice')}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() =>
-                      handleExportPng(currentPage.path, `p${currentPage.index + 1}`)
-                    }
-                    className="h-8 px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-[12px] text-white flex items-center gap-1.5 transition whitespace-nowrap"
+                    disabled={rendering || capturing}
+                    onClick={() => void handleExportOrAttach('export', 'page')}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-xs text-white/85 whitespace-nowrap transition"
                   >
-                    <Download className="w-3.5 h-3.5" />
+                    <Download className="w-3.5 h-3.5 shrink-0" />
                     <span>{t(locale, 'officeExportPageBtn')}</span>
                   </button>
-                )}
-
-                {onAttachScreenshot && renderResult.longScreenshotPath && (
                   <button
                     type="button"
-                    onClick={() => void onAttachScreenshot(renderResult.longScreenshotPath!)}
-                    className="h-8 px-3 rounded-full bg-ag-accent/15 hover:bg-ag-accent/25 border border-ag-accent/35 text-[12px] text-ag-accent flex items-center gap-1.5 transition whitespace-nowrap"
+                    disabled={rendering || capturing}
+                    onClick={() => void handleExportOrAttach('export', 'long')}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-xs text-white/85 whitespace-nowrap transition"
                   >
-                    <Paperclip className="w-3.5 h-3.5" />
-                    <span>{t(locale, 'officeAttachLongBtn')}</span>
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t(locale, 'officeExportLongBtn')}</span>
                   </button>
-                )}
-
-                {onAttachScreenshot && currentPage && (
-                  <button
-                    type="button"
-                    onClick={() => void onAttachScreenshot(currentPage.path)}
-                    className="h-8 px-3 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-[12px] text-ag-secondary hover:text-white flex items-center gap-1.5 transition whitespace-nowrap"
-                  >
-                    <Paperclip className="w-3.5 h-3.5" />
-                    <span>{t(locale, 'officeAttachPageBtn')}</span>
-                  </button>
-                )}
-
-                {renderResult.longWidth > 0 && renderResult.longHeight > 0 && (
-                  <span className="ml-auto text-[11px] text-ag-muted whitespace-nowrap">
-                    {renderResult.pages.length} {locale === 'zh_CN' ? '页' : 'pages'} ·{' '}
-                    {renderResult.longWidth}×{renderResult.longHeight}px
-                  </span>
-                )}
-              </div>
-            )}
-
-            {/* Main Screenshot Canvas */}
-            <div className="flex-1 min-h-0 overflow-auto p-3 sm:p-5 bg-[#09090d]">
-              {rendering ? (
-                <div className="h-full min-h-[240px] flex flex-col items-center justify-center gap-3 text-ag-secondary">
-                  <Loader2 className="w-7 h-7 animate-spin text-ag-accent" />
-                  <span className="text-[13px]">{t(locale, 'officeRenderingHint')}</span>
-                </div>
-              ) : renderError ? (
-                <div className="max-w-lg mx-auto my-12 p-4 rounded-xl bg-red-500/10 border border-red-400/30 text-[12.5px] text-red-300">
-                  {renderError}
-                </div>
-              ) : renderResult ? (
-                viewMode === 'long' && renderResult.longScreenshotPath ? (
-                  <div className="max-w-[920px] mx-auto">
-                    <img
-                      src={window.aritsia.toFileUrl(renderResult.longScreenshotPath)}
-                      alt="Long screenshot"
-                      onClick={() => setZoomImage(renderResult.longScreenshotPath)}
-                      className="w-full h-auto rounded-xl border border-white/10 shadow-2xl cursor-zoom-in"
-                    />
-                  </div>
-                ) : (
-                  <div className="max-w-[920px] mx-auto space-y-3">
-                    {renderResult.pages.length > 1 && (
-                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                        {renderResult.pages.map((pg, idx) => (
-                          <button
-                            key={pg.path}
-                            type="button"
-                            onClick={() => setActivePageIdx(idx)}
-                            className={`px-3 py-1.5 rounded-lg text-[12px] border transition whitespace-nowrap shrink-0 ${
-                              idx === activePageIdx
-                                ? 'bg-white/[0.14] border-white/25 text-white font-medium'
-                                : 'bg-white/[0.03] border-white/[0.07] text-ag-secondary hover:text-white'
-                            }`}
-                          >
-                            {pg.label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {currentPage && (
-                      <div className="relative group">
-                        <img
-                          src={window.aritsia.toFileUrl(currentPage.path)}
-                          alt={currentPage.label}
-                          onClick={() => setZoomImage(currentPage.path)}
-                          className="w-full h-auto rounded-xl border border-white/10 shadow-2xl cursor-zoom-in"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setZoomImage(currentPage.path)}
-                          className="absolute top-3 right-3 p-2 rounded-lg bg-black/60 text-white opacity-80 group-hover:opacity-100 transition"
-                        >
-                          <ZoomIn className="w-4 h-4" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )
-              ) : null}
-            </div>
-          </div>
-        )}
-
-        {/* Tab 2: Structured Light Editor for Word / Excel / PowerPoint */}
-        {tab === 'edit' && (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {docInfo?.legacy && (
-              <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-400/25 text-[12px] text-amber-200 shrink-0">
-                {t(locale, 'officeLegacyUpgradeHint', {
-                  ext: docInfo.format,
-                  target: targetModernExt
-                })}
-              </div>
-            )}
-
-            <div className="flex-1 min-h-0 overflow-auto p-3 sm:p-5 space-y-4">
-              {/* WORD EDITOR */}
-              {category === 'word' && (
-                <div className="max-w-[860px] mx-auto space-y-4">
-                  <div className="space-y-2.5">
-                    {wordParagraphs.map((p, idx) => (
-                      <div
-                        key={idx}
-                        className="p-3 rounded-xl bg-ag-elevated border border-white/[0.08] space-y-2"
+                  {onAttachScreenshot && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={rendering || capturing}
+                        onClick={() => void handleExportOrAttach('attach', 'page')}
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/30 disabled:opacity-40 text-xs text-blue-200 whitespace-nowrap transition"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <select
-                            value={p.style}
-                            onChange={(e) =>
-                              setWordParagraphs((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, style: e.target.value } : item
-                                )
-                              )
-                            }
-                            className="h-7 px-2 rounded-lg bg-ag-bg border border-white/10 text-[11.5px] text-white focus:outline-none"
-                          >
-                            <option value="Normal">Normal</option>
-                            <option value="Heading 1">Heading 1</option>
-                            <option value="Heading 2">Heading 2</option>
-                            <option value="Heading 3">Heading 3</option>
-                          </select>
+                        <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                        <span>{t(locale, 'officeAttachPageBtn')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={rendering || capturing}
+                        onClick={() => void handleExportOrAttach('attach', 'long')}
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/30 disabled:opacity-40 text-xs text-blue-200 whitespace-nowrap transition"
+                      >
+                        <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                        <span>{t(locale, 'officeAttachLongBtn')}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
 
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={idx === 0}
-                              onClick={() => moveParagraph(idx, -1)}
-                              className="p-1 rounded text-ag-muted hover:text-white disabled:opacity-30"
-                            >
-                              <ArrowUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={idx === wordParagraphs.length - 1}
-                              onClick={() => moveParagraph(idx, 1)}
-                              className="p-1 rounded text-ag-muted hover:text-white disabled:opacity-30"
-                            >
-                              <ArrowDown className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setWordParagraphs((prev) =>
-                                  prev.length > 1 ? prev.filter((_, i) => i !== idx) : [{ style: 'Normal', text: '' }]
-                                )
-                              }
-                              className="p-1 rounded text-ag-muted hover:text-red-400"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        <textarea
-                          rows={p.style.startsWith('Heading') ? 1 : 2}
-                          value={p.text}
-                          onChange={(e) =>
-                            setWordParagraphs((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, text: e.target.value } : item
-                              )
-                            )
-                          }
-                          className={`w-full px-3 py-2 rounded-lg bg-ag-bg border border-white/[0.08] text-white focus:outline-none focus:border-ag-accent/60 resize-y ${
-                            p.style === 'Heading 1'
-                              ? 'text-[16px] font-semibold'
-                              : p.style === 'Heading 2'
-                                ? 'text-[14.5px] font-semibold'
-                                : 'text-[13px]'
-                          }`}
-                        />
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setWordParagraphs((prev) => [...prev, { style: 'Normal', text: '' }])
-                      }
-                      className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[12px] text-white flex items-center gap-1.5"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{t(locale, 'officeAddParagraphBtn')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setWordTables((prev) => [
-                          ...prev,
-                          { rows: [['Column 1', 'Column 2'], ['', '']] }
-                        ])
-                      }
-                      className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[12px] text-white flex items-center gap-1.5"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{t(locale, 'officeAddTableBtn')}</span>
-                    </button>
-                  </div>
-
-                  {wordTables.map((tbl, tIdx) => (
-                    <div
-                      key={tIdx}
-                      className="p-3 rounded-xl bg-ag-elevated border border-white/[0.08] space-y-2"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-[12px] font-medium text-ag-secondary">
-                          Table {tIdx + 1}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setWordTables((prev) =>
-                                prev.map((tb, i) =>
-                                  i === tIdx
-                                    ? {
-                                        rows: [
-                                          ...tb.rows,
-                                          Array.from({ length: tb.rows[0]?.length || 2 }, () => '')
-                                        ]
-                                      }
-                                    : tb
-                                )
-                              )
-                            }
-                            className="px-2 py-1 rounded bg-white/[0.06] text-[11px] text-white hover:bg-white/[0.12]"
-                          >
-                            + {t(locale, 'officeAddRowBtn')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setWordTables((prev) => prev.filter((_, i) => i !== tIdx))
-                            }
-                            className="p-1 rounded text-ag-muted hover:text-red-400"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                      <div className="overflow-x-auto">
-                        <table className="w-full border-collapse text-[12px]">
-                          <tbody>
-                            {tbl.rows.map((row, rIdx) => (
-                              <tr key={rIdx}>
-                                {row.map((cell, cIdx) => (
-                                  <td key={cIdx} className="border border-white/10 p-1">
-                                    <input
-                                      type="text"
-                                      value={cell}
-                                      onChange={(e) =>
-                                        setWordTables((prev) =>
-                                          prev.map((tb, ti) =>
-                                            ti !== tIdx
-                                              ? tb
-                                              : {
-                                                  rows: tb.rows.map((rw, ri) =>
-                                                    ri !== rIdx
-                                                      ? rw
-                                                      : rw.map((cv, ci) =>
-                                                          ci === cIdx ? e.target.value : cv
-                                                        )
-                                                  )
-                                                }
-                                          )
-                                        )
-                                      }
-                                      className="w-full min-w-[90px] px-2 py-1 bg-transparent text-white focus:outline-none focus:bg-white/[0.05] rounded"
-                                    />
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+              {/* Main Document Viewport */}
+              <div
+                ref={scrollAreaRef}
+                className="relative flex-1 min-h-0 overflow-auto p-3 sm:p-5 bg-[#09090c]"
+              >
+                {/* Loading / Capturing Overlay */}
+                {(rendering || capturing) && (
+                  <div className="sticky top-0 left-0 right-0 z-20 flex items-center justify-center py-6">
+                    <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-[#16171d]/95 border border-white/10 shadow-xl text-xs text-white/85">
+                      <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
+                      <span>
+                        {capturing
+                          ? t(locale, 'officeCapturingHint')
+                          : t(locale, 'officeRenderingHint')}
+                      </span>
                     </div>
+                  </div>
+                )}
+
+                {renderError && !rendering && (
+                  <div className="h-full flex flex-col items-center justify-center gap-3 text-red-400 py-12">
+                    <p className="text-xs text-center max-w-md">{renderError}</p>
+                    <button
+                      type="button"
+                      onClick={() => void loadPythonFallback()}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.08] text-xs text-white"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Retry</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Live High-Fidelity Stage */}
+                <div
+                  ref={stageRef}
+                  className={`aritsia-office-stage flex flex-col items-center ${
+                    viewMode === 'paginated' ? 'is-single-page' : ''
+                  }`}
+                  style={{
+                    transform: zoom !== 1 ? `scale(${zoom})` : undefined,
+                    transformOrigin: 'top center',
+                    minHeight: '100%'
+                  }}
+                >
+                  {/* 1. Modern PPTX Host (pptx-preview OOXML Master/Layout/Theme/SVG engine) */}
+                  <div
+                    ref={pptxHostRef}
+                    className={engineMode === 'pptx_dom' ? 'w-full flex justify-center' : 'hidden'}
+                  />
+
+                  {/* 2. Modern DOCX Host (docx-preview paginated Word DOM engine) */}
+                  <div
+                    ref={docxHostRef}
+                    className={engineMode === 'docx_dom' ? 'w-full flex justify-center' : 'hidden'}
+                  />
+
+                  {/* 3. Univer-Style Read-Only Spreadsheet Viewer (.xlsx & .xls) */}
+                  {engineMode === 'excel_univer' && (
+                    <div className="flex flex-col items-center gap-5 w-full max-w-full">
+                      {excelSheets.map((sh, idx) => (
+                        <OfficeSheetCard
+                          key={`${sh.name}_${idx}`}
+                          sheet={sh}
+                          index={idx}
+                          isActive={idx === safePageIdx}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {/* 4. Legacy .doc / .ppt or Fallback Python Scene-Graph PNG Viewer */}
+                  {engineMode === 'python_fallback' && pythonRender && !rendering && (
+                    <div className="flex flex-col items-center gap-5 w-full">
+                      {viewMode === 'long' && pythonRender.longScreenshotPath ? (
+                        <img
+                          src={window.aritsia.toFileUrl(pythonRender.longScreenshotPath)}
+                          alt={docInfo.name}
+                          className="max-w-full rounded-lg shadow-2xl border border-white/10 bg-white"
+                        />
+                      ) : (
+                        pythonRender.pages.map((pg, idx) => {
+                          if (viewMode === 'paginated' && idx !== safePageIdx) return null
+                          return (
+                            <div key={pg.index} className="flex flex-col items-center gap-2 max-w-full">
+                              <img
+                                src={window.aritsia.toFileUrl(pg.path)}
+                                alt={pg.label}
+                                className="max-w-full rounded-lg shadow-2xl border border-white/10 bg-white"
+                              />
+                              <span className="text-[11px] text-white/45">
+                                {pg.label} ({pg.width}×{pg.height})
+                              </span>
+                            </div>
+                          )
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Bottom Univer-Style Sheet / Slide Navigation Bar */}
+              {engineMode === 'excel_univer' && excelSheets.length > 1 && viewMode === 'paginated' && (
+                <div className="flex items-center gap-1.5 px-3 sm:px-5 py-2 border-t border-white/[0.08] bg-[#14151b] overflow-x-auto shrink-0">
+                  {excelSheets.map((sh, idx) => (
+                    <button
+                      key={`${sh.name}_${idx}`}
+                      type="button"
+                      onClick={() => setPageIdx(idx)}
+                      className={`px-3 py-1 rounded-md text-xs whitespace-nowrap transition ${
+                        idx === safePageIdx
+                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35 font-medium'
+                          : 'bg-white/[0.04] text-white/60 hover:text-white hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      {sh.name}
+                    </button>
                   ))}
                 </div>
               )}
-
-              {/* EXCEL EDITOR */}
-              {category === 'excel' && activeSheet && (
-                <div className="space-y-3">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {excelSheets.map((sh, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => setActiveSheetIdx(idx)}
-                        className={`h-8 px-3 rounded-lg text-[12px] border transition ${
-                          idx === activeSheetIdx
-                            ? 'bg-emerald-500/20 border-emerald-400/40 text-white font-medium'
-                            : 'bg-white/[0.03] border-white/[0.08] text-ag-secondary hover:text-white'
-                        }`}
-                      >
-                        {sh.name}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={addExcelSheet}
-                      className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[12px] text-white flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{t(locale, 'officeAddSheetBtn')}</span>
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <input
-                      type="text"
-                      value={activeSheet.name}
-                      onChange={(e) =>
-                        setExcelSheets((prev) =>
-                          prev.map((sh, i) =>
-                            i === activeSheetIdx ? { ...sh, name: e.target.value } : sh
-                          )
-                        )
-                      }
-                      className="h-8 px-3 rounded-lg bg-ag-bg border border-white/10 text-[12.5px] text-white focus:outline-none focus:border-ag-accent/60 w-44"
-                    />
-                    <button
-                      type="button"
-                      onClick={addExcelRow}
-                      className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[12px] text-white flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{t(locale, 'officeAddRowBtn')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={addExcelCol}
-                      className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[12px] text-white flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{t(locale, 'officeAddColBtn')}</span>
-                    </button>
-                  </div>
-
-                  <div className="overflow-auto rounded-xl border border-white/[0.1] bg-ag-bg">
-                    <table className="border-collapse text-[12px] min-w-full">
-                      <thead>
-                        <tr className="bg-ag-elevated">
-                          <th className="w-10 px-2 py-1.5 border border-white/[0.08] text-ag-muted font-medium">
-                            #
-                          </th>
-                          {Array.from({ length: activeSheetCols }, (_, cIdx) => (
-                            <th
-                              key={cIdx}
-                              className="px-2 py-1.5 border border-white/[0.08] text-ag-secondary font-medium min-w-[110px]"
-                            >
-                              {colLetter(cIdx)}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {activeSheet.rows.map((row, rIdx) => (
-                          <tr key={rIdx} className={rIdx === 0 ? 'bg-white/[0.03]' : ''}>
-                            <td className="px-2 py-1 border border-white/[0.08] text-center text-ag-muted">
-                              {rIdx + 1}
-                            </td>
-                            {Array.from({ length: activeSheetCols }, (_, cIdx) => (
-                              <td key={cIdx} className="border border-white/[0.08] p-0.5">
-                                <input
-                                  type="text"
-                                  value={row[cIdx] ?? ''}
-                                  onChange={(e) => updateExcelCell(rIdx, cIdx, e.target.value)}
-                                  className={`w-full px-2 py-1 bg-transparent text-white focus:outline-none focus:bg-white/[0.07] rounded ${
-                                    rIdx === 0 ? 'font-medium' : ''
-                                  }`}
-                                />
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
-              {/* POWERPOINT EDITOR */}
-              {category === 'powerpoint' && activeSlide && (
-                <div className="max-w-[860px] mx-auto space-y-4">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {pptSlides.map((_, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => setActiveSlideIdx(idx)}
-                        className={`h-8 px-3 rounded-lg text-[12px] border transition ${
-                          idx === activeSlideIdx
-                            ? 'bg-orange-500/20 border-orange-400/40 text-white font-medium'
-                            : 'bg-white/[0.03] border-white/[0.08] text-ag-secondary hover:text-white'
-                        }`}
-                      >
-                        Slide {idx + 1}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextIdx = pptSlides.length
-                        setPptSlides((prev) => [
-                          ...prev,
-                          { title: `Slide ${nextIdx + 1}`, texts: [''], notes: '' }
-                        ])
-                        setActiveSlideIdx(nextIdx)
-                      }}
-                      className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[12px] text-white flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{t(locale, 'officeAddSlideBtn')}</span>
-                    </button>
-                    {pptSlides.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPptSlides((prev) => prev.filter((_, i) => i !== activeSlideIdx))
-                          setActiveSlideIdx((i) => Math.max(0, i - 1))
-                        }}
-                        className="h-8 px-2.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-400/30 text-[12px] text-red-300 flex items-center gap-1 ml-auto"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>{t(locale, 'officeDeleteSlideBtn')}</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-ag-elevated border border-white/[0.08] space-y-3">
-                    <div>
-                      <label className="block text-[12px] text-ag-secondary mb-1">
-                        {t(locale, 'officeSlideTitleLabel')}
-                      </label>
-                      <input
-                        type="text"
-                        value={activeSlide.title}
-                        onChange={(e) =>
-                          setPptSlides((prev) =>
-                            prev.map((sl, i) =>
-                              i === activeSlideIdx ? { ...sl, title: e.target.value } : sl
-                            )
-                          )
-                        }
-                        className="w-full px-3 py-2 rounded-lg bg-ag-bg border border-white/[0.09] text-[14px] font-medium text-white focus:outline-none focus:border-ag-accent/60"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[12px] text-ag-secondary mb-1">
-                        {t(locale, 'officeSlideBodyLabel')}
-                      </label>
-                      <textarea
-                        rows={7}
-                        value={activeSlide.texts.join('\n')}
-                        onChange={(e) =>
-                          setPptSlides((prev) =>
-                            prev.map((sl, i) =>
-                              i === activeSlideIdx
-                                ? { ...sl, texts: e.target.value.split('\n') }
-                                : sl
-                            )
-                          )
-                        }
-                        className="w-full px-3 py-2 rounded-lg bg-ag-bg border border-white/[0.09] text-[13px] text-white leading-relaxed focus:outline-none focus:border-ag-accent/60 resize-y"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[12px] text-ag-secondary mb-1">
-                        {t(locale, 'officeSlideNotesLabel')}
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={activeSlide.notes}
-                        onChange={(e) =>
-                          setPptSlides((prev) =>
-                            prev.map((sl, i) =>
-                              i === activeSlideIdx ? { ...sl, notes: e.target.value } : sl
-                            )
-                          )
-                        }
-                        className="w-full px-3 py-2 rounded-lg bg-ag-bg border border-white/[0.09] text-[12.5px] text-ag-secondary focus:outline-none focus:border-ag-accent/60 resize-y"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
             </div>
+          )}
 
-            {/* Editor Save Footer */}
-            <div className="px-4 py-3 border-t border-white/[0.08] bg-ag-surface flex items-center justify-end gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSaveEdits('save_as')}
-                className="h-9 px-4 rounded-full bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 text-[12.5px] text-white flex items-center gap-1.5 transition disabled:opacity-40"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{t(locale, 'officeSaveAsBtn')}</span>
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSaveEdits('save')}
-                className="h-9 px-4 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90 flex items-center gap-1.5 transition disabled:opacity-40"
-              >
-                {saving ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Save className="w-3.5 h-3.5" />
-                )}
-                <span>{t(locale, 'officeSaveBtn')}</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Tab 3: Extracted Text Summary */}
-        {tab === 'text' && (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <div className="px-4 py-2 border-b border-white/[0.06] flex items-center justify-end shrink-0">
-              <button
-                type="button"
-                onClick={() => void handleCopyText()}
-                className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[12px] text-white flex items-center gap-1.5 transition"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                <span>{t(locale, 'officeCopyTextBtn')}</span>
-              </button>
-            </div>
-            <div className="flex-1 min-h-0 overflow-auto p-4 sm:p-6">
-              <pre className="max-w-[860px] mx-auto whitespace-pre-wrap break-words font-sans text-[13px] leading-relaxed text-ag-text select-text">
-                {docInfo?.summaryText || '(Empty document)'}
+          {/* TAB 2: Extracted Plain Text Summary (Read-Only Copyable) */}
+          {tab === 'text' && (
+            <div className="flex-1 min-h-0 flex flex-col">
+              <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/[0.06] shrink-0">
+                <span className="text-xs text-white/55">
+                  {docInfo.summaryText.length} chars · {unitLabel}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyText}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs text-white transition"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{t(locale, 'officeCopyTextBtn')}</span>
+                </button>
+              </div>
+              <pre className="flex-1 min-h-0 overflow-auto p-4 text-xs text-white/80 font-mono whitespace-pre-wrap leading-relaxed select-text">
+                {docInfo.summaryText || '(empty document)'}
               </pre>
             </div>
-          </div>
-        )}
-      </div>
-
-      {/* Zoom Lightbox inside Document Studio */}
-      {zoomImage && (
-        <div
-          onClick={() => setZoomImage(null)}
-          className="fixed inset-0 z-[60] bg-black/88 backdrop-blur-md flex items-center justify-center p-3 sm:p-8 cursor-zoom-out"
-        >
-          <button
-            type="button"
-            onClick={() => setZoomImage(null)}
-            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white"
-          >
-            <X className="w-5 h-5" />
-          </button>
-          <img
-            src={window.aritsia.toFileUrl(zoomImage)}
-            alt="Zoomed document screenshot"
-            className="max-w-full max-h-full object-contain rounded-xl shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          />
+          )}
         </div>
-      )}
+      </div>
     </div>
   )
 }

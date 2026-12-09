@@ -75,6 +75,81 @@ html.light .ag-switch .ag-switch-thumb {
 }
 
 /* ==========================================================================
+ * 1b. Range Sliders, Checkboxes & Radio Controls — Vivid Cobalt Accent
+ * ========================================================================== */
+html.light .accent-white,
+html.light .accent-\[\#9cc2ff\],
+html.light input[type='checkbox'],
+html.light input[type='radio'],
+html.light input[type='range'] {
+  accent-color: #2563eb !important;
+}
+
+html.light .ag-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    #2563eb 0%,
+    #2563eb var(--slider-pct, 50%),
+    #cbd5e1 var(--slider-pct, 50%),
+    #cbd5e1 100%
+  ) !important;
+  box-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.1);
+}
+
+html.light .ag-slider::-webkit-slider-thumb {
+  width: 17px;
+  height: 17px;
+  margin-top: -5.5px;
+  border-radius: 9999px;
+  background: #ffffff !important;
+  border: 2.5px solid #2563eb !important;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.32), 0 1px 2px rgba(15, 23, 42, 0.2) !important;
+}
+
+html.light .ag-slider:hover::-webkit-slider-thumb,
+html.light .ag-slider:active::-webkit-slider-thumb {
+  background: #2563eb !important;
+  border-color: #1d4ed8 !important;
+  transform: scale(1.12);
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.18), 0 2px 6px rgba(37, 99, 235, 0.35) !important;
+}
+
+html.light .ag-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: #cbd5e1 !important;
+}
+
+html.light .ag-slider::-moz-range-progress {
+  height: 6px;
+  border-radius: 9999px;
+  background: #2563eb !important;
+}
+
+html.light .ag-slider::-moz-range-thumb {
+  width: 17px;
+  height: 17px;
+  border-radius: 9999px;
+  background: #ffffff !important;
+  border: 2.5px solid #2563eb !important;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.32), 0 1px 2px rgba(15, 23, 42, 0.2) !important;
+}
+
+/* Fallback for any plain unclassed range inputs in Light Mode */
+html.light input[type='range']:not(.opacity-0):not(.ag-slider)::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: #cbd5e1;
+}
+
+html.light input[type='range']:not(.opacity-0):not(.ag-slider)::-webkit-slider-thumb {
+  border: 2px solid #2563eb;
+  box-shadow: 0 1px 4px rgba(37, 99, 235, 0.35);
+}
+
+/* ==========================================================================
  * 2. Exact Hardcoded Dark Surface Mapping (zero substring leakage)
  * ========================================================================== */
 html.light .bg-\[\#09090b\],
@@ -340,6 +415,12 @@ html.light .text-red-400 {
   color: #b91c1c !important;
 }
 
+html.light .text-rose-200,
+html.light .text-rose-300,
+html.light .text-rose-400 {
+  color: #be123c !important;
+}
+
 html.light .text-sky-200,
 html.light .text-sky-300,
 html.light .text-sky-400 {
@@ -410,18 +491,71 @@ html.light .ag-markdown {
 
 html.light .ag-markdown h1,
 html.light .ag-markdown h2,
-html.light .ag-markdown h3 {
+html.light .ag-markdown h3,
+html.light .ag-markdown h4,
+html.light .ag-markdown h5,
+html.light .ag-markdown h6,
+html.light .ag-markdown strong {
   color: #0f172a;
+}
+
+html.light .ag-markdown h1 {
+  border-bottom-color: rgba(15, 23, 42, 0.1);
+}
+
+html.light .ag-markdown hr {
+  border-top-color: rgba(15, 23, 42, 0.12);
 }
 
 html.light .ag-markdown a {
   color: #2563eb;
 }
 
+html.light .ag-markdown a:hover {
+  color: #1d4ed8;
+}
+
+html.light .ag-markdown kbd {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+
 html.light .ag-markdown code {
   background: rgba(37, 99, 235, 0.08);
   border-color: rgba(37, 99, 235, 0.16);
   color: #1d4ed8;
+}
+
+html.light .ag-markdown .ag-code-block {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+html.light .ag-markdown .ag-code-header {
+  background: #eef2f7;
+  border-bottom-color: rgba(15, 23, 42, 0.09);
+}
+
+html.light .ag-markdown .ag-code-lang {
+  color: #475569;
+}
+
+html.light .ag-markdown .ag-code-copy {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #334155;
+}
+
+html.light .ag-markdown .ag-code-copy:hover {
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.3);
+  color: #1d4ed8;
+}
+
+html.light .ag-markdown .ag-code-copy.is-copied {
+  color: #15803d;
+  border-color: rgba(22, 163, 74, 0.35);
 }
 
 html.light .ag-markdown pre {
@@ -433,10 +567,80 @@ html.light .ag-markdown pre code {
   color: #0f172a;
 }
 
+html.light .ag-markdown .ag-table-wrap {
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+html.light .ag-markdown th,
+html.light .ag-markdown td {
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+html.light .ag-markdown thead th {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+html.light .ag-markdown tbody tr:nth-child(even) {
+  background: #f8fafc;
+}
+
+html.light .ag-markdown-reasoning {
+  color: #475569;
+}
+
+html.light .ag-markdown-reasoning h1,
+html.light .ag-markdown-reasoning h2,
+html.light .ag-markdown-reasoning h3,
+html.light .ag-markdown-reasoning h4,
+html.light .ag-markdown-reasoning strong {
+  color: #1e293b;
+}
+
+/* Light Mode Highlight.js Syntax Token Colors */
+html.light .hljs-keyword,
+html.light .hljs-selector-tag,
+html.light .hljs-literal,
+html.light .hljs-title.class_ {
+  color: #7c3aed;
+}
+html.light .hljs-string,
+html.light .hljs-doctag,
+html.light .hljs-regexp {
+  color: #15803d;
+}
+html.light .hljs-number,
+html.light .hljs-built_in,
+html.light .hljs-type {
+  color: #c2410c;
+}
+html.light .hljs-title,
+html.light .hljs-title.function_,
+html.light .hljs-section {
+  color: #1d4ed8;
+}
+html.light .hljs-comment,
+html.light .hljs-quote {
+  color: #64748b;
+}
+html.light .hljs-attr,
+html.light .hljs-attribute,
+html.light .hljs-variable,
+html.light .hljs-property {
+  color: #0369a1;
+}
+
 html.light .ag-markdown blockquote {
   border-left: 3px solid #2563eb;
-  background: rgba(37, 99, 235, 0.04);
+  background: rgba(37, 99, 235, 0.045);
   padding: 0.4rem 0.85rem;
   border-radius: 0 8px 8px 0;
   color: #475569;
+}
+
+/* High-fidelity Office document paper shadows in Light Mode */
+html.light .aritsia-office-stage .pptx-preview-slide-wrapper,
+html.light .aritsia-office-stage section.aritsia-docx,
+html.light .aritsia-sheet-card {
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.1) !important;
 }

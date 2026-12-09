@@ -19,6 +19,7 @@ import type { AttachmentItem, SelectionExtractInfo } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
+import { RangeSlider } from '../ui/RangeSlider'
 
 type SelectionTool = 'rect' | 'ellipse' | 'lasso' | 'hard_brush' | 'soft_brush'
 type SelectionOpMode = 'new' | 'add' | 'subtract' | 'intersect'
@@ -800,13 +801,11 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                     <span className="text-ag-secondary">{t(locale, 'selBrushSize')}</span>
                     <span className="text-white">{brushSize}px</span>
                   </div>
-                  <input
-                    type="range"
+                  <RangeSlider
                     min={4}
                     max={240}
                     value={brushSize}
-                    onChange={(e) => setBrushSize(Number(e.target.value))}
-                    className="w-full accent-white"
+                    onChange={setBrushSize}
                   />
                 </div>
 
@@ -816,13 +815,11 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                       <span className="text-ag-secondary">{t(locale, 'selBrushHardness')}</span>
                       <span className="text-white">{softHardness}%</span>
                     </div>
-                    <input
-                      type="range"
+                    <RangeSlider
                       min={0}
                       max={95}
                       value={softHardness}
-                      onChange={(e) => setSoftHardness(Number(e.target.value))}
-                      className="w-full accent-white"
+                      onChange={setSoftHardness}
                     />
                   </div>
                 )}
@@ -846,13 +843,11 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                         <span className="text-ag-muted">{t(locale, 'selStabilizerStrength')}</span>
                         <span className="text-ag-text">{stabilizerStrength}%</span>
                       </div>
-                      <input
-                        type="range"
+                      <RangeSlider
                         min={5}
                         max={95}
                         value={stabilizerStrength}
-                        onChange={(e) => setStabilizerStrength(Number(e.target.value))}
-                        className="w-full accent-white"
+                        onChange={setStabilizerStrength}
                       />
                     </div>
                   )}

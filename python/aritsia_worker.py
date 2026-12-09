@@ -48,7 +48,6 @@ METHODS: Dict[str, Callable[..., Any]] = {
     "convert_to_png": image_engine.convert_to_png,
     "inspect_office_doc": office_engine.inspect_office_doc,
     "render_office_screenshots": office_engine.render_office_screenshots,
-    "edit_office_doc": office_engine.edit_office_doc,
     "create_sample_office_docs": office_engine.create_sample_office_docs,
 }
 

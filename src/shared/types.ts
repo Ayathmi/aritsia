@@ -1,13 +1,19 @@
 export type Locale = 'zh_CN' | 'en_US'
 
 /**
- * 4-tier Agent Permission & Control Modes (ascending permissions top -> bottom):
+ * 5-tier Agent Permission & Control Modes (ascending permissions top -> bottom):
  * 0: 'read_only'     - 只读
  * 1: 'fill_prompt'   - 帮我填写
  * 2: 'auto_generate' - 自动生成
  * 3: 'accelerate'    - 加速模式
+ * 4: 'unrestricted'  - 解除限制（允许对工作区外的外部文件调用工具）
  */
-export type ControlMode = 'read_only' | 'fill_prompt' | 'auto_generate' | 'accelerate'
+export type ControlMode =
+  | 'read_only'
+  | 'fill_prompt'
+  | 'auto_generate'
+  | 'accelerate'
+  | 'unrestricted'
 
 export interface IterationGoal {
   title: string
@@ -386,9 +392,33 @@ export interface OfficeWordData {
   tables: OfficeWordTable[]
 }
 
+export interface OfficeExcelCell {
+  v: string
+  bg?: string
+  fg?: string
+  bold?: boolean
+  italic?: boolean
+  align?: 'left' | 'center' | 'right'
+  valign?: 'top' | 'middle' | 'bottom'
+  wrap?: boolean
+  fontSize?: number
+  border?: { t?: string; r?: string; b?: string; l?: string }
+}
+
+export interface OfficeExcelMerge {
+  r1: number
+  c1: number
+  r2: number
+  c2: number
+}
+
 export interface OfficeExcelSheet {
   name: string
   rows: string[][]
+  styledRows?: OfficeExcelCell[][]
+  merges?: OfficeExcelMerge[]
+  colWidths?: number[]
+  rowHeights?: number[]
   maxRow?: number
   maxCol?: number
 }
@@ -407,6 +437,8 @@ export interface OfficePptSlide {
 
 export interface OfficePptData {
   slides: OfficePptSlide[]
+  slideWidthEmu?: number
+  slideHeightEmu?: number
 }
 
 export interface OfficeDocInfo {
@@ -440,13 +472,6 @@ export interface OfficeRenderResult {
   longHeight: number
 }
 
-export interface OfficeEditPayload {
-  paragraphs?: Array<{ style: string; text: string }>
-  tables?: Array<{ rows: string[][] }>
-  sheets?: Array<{ name: string; rows: string[][] }>
-  slides?: Array<{ title: string; texts: string[]; notes?: string }>
-}
-
 export interface AttachmentItem {
   id: string
   kind: 'image' | 'psd' | 'psd_layer' | 'gif_frame' | 'selection' | 'office'
@@ -469,7 +494,7 @@ export interface AttachmentItem {
   psdApplyStyles?: boolean
   /** Original .psd file path kept locally for Merge-to-PSD while path/sourcePath point to LocalLow cache PNG */
   originPsdPath?: string
-  /** Parsed Office document metadata & structured editable content for doc/docx/xls/xlsx/ppt/pptx */
+  /** Parsed Office document metadata & read-only scene data for doc/docx/xls/xlsx/ppt/pptx */
   officeInfo?: OfficeDocInfo
   selection?: SelectionExtractInfo
   selectionMaskDataUrl?: string

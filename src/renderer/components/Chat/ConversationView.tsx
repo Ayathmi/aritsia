@@ -154,7 +154,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         hasAlpha: true
       }
     ])
-    if ((session.controlMode || settings.controlMode) !== 'accelerate') {
+    const activeMode = session.controlMode || settings.controlMode
+    if (activeMode !== 'accelerate' && activeMode !== 'unrestricted') {
       setComposerMode('image')
     }
   }

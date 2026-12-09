@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Shield, PenLine, Sparkles, Zap, ChevronDown, Check } from 'lucide-react'
+import { Shield, PenLine, Sparkles, Zap, Unlock, ChevronDown, Check } from 'lucide-react'
 import type { ControlMode } from '@shared/types'
 import { CONTROL_MODE_ORDER } from '@shared/agent-tools'
 import { t, type TranslationKey } from '@shared/i18n'
@@ -20,6 +20,8 @@ function renderModeIcon(mode: ControlMode, className = 'w-3.5 h-3.5') {
       return <Sparkles className={`${className} text-ag-accent shrink-0`} />
     case 'accelerate':
       return <Zap className={`${className} text-amber-300 shrink-0`} />
+    case 'unrestricted':
+      return <Unlock className={`${className} text-rose-300 shrink-0`} />
   }
 }
 
@@ -43,16 +45,18 @@ export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value,
 
   return (
     <div ref={containerRef} className="relative shrink-0">
-      {/* Compact Antigravity trigger pill (displays ONLY mode name, matching screenshot "Shield Turbo v") */}
+      {/* Compact borderless trigger pill (displays ONLY mode name) */}
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         className={`h-7 px-2.5 rounded-lg text-[12px] flex items-center gap-1.5 transition whitespace-nowrap ${
-          value === 'accelerate'
-            ? 'bg-amber-400/12 hover:bg-amber-400/18 text-amber-200 border border-amber-400/25'
-            : value === 'auto_generate'
-              ? 'bg-ag-accent/12 hover:bg-ag-accent/18 text-ag-accent border border-ag-accent/25'
-              : 'bg-transparent hover:bg-white/[0.07] text-ag-secondary hover:text-white border border-transparent'
+          value === 'unrestricted'
+            ? 'bg-rose-500/12 hover:bg-rose-500/18 text-rose-300'
+            : value === 'accelerate'
+              ? 'bg-amber-400/12 hover:bg-amber-400/18 text-amber-200'
+              : value === 'auto_generate'
+                ? 'bg-ag-accent/12 hover:bg-ag-accent/18 text-ag-accent'
+                : 'bg-transparent hover:bg-white/[0.07] text-ag-secondary hover:text-white'
         }`}
       >
         {renderModeIcon(value, 'w-3.5 h-3.5')}
@@ -60,7 +64,7 @@ export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value,
         <ChevronDown className="w-3 h-3 opacity-65 shrink-0" />
       </button>
 
-      {/* Clean single-layer popover: ascending tiers from top (只读) to bottom (加速模式) */}
+      {/* Clean single-layer popover: ascending tiers from top (只读) to bottom (解除限制) */}
       {open && (
         <div className="absolute bottom-full right-0 mb-2 w-[min(268px,86vw)] bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1.5 z-50 animate-ag-fade-up">
           <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-ag-muted tracking-wide">

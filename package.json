@@ -1,6 +1,6 @@
 {
   "name": "aritsia",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Aritsia - AI-Assisted Game Art Client",
   "main": "./out/main/index.js",
   "author": "Aritsia Art Dev Club",
@@ -27,12 +27,18 @@
     "build:android:apk": "powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1"
   },
   "dependencies": {
+    "docx-preview": "^0.4.1",
+    "highlight.js": "^11.12.0",
+    "html-to-image": "^1.11.13",
+    "katex": "^0.19.1",
     "lucide-react": "^0.511.0",
     "marked": "^15.0.12",
+    "pptx-preview": "^1.0.7",
     "recharts": "^2.15.3",
     "zustand": "^5.0.5"
   },
   "devDependencies": {
+    "@types/katex": "^0.16.8",
     "@types/node": "^22.15.3",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",

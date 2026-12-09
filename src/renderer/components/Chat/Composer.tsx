@@ -1013,14 +1013,6 @@ export const Composer: React.FC<ComposerProps> = ({
         workspaceId={workspaceId}
         sessionId={session?.id || 'draft'}
         onClose={() => setOfficeAttachment(null)}
-        onDocumentSaved={(attId, newInfo, outputPath) => {
-          updateAttachment(attId, {
-            name: newInfo.name,
-            path: newInfo.previewPath || outputPath,
-            sourcePath: newInfo.path || outputPath,
-            officeInfo: newInfo
-          })
-        }}
         onAttachScreenshot={async (imgPath) => {
           await importFilePaths([imgPath])
           setOfficeAttachment(null)

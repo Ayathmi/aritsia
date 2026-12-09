@@ -50,7 +50,7 @@ import {
   basename,
   extname,
   guessImageMimeType,
-  isPosixPathInsideRoots,
+  isPosixToolPathAllowed,
   joinPath,
   sanitizeFsName
 } from './path-utils'
@@ -600,12 +600,27 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
 
       if (toolName === 'list_workspace_files') {
         const allFiles: WorkspaceFileEntry[] = []
-        for (const folder of ws?.folders || []) {
+        const requestedDir = typeof args.directory === 'string' ? args.directory.trim() : ''
+        if (requestedDir) {
+          const candidateDir = requestedDir.startsWith('/')
+            ? requestedDir
+            : joinPath(ws?.primaryFolder || env.storageRoot, requestedDir)
+          if (!isPosixToolPathAllowed(candidateDir, allowedRoots, ctx.controlMode)) {
+            throw new Error('Access denied: directory is outside active workspace sandbox.')
+          }
           const list = await invokeNative<WorkspaceFileEntry[]>('fs.listArtFiles', {
-            rootDir: folder,
+            rootDir: candidateDir,
             maxFiles: 200
           })
           allFiles.push(...(list || []))
+        } else {
+          for (const folder of ws?.folders || []) {
+            const list = await invokeNative<WorkspaceFileEntry[]>('fs.listArtFiles', {
+              rootDir: folder,
+              maxFiles: 200
+            })
+            allFiles.push(...(list || []))
+          }
         }
         const q = String(args.query || '').trim().toLowerCase()
         const matched = (q
@@ -622,7 +637,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         const candidate = requested.startsWith('/')
           ? requested
           : joinPath(ws?.primaryFolder || env.storageRoot, requested)
-        if (!isPosixPathInsideRoots(candidate, allowedRoots)) {
+        if (!isPosixToolPathAllowed(candidate, allowedRoots, ctx.controlMode)) {
           throw new Error('Access denied: file is outside active workspace sandbox.')
         }
         const ext = extname(candidate).toLowerCase()
@@ -653,7 +668,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         const candidate = requested.startsWith('/')
           ? requested
           : joinPath(ws?.primaryFolder || env.storageRoot, requested)
-        if (!isPosixPathInsideRoots(candidate, allowedRoots)) {
+        if (!isPosixToolPathAllowed(candidate, allowedRoots, ctx.controlMode)) {
           throw new Error('Access denied: file is outside active workspace sandbox.')
         }
         const doc = await callPython<OfficeDocInfo>('inspect_office_doc', {
@@ -670,7 +685,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         const candidate = requested.startsWith('/')
           ? requested
           : joinPath(ws?.primaryFolder || env.storageRoot, requested)
-        if (!isPosixPathInsideRoots(candidate, allowedRoots)) {
+        if (!isPosixToolPathAllowed(candidate, allowedRoots, ctx.controlMode)) {
           throw new Error('Access denied: file is outside active workspace sandbox.')
         }
         const outDir = joinPath(env.cacheDir, 'office_renders', sanitizeFsName(ctx.sessionId, 'draft'))
@@ -687,43 +702,6 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         summary = `Rendered ${rendered.pages.length} page(s)`
         previewImages = previews.length > 0 ? previews : undefined
         payload = { ok: true, ...rendered }
-      } else if (toolName === 'edit_office_doc') {
-        const requested = String(args.file_path || '').trim()
-        if (!requested) throw new Error('file_path is required')
-        const candidate = requested.startsWith('/')
-          ? requested
-          : joinPath(ws?.primaryFolder || env.storageRoot, requested)
-        if (!isPosixPathInsideRoots(candidate, allowedRoots)) {
-          throw new Error('Access denied: source file is outside active workspace sandbox.')
-        }
-        let outPath: string | null = null
-        if (typeof args.output_path === 'string' && args.output_path.trim()) {
-          const resolvedOut = args.output_path.trim().startsWith('/')
-            ? args.output_path.trim()
-            : joinPath(ws?.primaryFolder || env.storageRoot, args.output_path.trim())
-          if (!isPosixPathInsideRoots(resolvedOut, allowedRoots)) {
-            throw new Error('Access denied: output_path is outside active workspace sandbox.')
-          }
-          outPath = resolvedOut
-        }
-        const edits: Record<string, unknown> = {}
-        if (Array.isArray(args.paragraphs)) edits.paragraphs = args.paragraphs
-        if (Array.isArray(args.tables)) edits.tables = args.tables
-        if (Array.isArray(args.sheets)) edits.sheets = args.sheets
-        if (Array.isArray(args.slides)) edits.slides = args.slides
-        const saved = await callPython<{
-          outputPath: string
-          upgradedFromLegacy: boolean
-          info: OfficeDocInfo
-        }>('edit_office_doc', {
-          file_path: candidate,
-          edits,
-          output_path: outPath,
-          thumb_dir: env.cacheDir
-        })
-        summary = `Saved ${basename(saved.outputPath)}`
-        previewImages = saved.info?.previewPath ? [saved.info.previewPath] : undefined
-        payload = { ok: true, ...saved }
       } else if (toolName === 'prepare_image_prompt') {
         const prompt = String(args.prompt || '').trim()
         if (!prompt) throw new Error('prompt cannot be empty')
@@ -2086,56 +2064,39 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         })
       },
 
-      editOfficeDoc: async (payload) => {
+      exportDataUrlPng: async (payload) => {
         const env = await getEnv()
-        const ext = extname(payload.filePath).toLowerCase()
-        const targetExt =
-          ext === '.doc' || ext === '.docx'
-            ? 'docx'
-            : ext === '.xls' || ext === '.xlsx'
-              ? 'xlsx'
-              : 'pptx'
-        const stem = basename(payload.filePath).replace(/\.[^.]+$/, '') || 'document'
-        const tmpOut =
-          payload.mode === 'save_as'
-            ? joinPath(env.cacheDir, `${stem}_edited_${Date.now()}.${targetExt}`)
-            : null
-
-        const res = await callPython<{
-          outputPath: string
-          upgradedFromLegacy: boolean
-          info: OfficeDocInfo
-        }>('edit_office_doc', {
-          file_path: payload.filePath,
-          edits: payload.edits,
-          output_path: tmpOut,
-          thumb_dir: env.cacheDir
-        })
-
-        if (payload.mode === 'save_as') {
-          const saved = await invokeNative<{ canceled: boolean; outputPath?: string }>(
-            'dialog.saveFile',
-            {
-              sourcePath: res.outputPath,
-              suggestedName: `${stem}_edited.${targetExt}`,
-              mimeType: guessOfficeMimeType(`.${targetExt}`)
-            }
-          )
-          if (saved.canceled) return { canceled: true }
-          return {
-            canceled: false,
-            outputPath: saved.outputPath || res.outputPath,
-            upgradedFromLegacy: res.upgradedFromLegacy,
-            info: res.info
+        const rawB64 = String(payload.dataUrl || '').replace(/^data:image\/[^;]+;base64,/, '')
+        const suggested = payload.suggestedName || `aritsia_doc_${Date.now()}.png`
+        const tmpPath = joinPath(env.cacheDir, 'office_captures', `tmp_${Date.now()}.png`)
+        await invokeNative('fs.writeBase64', { path: tmpPath, base64: rawB64 })
+        const saved = await invokeNative<{ canceled: boolean; outputPath?: string }>(
+          'dialog.saveFile',
+          {
+            sourcePath: tmpPath,
+            suggestedName: suggested,
+            mimeType: 'image/png'
           }
-        }
+        )
+        return saved
+      },
 
-        return {
-          canceled: false,
-          outputPath: res.outputPath,
-          upgradedFromLegacy: res.upgradedFromLegacy,
-          info: res.info
-        }
+      stageDataUrlPng: async (payload) => {
+        const env = await getEnv()
+        const rawB64 = String(payload.dataUrl || '').replace(/^data:image\/[^;]+;base64,/, '')
+        const safeSession = sanitizeFsName(payload.sessionId || 'draft', 'draft')
+        const safeStem = sanitizeFsName(
+          (payload.suggestedName || 'office_capture').replace(/\.png$/i, ''),
+          'office_capture'
+        )
+        const outPath = joinPath(
+          env.cacheDir,
+          'office_captures',
+          safeSession,
+          `${safeStem}_${Date.now()}.png`
+        )
+        await invokeNative('fs.writeBase64', { path: outPath, base64: rawB64 })
+        return { path: outPath }
       }
     },
 

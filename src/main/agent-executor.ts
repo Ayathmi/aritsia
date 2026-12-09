@@ -54,6 +54,21 @@ export function isPathInsideAllowedRoots(targetPath: string, allowedRoots: strin
   return false
 }
 
+/**
+ * Checks whether a tool may access `targetPath` under the active `controlMode`.
+ * In 'unrestricted' mode, external local paths outside the workspace are allowed
+ * using standard default OS user-level permissions (no privilege escalation).
+ */
+export function isToolPathAllowed(
+  targetPath: string,
+  allowedRoots: string[],
+  controlMode: ControlMode
+): boolean {
+  if (!targetPath || !targetPath.trim()) return false
+  if (controlMode === 'unrestricted') return true
+  return isPathInsideAllowedRoots(targetPath, allowedRoots)
+}
+
 export interface AgentToolContext {
   requestId: string
   workspaceId: string
@@ -161,8 +176,7 @@ function summarizeArgs(name: string, args: Record<string, unknown>): string {
   if (
     name === 'inspect_art_file' ||
     name === 'inspect_office_doc' ||
-    name === 'render_office_screenshots' ||
-    name === 'edit_office_doc'
+    name === 'render_office_screenshots'
   ) {
     return path.basename(String(args.file_path || ''))
   }
@@ -269,7 +283,19 @@ export async function executeSafeAgentTool(
     let output: ToolExecutionOutput
 
     if (toolName === 'list_workspace_files') {
-      const allFiles = ctx.storage.scanWorkspaceFiles(ctx.workspaceId, 300)
+      const requestedDir = typeof args.directory === 'string' ? args.directory.trim() : ''
+      let allFiles: ReturnType<StorageManager['scanWorkspaceFiles']>
+      if (requestedDir) {
+        const candidateDir = path.isAbsolute(requestedDir)
+          ? requestedDir
+          : path.resolve(ws?.primaryFolder || '', requestedDir)
+        if (!isToolPathAllowed(candidateDir, allowedRoots, ctx.controlMode)) {
+          throw new Error('Access denied: directory is outside the active workspace sandbox.')
+        }
+        allFiles = ctx.storage.scanDirectoryFiles(candidateDir, 300)
+      } else {
+        allFiles = ctx.storage.scanWorkspaceFiles(ctx.workspaceId, 300)
+      }
       const q = String(args.query || '').trim().toLowerCase()
       const matched = (q
         ? allFiles.filter(
@@ -285,6 +311,7 @@ export async function executeSafeAgentTool(
         payload: {
           ok: true,
           workspaceName: ws?.name || '',
+          directory: requestedDir || undefined,
           totalMatched: matched.length,
           files: matched.map((f) => ({
             name: f.name,
@@ -305,7 +332,7 @@ export async function executeSafeAgentTool(
         ? requested
         : path.resolve(ws?.primaryFolder || '', requested)
 
-      if (!isPathInsideAllowedRoots(candidatePath, allowedRoots)) {
+      if (!isToolPathAllowed(candidatePath, allowedRoots, ctx.controlMode)) {
         throw new Error('Access denied: file is outside the active workspace sandbox.')
       }
       if (!fs.existsSync(candidatePath)) {
@@ -379,7 +406,7 @@ export async function executeSafeAgentTool(
       const candidatePath = path.isAbsolute(requested)
         ? requested
         : path.resolve(ws?.primaryFolder || '', requested)
-      if (!isPathInsideAllowedRoots(candidatePath, allowedRoots)) {
+      if (!isToolPathAllowed(candidatePath, allowedRoots, ctx.controlMode)) {
         throw new Error('Access denied: file is outside the active workspace sandbox.')
       }
       if (!fs.existsSync(candidatePath)) {
@@ -402,7 +429,7 @@ export async function executeSafeAgentTool(
       const candidatePath = path.isAbsolute(requested)
         ? requested
         : path.resolve(ws?.primaryFolder || '', requested)
-      if (!isPathInsideAllowedRoots(candidatePath, allowedRoots)) {
+      if (!isToolPathAllowed(candidatePath, allowedRoots, ctx.controlMode)) {
         throw new Error('Access denied: file is outside the active workspace sandbox.')
       }
       if (!fs.existsSync(candidatePath)) {
@@ -424,49 +451,6 @@ export async function executeSafeAgentTool(
         summary: `Rendered ${rendered.pages.length} page(s)${rendered.longScreenshotPath ? ' + long screenshot' : ''}`,
         previewImages: previews.length > 0 ? previews : undefined,
         payload: { ok: true, ...rendered }
-      }
-    } else if (toolName === 'edit_office_doc') {
-      const requested = String(args.file_path || '').trim()
-      if (!requested) throw new Error('file_path is required')
-      const candidatePath = path.isAbsolute(requested)
-        ? requested
-        : path.resolve(ws?.primaryFolder || '', requested)
-      if (!isPathInsideAllowedRoots(candidatePath, allowedRoots)) {
-        throw new Error('Access denied: source file is outside the active workspace sandbox.')
-      }
-      if (!fs.existsSync(candidatePath)) {
-        throw new Error(`File not found: ${candidatePath}`)
-      }
-      let outPath: string | null = null
-      if (typeof args.output_path === 'string' && args.output_path.trim()) {
-        const resolvedOut = path.isAbsolute(args.output_path.trim())
-          ? args.output_path.trim()
-          : path.resolve(ws?.primaryFolder || '', args.output_path.trim())
-        if (!isPathInsideAllowedRoots(resolvedOut, allowedRoots)) {
-          throw new Error('Access denied: output_path is outside the active workspace sandbox.')
-        }
-        outPath = resolvedOut
-      }
-      const edits: Record<string, unknown> = {}
-      if (Array.isArray(args.paragraphs)) edits.paragraphs = args.paragraphs
-      if (Array.isArray(args.tables)) edits.tables = args.tables
-      if (Array.isArray(args.sheets)) edits.sheets = args.sheets
-      if (Array.isArray(args.slides)) edits.slides = args.slides
-      const saved = await ctx.python.call<{
-        outputPath: string
-        upgradedFromLegacy: boolean
-        info: OfficeDocInfo
-      }>('edit_office_doc', {
-        file_path: candidatePath,
-        edits,
-        output_path: outPath,
-        thumb_dir: ctx.storage.getCacheDir()
-      })
-      output = {
-        ok: true,
-        summary: `Saved ${path.basename(saved.outputPath)}`,
-        previewImages: saved.info?.previewPath ? [saved.info.previewPath] : undefined,
-        payload: { ok: true, ...saved }
       }
     } else if (toolName === 'prepare_image_prompt') {
       const prompt = String(args.prompt || '').trim()
@@ -683,7 +667,10 @@ export async function executeSafeAgentTool(
         ctx.generatedCountThisTurn += 1
 
         let iterationRound: number | undefined
-        if (ctx.controlMode === 'accelerate') {
+        if (
+          ctx.controlMode === 'accelerate' ||
+          (ctx.controlMode === 'unrestricted' && ctx.currentGoal && ctx.currentGoal.status !== 'ended')
+        ) {
           const prevGoal = ctx.currentGoal || {
             title: prompt.slice(0, 40),
             criteria: [],
@@ -707,10 +694,10 @@ export async function executeSafeAgentTool(
           })
         }
 
-        // Item #12: In Auto-Generate mode, automatically merge into a new non-destructive PSD copy when a source PSD is linked
+        // Item #12: In Auto-Generate / Unrestricted mode, automatically merge into a new non-destructive PSD copy when a source PSD is linked
         let autoMergedPsdPath: string | undefined
         if (
-          ctx.controlMode === 'auto_generate' &&
+          (ctx.controlMode === 'auto_generate' || ctx.controlMode === 'unrestricted') &&
           (ctx.settings.autoMergePsdInAutoMode ?? true) &&
           images.length > 0
         ) {
@@ -863,7 +850,7 @@ export async function executeSafeAgentTool(
       const candidatePath = path.isAbsolute(requestedPath)
         ? requestedPath
         : path.resolve(ws?.primaryFolder || '', requestedPath)
-      if (!isPathInsideAllowedRoots(candidatePath, allowedRoots)) {
+      if (!isToolPathAllowed(candidatePath, allowedRoots, ctx.controlMode)) {
         throw new Error('Access denied: image_path is outside allowed workspace/generated roots.')
       }
       const res = await adobePlaceImage(

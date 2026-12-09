@@ -754,15 +754,11 @@ export class StorageManager {
     }
   }
 
-  /**
-   * Scan all folders linked to a workspace for supported art files (PSD/PNG/JPG/JPEG/BMP/WEBP/GIF).
-   */
-  public scanWorkspaceFiles(workspaceId: string, maxFiles = 500): WorkspaceFileEntry[] {
-    const ws = this.getWorkspace(workspaceId)
-    if (!ws) return []
+  public scanDirectoryFiles(rootFolder: string, maxFiles = 300): WorkspaceFileEntry[] {
+    if (!rootFolder || !fs.existsSync(rootFolder)) return []
     const results: WorkspaceFileEntry[] = []
 
-    const walk = (rootFolder: string, currentDir: string, depth: number) => {
+    const walk = (currentDir: string, depth: number) => {
       if (depth > 6 || results.length >= maxFiles) return
       let entries: fs.Dirent[]
       try {
@@ -775,7 +771,7 @@ export class StorageManager {
         if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
         const full = path.join(currentDir, entry.name)
         if (entry.isDirectory()) {
-          walk(rootFolder, full, depth + 1)
+          walk(full, depth + 1)
         } else if (entry.isFile() && isSupportedArtFile(entry.name)) {
           try {
             const st = fs.statSync(full)
@@ -795,10 +791,22 @@ export class StorageManager {
       }
     }
 
+    walk(rootFolder, 0)
+    return results.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  }
+
+  /**
+   * Scan all folders linked to a workspace for supported art files (PSD/PNG/JPG/JPEG/BMP/WEBP/GIF).
+   */
+  public scanWorkspaceFiles(workspaceId: string, maxFiles = 500): WorkspaceFileEntry[] {
+    const ws = this.getWorkspace(workspaceId)
+    if (!ws) return []
+    const results: WorkspaceFileEntry[] = []
+
     for (const folder of ws.folders) {
-      if (fs.existsSync(folder)) {
-        walk(folder, folder, 0)
-      }
+      if (results.length >= maxFiles) break
+      const remain = maxFiles - results.length
+      results.push(...this.scanDirectoryFiles(folder, remain))
     }
 
     return results.sort((a, b) => b.mtimeMs - a.mtimeMs)
