@@ -16,6 +16,7 @@ import type {
   Workspace
 } from '@shared/types'
 import { t } from '@shared/i18n'
+import { recoverInterruptedSession } from '@shared/session-recovery'
 import {
   createInitialQueueState,
   enqueueImageResult,
@@ -33,6 +34,7 @@ export interface ActiveImageTask {
   originPromptItemId?: string
   sourcePsdPath?: string
   partialImagePath?: string
+  partialImageIndex?: number
   retryAttempt?: number
   retryDelayMs?: number
   startedAt: number
@@ -174,9 +176,19 @@ interface AppState {
   // Event handlers from Electron Main
   handleTextEvent: (ev: TextStreamEvent) => void
   handleImageEvent: (ev: ImageGenEvent) => void
+  markActiveTasksInterrupted: () => Promise<void>
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
+const streamSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function clearStreamingSaveTimer(sessionId: string): void {
+  const timer = streamSaveTimers.get(sessionId)
+  if (timer) {
+    clearTimeout(timer)
+    streamSaveTimers.delete(sessionId)
+  }
+}
 
 function findPrimaryPsd(attachments: AttachmentItem[], existing?: string): string | undefined {
   for (const att of attachments) {
@@ -384,12 +396,26 @@ export const useAppStore = create<AppState>((set, get) => ({
   toastMessage: null,
 
   bootstrap: async () => {
-    const [settings, workspaces, sessions, pythonStatus] = await Promise.all([
+    const [settings, workspaces, rawSessions, pythonStatus] = await Promise.all([
       window.aritsia.settings.get(),
       window.aritsia.workspace.list(),
       window.aritsia.session.list(),
       window.aritsia.python.status()
     ])
+
+    // Recover any sessions whose thinking/output/tool/image task was cut off when the app closed
+    const now = Date.now()
+    const dirtySessions: Session[] = []
+    const sessions = rawSessions.map((s) => {
+      const { session: recovered, changed } = recoverInterruptedSession(s, now)
+      if (changed) dirtySessions.push(recovered)
+      return recovered
+    })
+    if (dirtySessions.length > 0) {
+      await Promise.all(
+        dirtySessions.map((s) => window.aritsia.session.save(s).catch(() => s))
+      )
+    }
 
     const activeWorkspaceId = workspaces[0]?.id ?? null
     const firstSession = activeWorkspaceId
@@ -1122,6 +1148,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       attachments: [...attachments]
     }
 
+    const imagePlaceholder: TimelineItem = {
+      id: itemId,
+      role: 'image_result',
+      mode: 'image',
+      createdAt: now,
+      model,
+      content: promptText,
+      attachments: [...attachments],
+      imageParams: genParams,
+      originPromptItemId,
+      sourcePsdPath,
+      isStreaming: true
+    }
+
     const updatedSession: Session = {
       ...session,
       started: true,
@@ -1132,7 +1172,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       originalSourceAttachments: captureOriginalSourceAttachments(
         session.originalSourceAttachments,
         attachments
-      )
+      ),
+      items: [...session.items, imagePlaceholder]
     }
 
     set((prev) => ({
@@ -1383,6 +1424,21 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
           : {})
       }))
+      // Persist streaming progress periodically (and immediately on tool/ask boundaries) so app crashes preserve exact interruption point
+      if (ev.type === 'tool_start' || ev.type === 'tool_done' || ev.type === 'ask_prompt') {
+        clearStreamingSaveTimer(ev.sessionId)
+        void window.aritsia.session.save(nextSess)
+      } else if (!streamSaveTimers.has(ev.sessionId)) {
+        const sid = ev.sessionId
+        streamSaveTimers.set(
+          sid,
+          setTimeout(() => {
+            streamSaveTimers.delete(sid)
+            const latest = get().sessions.find((s) => s.id === sid)
+            if (latest) void window.aritsia.session.save(latest)
+          }, 1200)
+        )
+      }
       return
     }
 
@@ -1502,7 +1558,11 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const updatedSess: Session = {
         ...session,
-        items: nextItems
+        items: nextItems.map((it) =>
+          it.id === ev.itemId
+            ? { ...it, partialImagePath: undefined, partialImageIndex: undefined }
+            : it
+        )
       }
       set((prev) => ({
         sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? updatedSess : s)),
@@ -1519,6 +1579,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
+    if (ev.type === 'partial_image' && ev.imagePath) {
+      const updatedItems = session.items.map((it) =>
+        it.id === ev.itemId
+          ? {
+              ...it,
+              partialImagePath: ev.imagePath,
+              partialImageIndex: ev.partialIndex ?? (it.partialImageIndex || 0) + 1
+            }
+          : it
+      )
+      set((prev) => ({
+        sessions: prev.sessions.map((s) =>
+          s.id === ev.sessionId ? { ...s, items: updatedItems } : s
+        )
+      }))
+      return
+    }
+
     if (ev.type === 'inline_image' && ev.imagePath) {
       const inlineImg: GeneratedImageItem = {
         id: `inline_${Date.now()}`,
@@ -1526,7 +1604,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         revisedPrompt: ev.revisedPrompt
       }
       const updatedItems = session.items.map((it) =>
-        it.id === ev.itemId ? { ...it, images: [...(it.images || []), inlineImg] } : it
+        it.id === ev.itemId
+          ? {
+              ...it,
+              partialImagePath: undefined,
+              partialImageIndex: undefined,
+              images: [...(it.images || []), inlineImg]
+            }
+          : it
       )
       set((prev) => ({
         sessions: prev.sessions.map((s) =>
@@ -1596,6 +1681,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             activeTextTasks: nextTasks
           }
         })
+        clearStreamingSaveTimer(ev.sessionId)
         void window.aritsia.session.save(finalizedSess)
         return
       }
@@ -1606,6 +1692,8 @@ export const useAppStore = create<AppState>((set, get) => ({
               ...it,
               isStreaming: false,
               isReasoningActive: false,
+              partialImagePath: undefined,
+              partialImageIndex: undefined,
               blocks: it.blocks?.map((b) =>
                 b.type === 'reasoning' ? { ...b, active: false } : b
               ),
@@ -1650,6 +1738,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         }
       })
+      clearStreamingSaveTimer(ev.sessionId)
       void window.aritsia.session.save(savedSession)
       return
     }
@@ -1692,6 +1781,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             activeTextTasks: nextTasks
           }
         })
+        clearStreamingSaveTimer(ev.sessionId)
         void window.aritsia.session.save(finalizedSess)
         return
       }
@@ -1702,6 +1792,8 @@ export const useAppStore = create<AppState>((set, get) => ({
               ...it,
               isStreaming: false,
               isReasoningActive: false,
+              partialImagePath: undefined,
+              partialImageIndex: undefined,
               blocks: it.blocks?.map((b) =>
                 b.type === 'reasoning' ? { ...b, active: false } : b
               ),
@@ -1737,6 +1829,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         }
       })
+      clearStreamingSaveTimer(ev.sessionId)
       void window.aritsia.session.save(savedSession)
     }
   },
@@ -1751,7 +1844,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((prev) => ({
         activeImageTasks: {
           ...prev.activeImageTasks,
-          [ev.sessionId]: { ...activeTask, partialImagePath: ev.imagePath }
+          [ev.sessionId]: {
+            ...activeTask,
+            partialImagePath: ev.imagePath,
+            partialImageIndex: ev.partialIndex ?? (activeTask.partialImageIndex || 0) + 1
+          }
         }
       }))
       return
@@ -1787,8 +1884,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       const prevQueue = st.timelineQueues[ev.sessionId] || createInitialQueueState()
+      const withoutPlaceholder = session.items.filter((it) => it.id !== ev.itemId)
       const { items: nextItems, queue: nextQueue } = enqueueImageResult(
-        session.items,
+        withoutPlaceholder,
         prevQueue,
         imageItem
       )
@@ -1835,11 +1933,12 @@ export const useAppStore = create<AppState>((set, get) => ({
             error: ev.error
           }
 
+      const withoutPlaceholder = session.items.filter((it) => it.id !== ev.itemId)
       const savedSession: Session = {
         ...session,
         hasError: aborted ? session.hasError : true,
         status: aborted ? session.status : 'error',
-        items: errItem ? [...session.items, errItem] : session.items
+        items: errItem ? [...withoutPlaceholder, errItem] : withoutPlaceholder
       }
 
       set((prev) => {
@@ -1851,6 +1950,30 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       })
       void window.aritsia.session.save(savedSession)
+    }
+  },
+
+  markActiveTasksInterrupted: async () => {
+    const st = get()
+    const affectedSessionIds = new Set<string>()
+    for (const task of Object.values(st.activeTextTasks)) {
+      affectedSessionIds.add(task.sessionId)
+    }
+    for (const task of Object.values(st.activeImageTasks)) {
+      affectedSessionIds.add(task.sessionId)
+    }
+    if (affectedSessionIds.size === 0) return
+
+    const now = Date.now()
+    const toSave: Session[] = []
+    for (const sess of st.sessions) {
+      if (!affectedSessionIds.has(sess.id)) continue
+      clearStreamingSaveTimer(sess.id)
+      const { session: recovered, changed } = recoverInterruptedSession(sess, now)
+      if (changed) toSave.push(recovered)
+    }
+    if (toSave.length > 0) {
+      await Promise.all(toSave.map((s) => window.aritsia.session.save(s).catch(() => s)))
     }
   }
 }))

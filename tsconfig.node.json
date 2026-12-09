@@ -12,7 +12,8 @@
     "types": ["node", "electron-vite/node"],
     "baseUrl": ".",
     "paths": {
-      "@shared/*": ["src/shared/*"]
+      "@shared/*": ["src/shared/*"],
+      "@core/*": ["src/core/*"]
     }
   },
   "include": [
@@ -20,6 +21,7 @@
     "src/main/**/*",
     "src/preload/**/*",
     "src/shared/**/*",
+    "src/core/**/*",
     "tests/**/*"
   ]
 }

@@ -202,7 +202,13 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
       </button>
 
       {open && (
-        <div className="absolute top-full left-0 mt-1.5 w-[356px] max-h-[420px] overflow-y-auto bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1.5 z-50 animate-ag-fade-up space-y-1">
+        <>
+          {/* Mobile dimmed backdrop so SubAgent panel sits cleanly centered inside phone viewport */}
+          <div
+            className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[1px] sm:hidden"
+            onClick={() => setOpen(false)}
+          />
+          <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(360px,calc(100vw-24px))] max-h-[75vh] sm:absolute sm:inset-auto sm:top-full sm:left-0 sm:translate-x-0 sm:translate-y-0 sm:mt-1.5 sm:w-[356px] sm:max-h-[420px] overflow-y-auto bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1.5 z-50 animate-ag-fade-up space-y-1">
           <div className="px-2.5 pt-1 pb-1.5 flex items-center justify-between border-b border-white/[0.06]">
             <span className="text-[11px] font-medium text-ag-muted">
               {t(locale, 'subAgentsTreeTitle')}
@@ -247,7 +253,8 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
               {renderSubTree(session.id, 0)}
             </div>
           )}
-        </div>
+          </div>
+        </>
       )}
     </div>
   )

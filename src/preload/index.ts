@@ -11,6 +11,9 @@ import type {
   McpServerConfig,
   McpServerRuntimeState,
   McpTerminalShell,
+  OfficeDocInfo,
+  OfficeEditPayload,
+  OfficeRenderResult,
   PythonRuntimeStatus,
   Session,
   StatsOverview,
@@ -22,9 +25,10 @@ import type {
   WorkspaceFileEntry
 } from '@shared/types'
 import type { ModelVendor } from '@shared/models'
+import type { AritsiaBridge } from '@shared/bridge-types'
 
-export const aritsiaApi = {
-  platform: process.platform,
+export const aritsiaApi: AritsiaBridge = {
+  platform: process.platform as NodeJS.Platform | 'android',
   // File drag-and-drop path resolution for Electron 32+ (contextIsolation safe)
   getPathForFile: (file: File): string => {
     try {
@@ -66,6 +70,9 @@ export const aritsiaApi = {
       ) => cb(target)
       ipcRenderer.on('tray:navigate', listener)
       return () => ipcRenderer.removeListener('tray:navigate', listener)
+    },
+    onSharedFiles: (_cb: (paths: string[]) => void): (() => void) => {
+      return () => {}
     }
   },
 
@@ -274,7 +281,28 @@ export const aritsiaApi = {
       imagePath: string
       suggestedName?: string
     }): Promise<{ canceled: boolean; outputPath?: string }> =>
-      ipcRenderer.invoke('art:exportPng', payload)
+      ipcRenderer.invoke('art:exportPng', payload),
+
+    renderOfficeScreenshots: (payload: {
+      workspaceId: string
+      sessionId: string
+      filePath: string
+      maxPages?: number
+      includeLongScreenshot?: boolean
+    }): Promise<OfficeRenderResult> =>
+      ipcRenderer.invoke('art:renderOfficeScreenshots', payload),
+
+    editOfficeDoc: (payload: {
+      workspaceId: string
+      filePath: string
+      edits: OfficeEditPayload
+      mode: 'save' | 'save_as'
+    }): Promise<{
+      canceled: boolean
+      outputPath?: string
+      upgradedFromLegacy?: boolean
+      info?: OfficeDocInfo
+    }> => ipcRenderer.invoke('art:editOfficeDoc', payload)
   },
 
   stats: {
@@ -283,6 +311,6 @@ export const aritsiaApi = {
   }
 }
 
-export type AritsiaBridge = typeof aritsiaApi
+export type { AritsiaBridge }
 
 contextBridge.exposeInMainWorld('aritsia', aritsiaApi)

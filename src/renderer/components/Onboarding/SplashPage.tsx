@@ -159,8 +159,6 @@ export const SplashPage: React.FC<SplashPageProps> = ({ onNext }) => {
       if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
         canvas.width = width * dpr
         canvas.height = height * dpr
-        canvas.style.width = `${width}px`
-        canvas.style.height = `${height}px`
       }
 
       const elapsed = (now - startTime) * 0.00115
@@ -260,23 +258,25 @@ export const SplashPage: React.FC<SplashPageProps> = ({ onNext }) => {
       // Composite Bottom (Aurora) diffused through Middle (Fluted Glass Raster)
       ctx.drawImage(layer2Raster, 0, 0, width, height)
 
-      // Draw Top Layer: Feathered, tapered white fluorescent sine waves
-      const makeWhiteFadeGrad = (peakAlpha: number) => {
+      // Draw Top Layer: Feathered, tapered fluorescent sine waves (white in dark mode, deep ink in light mode)
+      const isLightMode = document.documentElement.classList.contains('light')
+      const topRgb = isLightMode ? '24,28,42' : '255,255,255'
+      const makeTopFadeGrad = (peakAlpha: number) => {
         const g = ctx.createLinearGradient(marginX, 0, width - marginX, 0)
-        g.addColorStop(0, 'rgba(255,255,255,0)')
-        g.addColorStop(0.08, `rgba(255,255,255,${peakAlpha * 0.52})`)
-        g.addColorStop(0.24, `rgba(255,255,255,${peakAlpha})`)
-        g.addColorStop(0.76, `rgba(255,255,255,${peakAlpha})`)
-        g.addColorStop(0.92, `rgba(255,255,255,${peakAlpha * 0.52})`)
-        g.addColorStop(1, 'rgba(255,255,255,0)')
+        g.addColorStop(0, `rgba(${topRgb},0)`)
+        g.addColorStop(0.08, `rgba(${topRgb},${peakAlpha * 0.52})`)
+        g.addColorStop(0.24, `rgba(${topRgb},${peakAlpha})`)
+        g.addColorStop(0.76, `rgba(${topRgb},${peakAlpha})`)
+        g.addColorStop(0.92, `rgba(${topRgb},${peakAlpha * 0.52})`)
+        g.addColorStop(1, `rgba(${topRgb},0)`)
         return g
       }
 
       const drawWhiteFluorescentWave = (pts: typeof wave1, intensity: number) => {
-        drawTaperedRibbon(ctx, pts, 16, makeWhiteFadeGrad(0.26 * intensity), 16, 1)
-        drawTaperedRibbon(ctx, pts, 6.8, makeWhiteFadeGrad(0.65 * intensity), 6, 1)
-        drawTaperedRibbon(ctx, pts, 3.1, makeWhiteFadeGrad(0.96 * intensity), 1.6, 1)
-        drawTaperedRibbon(ctx, pts, 1.4, makeWhiteFadeGrad(1.0 * intensity), 0.5, 1)
+        drawTaperedRibbon(ctx, pts, 16, makeTopFadeGrad(0.26 * intensity), 16, 1)
+        drawTaperedRibbon(ctx, pts, 6.8, makeTopFadeGrad(0.65 * intensity), 6, 1)
+        drawTaperedRibbon(ctx, pts, 3.1, makeTopFadeGrad(0.96 * intensity), 1.6, 1)
+        drawTaperedRibbon(ctx, pts, 1.4, makeTopFadeGrad(1.0 * intensity), 0.5, 1)
       }
 
       drawWhiteFluorescentWave(wave2, 0.92)
@@ -291,15 +291,15 @@ export const SplashPage: React.FC<SplashPageProps> = ({ onNext }) => {
   }, [])
 
   return (
-    <div className="flex-1 flex flex-col items-center justify-center relative overflow-hidden bg-[#09090b] select-none">
+    <div className="flex-1 flex flex-col items-center justify-center relative overflow-hidden bg-[#09090b] select-none px-4">
       {/* Positioned slightly above vertical center */}
-      <div className="flex flex-col items-center -mt-12 z-10 animate-ag-fade-up">
-        <canvas ref={canvasRef} className="mb-4 max-w-[92vw]" />
+      <div className="flex flex-col items-center -mt-8 sm:-mt-12 z-10 animate-ag-fade-up w-full max-w-[720px]">
+        <canvas ref={canvasRef} className="mb-4 w-full max-w-[720px] aspect-[720/320] h-auto" />
 
-        <h1 className="text-[28px] font-medium tracking-[0.02em] text-white/95 text-center mb-2">
+        <h1 className="text-[22px] sm:text-[28px] font-medium tracking-[0.02em] text-white/95 text-center mb-2">
           {t(locale, 'splashSubtitle')}
         </h1>
-        <p className="text-[12.5px] tracking-[0.14em] uppercase text-ag-muted mb-10">
+        <p className="text-[11.5px] sm:text-[12.5px] tracking-[0.14em] uppercase text-ag-muted mb-8 sm:mb-10 text-center">
           {locale === 'zh_CN' ? 'Art there, Boost here' : '加速此刻的重要灵感'}
         </p>
 

@@ -1,4 +1,4 @@
-name: Build Aritsia (Windows & macOS)
+name: Build Aritsia (Windows, macOS, Linux & Android)
 
 on:
   workflow_dispatch:
@@ -54,9 +54,95 @@ jobs:
             release/*.dmg
             release/*.zip
 
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: bash scripts/prepare-python-linux.sh x86_64
+      - run: pnpm run typecheck
+      - run: pnpm test
+      - run: pnpm run build:linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aritsia-Linux-x64
+          path: |
+            release/*.AppImage
+            release/*.deb
+            release/*.tar.gz
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Ensure Android SDK 35 components
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - run: pnpm install --frozen-lockfile
+      - name: Prepare pure-Python psd-tools wheel for Chaquopy
+        run: CHAQUOPY_BUILD_PYTHON="$(which python3)" bash scripts/prepare-android-psd-tools.sh
+      - name: Build Android web assets
+        run: pnpm run build:android:web
+      - name: Decode optional Android release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            mkdir -p "$RUNNER_TEMP/keystore"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/keystore/release.jks"
+            echo "ARITSIA_KEYSTORE_PATH=$RUNNER_TEMP/keystore/release.jks" >> "$GITHUB_ENV"
+            echo "[Aritsia Android] Decoded custom release keystore."
+          else
+            echo "[Aritsia Android] No ANDROID_KEYSTORE_BASE64 secret configured; using debug signing fallback."
+          fi
+      - name: Build Android arm64 APK
+        env:
+          ARITSIA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ARITSIA_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ARITSIA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x android/gradlew
+          cd android
+          CHAQUOPY_BUILD_PYTHON="$(which python3)" ./gradlew assembleRelease --no-daemon
+      - name: Stage versioned Android APK
+        run: |
+          APP_VER="$(node -p "require('./package.json').version")"
+          mkdir -p release
+          cp android/app/build/outputs/apk/release/app-release.apk "release/Aritsia-${APP_VER}-android-arm64.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aritsia-Android-arm64
+          path: release/*.apk
+
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-windows, build-macos]
+    needs: [build-windows, build-macos, build-linux, build-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

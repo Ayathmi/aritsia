@@ -40,9 +40,16 @@ export function estimateTimelineTokens(items: TimelineItem[]): number {
     if (item.compactionSummary?.summary) {
       total += estimateTokens(item.compactionSummary.summary)
     }
-    const sendableAtts = (item.attachments || []).filter((a) => a.kind !== 'psd')
+    const sendableAtts = (item.attachments || []).filter(
+      (a) => a.kind !== 'psd' && a.kind !== 'office'
+    )
     if (sendableAtts.length > 0) {
       total += sendableAtts.length * 760
+    }
+    for (const att of item.attachments || []) {
+      if (att.kind === 'office' && att.officeInfo?.summaryText) {
+        total += estimateTokens(att.officeInfo.summaryText.slice(0, 12_000))
+      }
     }
     if (item.images && item.images.length > 0) {
       total += Math.min(2, item.images.length) * 760

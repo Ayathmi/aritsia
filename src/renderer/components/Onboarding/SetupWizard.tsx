@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { RefreshCw, CheckCircle2, AlertCircle, Globe, ArrowLeft } from 'lucide-react'
 import type { ImageApiType, TextApiType } from '@shared/types'
-import { getDefaultImageBaseUrl } from '@shared/models'
+import { autoPopulateModelProfiles, getDefaultImageBaseUrl } from '@shared/models'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
@@ -142,6 +142,11 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
       return
     }
 
+    const populatedProfiles = autoPopulateModelProfiles(
+      [...textModels, defaultTextModel.trim()],
+      settings.modelProfiles || {}
+    )
+
     await updateSettings({
       useSameApiKey,
       textApi: {
@@ -159,7 +164,8 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
       defaultTextModel: defaultTextModel.trim(),
       defaultImageModel: defaultImageModel.trim(),
       cachedTextModels: textModels,
-      cachedImageModels: imageModels
+      cachedImageModels: imageModels,
+      modelProfiles: populatedProfiles
     })
 
     onComplete()
@@ -173,11 +179,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
         ? 'wan2.6-image / wanx2.1-t2i-turbo'
         : imageApiType === 'scnet'
           ? 'Qwen-Image / FLUX.1-dev'
-          : 'gpt-image-1 / gpt-image-1.5'
+          : imageApiType === 'gemini'
+            ? 'gemini-2.5-flash-image / gemini-3-pro-image-preview'
+            : 'gpt-image-1 / gpt-image-1.5'
 
   return (
-    <div className="flex-1 w-full overflow-y-auto bg-ag-bg flex flex-col justify-center">
-      <div className="w-full max-w-[840px] mx-auto px-8 py-5 animate-ag-fade-up">
+    <div className="flex-1 w-full overflow-y-auto bg-ag-bg flex flex-col justify-start sm:justify-center">
+      <div className="w-full max-w-[840px] mx-auto px-4 sm:px-8 py-5 animate-ag-fade-up">
         {/* Compact Header */}
         <div className="mb-4">
           <h2 className="text-[22px] font-medium text-white tracking-tight">
@@ -298,6 +306,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                   <option value="volcengine">{t(locale, 'apiTypeVolcengine')}</option>
                   <option value="bailian">{t(locale, 'apiTypeBailian')}</option>
                   <option value="scnet">{t(locale, 'apiTypeScnet')}</option>
+                  <option value="gemini">{t(locale, 'apiTypeGemini')}</option>
                 </select>
               </div>
             </div>

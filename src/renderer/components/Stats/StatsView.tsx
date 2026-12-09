@@ -81,13 +81,13 @@ export const StatsView: React.FC = () => {
   ]
 
   return (
-    <div className="flex-1 overflow-y-auto bg-ag-bg px-7 py-6">
-      <div className="max-w-[1160px] mx-auto space-y-6 animate-ag-fade-up">
+    <div className="flex-1 overflow-y-auto bg-ag-bg px-3.5 sm:px-7 py-4 sm:py-6">
+      <div className="max-w-[1160px] mx-auto space-y-5 sm:space-y-6 animate-ag-fade-up">
         {/* Header + Range Switcher (Item #12: no subtitle) */}
-        <div className="flex items-center justify-between gap-4 flex-wrap">
+        <div className="flex items-center justify-between gap-3 sm:gap-4 flex-wrap">
           <div className="flex items-center gap-2.5">
             <BarChart3 className="w-5 h-5 text-ag-secondary" />
-            <h1 className="text-[22px] font-medium text-white tracking-tight">
+            <h1 className="text-[19px] sm:text-[22px] font-medium text-white tracking-tight">
               {t(locale, 'statsTitle')}
             </h1>
           </div>
@@ -125,7 +125,7 @@ export const StatsView: React.FC = () => {
         </div>
 
         {/* Clean single-layer KPI Cards (Item #2) */}
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3.5">
           <div className="p-4 rounded-xl bg-[#111216] border border-white/[0.08]">
             <div className="flex items-center justify-between text-ag-muted text-[12px] mb-2">
               <span>{t(locale, 'kpiTotalTokens')}</span>

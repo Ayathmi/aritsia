@@ -14,7 +14,10 @@ import {
   ChevronDown,
   Check,
   Image as ImageIcon,
-  Lock
+  Lock,
+  FileText,
+  FileSpreadsheet,
+  Presentation
 } from 'lucide-react'
 import type {
   AttachmentItem,
@@ -28,6 +31,7 @@ import { useAppStore } from '../../store/useAppStore'
 import { PsdLayerPopover } from './PsdLayerPopover'
 import { GifFrameModal } from './GifFrameModal'
 import { SelectionEditorModal } from '../Selection/SelectionEditorModal'
+import { DocumentStudioModal } from '../Document/DocumentStudioModal'
 import { WorkspaceFilePicker } from '../Workspace/WorkspaceFilePicker'
 import { ModelSelectorPopover } from './ModelSelectorPopover'
 import { ControlModeSelector } from './ControlModeSelector'
@@ -158,6 +162,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const showToast = useAppStore((s) => s.showToast)
 
   const locale = settings.locale
+  const isAndroid = window.aritsia.platform === 'android'
 
   const [attachMenuOpen, setAttachMenuOpen] = useState(false)
   const [wsFilePickerOpen, setWsFilePickerOpen] = useState(false)
@@ -165,6 +170,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const [extractingPsdId, setExtractingPsdId] = useState<string | null>(null)
   const [gifModalAttachment, setGifModalAttachment] = useState<AttachmentItem | null>(null)
   const [selectionAttachment, setSelectionAttachment] = useState<AttachmentItem | null>(null)
+  const [officeAttachment, setOfficeAttachment] = useState<AttachmentItem | null>(null)
   const [customSizeOpen, setCustomSizeOpen] = useState(false)
   const [customW, setCustomW] = useState(1024)
   const [customH, setCustomH] = useState(1024)
@@ -370,13 +376,17 @@ export const Composer: React.FC<ComposerProps> = ({
     label: s === 'auto' ? t(locale, 'sizeAuto') : s.replace('x', '×')
   }))
 
-  // Resolve latest version of the active selection attachment from composerAttachments
+  // Resolve latest version of the active selection / office attachment from composerAttachments
   const liveSelectionAttachment = selectionAttachment
     ? composerAttachments.find((a) => a.id === selectionAttachment.id) || selectionAttachment
+    : null
+  const liveOfficeAttachment = officeAttachment
+    ? composerAttachments.find((a) => a.id === officeAttachment.id) || officeAttachment
     : null
 
   return (
     <div
+      data-no-sidebar-swipe="true"
       onDragOver={(e) => {
         e.preventDefault()
         setDragOver(true)
@@ -386,7 +396,7 @@ export const Composer: React.FC<ComposerProps> = ({
         setDragOver(false)
       }}
       onDrop={handleDrop}
-      className="px-4 pb-3.5 pt-1.5 shrink-0 relative"
+      className="px-2.5 sm:px-4 pb-2.5 sm:pb-3.5 pt-1.5 shrink-0 relative"
     >
       {/* Clean single-layer Antigravity Composer */}
       {isInstantSubAgent && activeSubAgent ? (
@@ -424,17 +434,31 @@ export const Composer: React.FC<ComposerProps> = ({
           <div className="px-3.5 pt-3 pb-1 flex flex-wrap gap-2">
             {composerAttachments.map((att) => {
               const isPsd = att.kind === 'psd'
+              const isOffice = att.kind === 'office'
               const isAnimatedGif = att.kind === 'image' && att.isAnimatedGif
-              const previewSrc = window.aritsia.toFileUrl(
-                att.selection?.extractedPath || att.path
-              )
+              const hasRenderableImg = isOffice
+                ? Boolean(att.officeInfo?.previewPath)
+                : Boolean(att.selection?.extractedPath || att.path)
+              const previewSrc = hasRenderableImg
+                ? window.aritsia.toFileUrl(
+                    isOffice
+                      ? att.officeInfo?.previewPath || ''
+                      : att.selection?.extractedPath || att.path
+                  )
+                : ''
+              const OfficeIcon =
+                att.officeInfo?.category === 'excel'
+                  ? FileSpreadsheet
+                  : att.officeInfo?.category === 'powerpoint'
+                    ? Presentation
+                    : FileText
 
               return (
                 <div
                   key={att.id}
-                  onMouseEnter={() => isPsd && openPsdHover(att.id)}
-                  onMouseLeave={() => isPsd && scheduleClosePsdHover(att.id)}
-                  className="relative group flex items-center gap-2.5 pl-2 pr-2.5 py-1.5 rounded-xl bg-ag-elevated border border-ag-border hover:border-ag-borderStrong max-w-[300px] transition"
+                  onMouseEnter={() => !isAndroid && isPsd && openPsdHover(att.id)}
+                  onMouseLeave={() => !isAndroid && isPsd && scheduleClosePsdHover(att.id)}
+                  className="relative group flex items-center gap-2.5 pl-2 pr-2.5 py-1.5 rounded-xl bg-ag-elevated border border-ag-border hover:border-ag-borderStrong max-w-[min(300px,84vw)] transition"
                 >
                   <div className="w-10 h-10 rounded-lg bg-checkerboard border border-white/10 overflow-hidden flex items-center justify-center shrink-0">
                     {previewSrc ? (
@@ -443,6 +467,8 @@ export const Composer: React.FC<ComposerProps> = ({
                         alt={att.name}
                         className="w-full h-full object-contain"
                       />
+                    ) : isOffice ? (
+                      <OfficeIcon className="w-5 h-5 text-sky-400" />
                     ) : (
                       <Layers className="w-4 h-4 text-ag-secondary" />
                     )}
@@ -453,6 +479,28 @@ export const Composer: React.FC<ComposerProps> = ({
                       {att.name}
                     </div>
                     <div className="flex items-center flex-wrap gap-1 mt-0.5">
+                      {isOffice && att.officeInfo && (
+                        <>
+                          <span
+                            className={`px-1 py-0.2 rounded text-[9.5px] font-semibold uppercase ${
+                              att.officeInfo.category === 'excel'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : att.officeInfo.category === 'powerpoint'
+                                  ? 'bg-orange-500/15 text-orange-300'
+                                  : 'bg-sky-500/15 text-sky-300'
+                            }`}
+                          >
+                            {att.officeInfo.format}
+                          </span>
+                          <span className="text-[10px] text-ag-muted">
+                            {att.officeInfo.category === 'excel'
+                              ? t(locale, 'officeUnitSheets', { count: att.officeInfo.pageCount })
+                              : att.officeInfo.category === 'powerpoint'
+                                ? t(locale, 'officeUnitSlides', { count: att.officeInfo.pageCount })
+                                : t(locale, 'officeUnitPages', { count: att.officeInfo.pageCount })}
+                          </span>
+                        </>
+                      )}
                       {att.width && att.height && (
                         <span className="text-[10px] text-ag-muted">
                           {att.width}×{att.height}
@@ -491,11 +539,25 @@ export const Composer: React.FC<ComposerProps> = ({
                       {isPsd && (
                         <button
                           type="button"
-                          onClick={() => setHoveredPsdId(att.id)}
+                          onClick={() =>
+                            setHoveredPsdId((curr) =>
+                              curr === att.id && extractingPsdId !== att.id ? null : att.id
+                            )
+                          }
                           className="text-[10.5px] text-ag-accent hover:underline flex items-center gap-0.5"
                         >
                           <Layers className="w-3 h-3" />
                           <span>{t(locale, 'psdHoverHint')}</span>
+                        </button>
+                      )}
+                      {isOffice && (
+                        <button
+                          type="button"
+                          onClick={() => setOfficeAttachment(att)}
+                          className="text-[10.5px] text-ag-accent hover:underline flex items-center gap-0.5 whitespace-nowrap"
+                        >
+                          <OfficeIcon className="w-3 h-3" />
+                          <span>{t(locale, 'officePreviewEditBtn')}</span>
                         </button>
                       )}
                       {isAnimatedGif && (
@@ -508,7 +570,7 @@ export const Composer: React.FC<ComposerProps> = ({
                           <span>{t(locale, 'gifDisassembleBtn')}</span>
                         </button>
                       )}
-                      {!isPsd && (
+                      {!isPsd && !isOffice && (
                         <button
                           type="button"
                           onClick={() => setSelectionAttachment(att)}
@@ -587,8 +649,74 @@ export const Composer: React.FC<ComposerProps> = ({
           />
         </div>
 
-        {/* Bottom Single-Row Control Bar: generous width + strict non-overlap separation */}
-        <div className="px-2.5 pb-2 pt-0.5 flex items-center justify-between gap-2 flex-nowrap">
+        {/* Android Image Mode: Dedicated row for Image Model & Generation Settings (tablet & phone) */}
+        {isAndroid && composerMode === 'image' && (
+          <div className="px-2.5 pt-1 pb-1 border-t border-white/[0.06] flex items-center gap-1 flex-wrap">
+            <ModelSelectorPopover
+              mode={composerMode}
+              providers={providers}
+              currentProviderId={currentProviderId}
+              selectedModel={currentModel}
+              selectedReasoningEffort={currentEffort}
+              modelProfiles={settings.modelProfiles || {}}
+              onSelect={handleModelSelect}
+            />
+            <div className="flex items-center gap-0.5 flex-wrap">
+              <OptionPill
+                label={sizeLabel}
+                value={imageSize}
+                options={sizeOptions}
+                onChange={(val) => setImageOptions({ size: val })}
+                onCustomClick={openCustomSizeModal}
+                customOptionLabel={t(locale, 'sizeCustom')}
+              />
+              <OptionPill
+                label={qualityLabel}
+                value={imageQuality}
+                options={qualityOptions}
+                onChange={(val) =>
+                  setImageOptions({ quality: val as ImageGenerationParams['quality'] })
+                }
+              />
+              <OptionPill
+                label={bgLabel}
+                value={imageBackground}
+                options={bgOptions}
+                onChange={(val) =>
+                  setImageOptions({ background: val as ImageGenerationParams['background'] })
+                }
+              />
+              <OptionPill
+                label={countLabel}
+                value={String(imageCount)}
+                options={countOptions}
+                onChange={(val) => setImageOptions({ n: Number(val) })}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Narrow Phone (<640px) Text Mode: Dedicated compact model selector row so bottom action bar stays on 1 clean row */}
+        {isAndroid && composerMode === 'text' && (
+          <div className="sm:hidden px-2.5 pt-1 pb-0.5 border-t border-white/[0.06] flex items-center">
+            <ModelSelectorPopover
+              mode={composerMode}
+              providers={providers}
+              currentProviderId={currentProviderId}
+              selectedModel={currentModel}
+              selectedReasoningEffort={currentEffort}
+              modelProfiles={settings.modelProfiles || {}}
+              onSelect={handleModelSelect}
+            />
+          </div>
+        )}
+
+        {/* Bottom Action Row: [+][文本|生图] ... [权限设置][发送/生成] always stays on one tidy row */}
+        <div
+          className={`px-2.5 pb-2 pt-0.5 flex items-center justify-between gap-1.5 sm:gap-2 ${
+            isAndroid ? 'flex-nowrap' : 'flex-wrap md:flex-nowrap'
+          }`}
+        >
           {/* Left Controls */}
           <div className="flex items-center gap-1 min-w-0 flex-1 flex-nowrap">
             {/* + Attach Button */}
@@ -674,19 +802,23 @@ export const Composer: React.FC<ComposerProps> = ({
               </button>
             </div>
 
-            {/* Model Selector Popover (Multi-provider grouped, sortable, feathered scroll & reasoning flyout) */}
-            <ModelSelectorPopover
-              mode={composerMode}
-              providers={providers}
-              currentProviderId={currentProviderId}
-              selectedModel={currentModel}
-              selectedReasoningEffort={currentEffort}
-              modelProfiles={settings.modelProfiles || {}}
-              onSelect={handleModelSelect}
-            />
+            {/* Inline Model Selector (Desktop all modes; Android tablet >=640px text mode only) */}
+            {(!isAndroid || composerMode === 'text') && (
+              <div className={isAndroid ? 'hidden sm:flex items-center min-w-0' : 'flex items-center min-w-0'}>
+                <ModelSelectorPopover
+                  mode={composerMode}
+                  providers={providers}
+                  currentProviderId={currentProviderId}
+                  selectedModel={currentModel}
+                  selectedReasoningEffort={currentEffort}
+                  modelProfiles={settings.modelProfiles || {}}
+                  onSelect={handleModelSelect}
+                />
+              </div>
+            )}
 
-            {/* Image Generation Controls — identical h-7 size & styling aligned with model picker */}
-            {composerMode === 'image' && (
+            {/* Desktop Image Generation Controls (Android renders these on their own dedicated row above) */}
+            {!isAndroid && composerMode === 'image' && (
               <div className="flex items-center gap-0.5 shrink-0">
                 <OptionPill
                   label={sizeLabel}
@@ -726,7 +858,7 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
 
           {/* Right Side: Control Mode Pill + Send/Generate button strictly separated & never overlapping */}
-          <div className="shrink-0 flex items-center gap-1.5 pl-2 bg-[#16161b] relative z-10">
+          <div className="shrink-0 flex items-center gap-1.5 pl-0 md:pl-2 ml-auto bg-[#16161b] relative z-10">
             <ControlModeSelector
               value={currentControlMode}
               onChange={(mode) => void setControlMode(mode)}
@@ -799,7 +931,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   max={4096}
                   step={64}
                   value={customW}
-                  onChange={setCustomW}
+                  onChange={(v) => setCustomW(v ?? 1024)}
                   className="w-full"
                 />
               </div>
@@ -812,7 +944,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   max={4096}
                   step={64}
                   value={customH}
-                  onChange={setCustomH}
+                  onChange={(v) => setCustomH(v ?? 1024)}
                   className="w-full"
                 />
               </div>
@@ -872,6 +1004,26 @@ export const Composer: React.FC<ComposerProps> = ({
             selectionMaskDataUrl: maskDataUrl,
             selectionDraftOptions: draftOptions
           })
+        }}
+      />
+
+      <DocumentStudioModal
+        open={Boolean(liveOfficeAttachment)}
+        attachment={liveOfficeAttachment}
+        workspaceId={workspaceId}
+        sessionId={session?.id || 'draft'}
+        onClose={() => setOfficeAttachment(null)}
+        onDocumentSaved={(attId, newInfo, outputPath) => {
+          updateAttachment(attId, {
+            name: newInfo.name,
+            path: newInfo.previewPath || outputPath,
+            sourcePath: newInfo.path || outputPath,
+            officeInfo: newInfo
+          })
+        }}
+        onAttachScreenshot={async (imgPath) => {
+          await importFilePaths([imgPath])
+          setOfficeAttachment(null)
         }}
       />
     </div>

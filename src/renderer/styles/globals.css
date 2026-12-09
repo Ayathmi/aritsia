@@ -1,8 +1,35 @@
-@import './fonts.css';
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  --aritsia-inset-top: 0px;
+  --aritsia-inset-bottom: 0px;
+  --aritsia-inset-left: 0px;
+  --aritsia-inset-right: 0px;
+
+  /* Dark Theme (Default Obsidian Antigravity Palette) */
+  --ag-bg-rgb: 9 9 11;
+  --ag-sidebar-rgb: 18 18 21;
+  --ag-surface-rgb: 22 22 25;
+  --ag-elevated-rgb: 29 29 33;
+  --ag-hover-rgb: 37 37 43;
+  --ag-active-rgb: 44 44 51;
+  --ag-border: rgba(255, 255, 255, 0.08);
+  --ag-border-strong: rgba(255, 255, 255, 0.13);
+  --ag-text-rgb: 237 237 240;
+  --ag-secondary-rgb: 152 152 162;
+  --ag-muted-rgb: 99 99 108;
+  --ag-accent-rgb: 168 199 250;
+  --ag-accent-strong-rgb: 122 167 249;
+  --ag-success-rgb: 74 222 128;
+  --ag-danger-rgb: 248 113 113;
+  --ag-warn-rgb: 251 191 36;
+  --ag-shadow-glow: 0 0 36px rgba(255, 255, 255, 0.12);
+  --ag-shadow-panel: 0 18px 50px rgba(0, 0, 0, 0.68);
+  --ag-shadow-composer: 0 6px 28px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  color-scheme: dark;
+}
 
 @layer base {
   html,
@@ -13,11 +40,40 @@
     margin: 0;
     padding: 0;
     font-family: 'AritsiaSans', 'Google Sans', 'Noto Sans CJK SC', system-ui, -apple-system, sans-serif;
-    background-color: #09090b;
-    color: #ededf0;
+    background-color: rgb(var(--ag-bg-rgb));
+    color: rgb(var(--ag-text-rgb));
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
   }
+}
+
+/* ==========================================================================
+ * Semantic Toggle Switch (Dark defaults; Light Mode styled in light-theme.css)
+ * ========================================================================== */
+.ag-switch[data-checked='true'] {
+  background-color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+}
+
+.ag-switch[data-checked='false'] {
+  background-color: rgba(255, 255, 255, 0.15);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ag-switch[data-checked='false']:hover {
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+.ag-switch[data-checked='true'] .ag-switch-thumb {
+  background-color: #09090b;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.ag-switch[data-checked='false'] .ag-switch-thumb {
+  background-color: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 
 .no-scrollbar {

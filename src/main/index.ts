@@ -3,6 +3,7 @@ import {
   BrowserWindow,
   Menu,
   nativeImage,
+  nativeTheme,
   net,
   Notification,
   protocol,
@@ -88,6 +89,17 @@ function createAppTray(storage: StorageManager, subAgentManager: SubAgentManager
 
     template.push({ type: 'separator' })
 
+    // On Linux AppIndicator (GNOME/Ubuntu/KDE), clicking the tray opens the menu rather than firing 'click',
+    // so include a Show Window item exclusively on Linux to ensure the window can always be restored.
+    if (process.platform === 'linux') {
+      template.push({
+        label: isZh ? '显示窗口' : 'Show Window',
+        click: () => {
+          showAndFocusMainWindow()
+        }
+      })
+    }
+
     // 2. Settings
     template.push({
       label: isZh ? '设置' : 'Settings',
@@ -97,7 +109,7 @@ function createAppTray(storage: StorageManager, subAgentManager: SubAgentManager
       }
     })
 
-    // 3. Quit (no "Open/Show" item in context menu — single-clicking tray icon opens window)
+    // 3. Quit (no "Open/Show" item in context menu on Win/Mac — single-clicking tray icon opens window)
     template.push({
       label: isZh ? '退出' : 'Quit',
       click: () => {
@@ -110,8 +122,11 @@ function createAppTray(storage: StorageManager, subAgentManager: SubAgentManager
   }
 
   const refreshMenu = () => {
-    // Menu is built dynamically on every right-click via popUpContextMenu(buildMenu()),
-    // which keeps the running-agent tree 100% live and ensures left-click opens the window on all platforms.
+    // On Windows/macOS the menu is built dynamically on right-click via popUpContextMenu(buildMenu()).
+    // On Linux AppIndicator, the attached context menu must be refreshed via setContextMenu().
+    if (process.platform === 'linux' && tray) {
+      tray.setContextMenu(buildMenu())
+    }
   }
 
   if (!tray) {
@@ -124,6 +139,10 @@ function createAppTray(storage: StorageManager, subAgentManager: SubAgentManager
     }
     tray = new Tray(img)
     tray.setToolTip('Aritsia')
+
+    if (process.platform === 'linux') {
+      tray.setContextMenu(buildMenu())
+    }
 
     // Single-click tray icon opens/focuses the window on all platforms (no "Open" item in context menu)
     tray.on('click', () => {
@@ -142,6 +161,8 @@ function createAppTray(storage: StorageManager, subAgentManager: SubAgentManager
 
 function createMainWindow(storage: StorageManager): BrowserWindow {
   const isMac = process.platform === 'darwin'
+  nativeTheme.themeSource = 'system'
+  const getThemeBg = () => (nativeTheme.shouldUseDarkColors ? '#09090b' : '#f3f4f7')
   const win = new BrowserWindow({
     width: 1400,
     height: 900,
@@ -150,7 +171,7 @@ function createMainWindow(storage: StorageManager): BrowserWindow {
     frame: isMac,
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
     ...(isMac ? { trafficLightPosition: { x: 12, y: 10 } } : {}),
-    backgroundColor: '#09090b',
+    backgroundColor: getThemeBg(),
     show: false,
     icon: path.join(app.getAppPath(), 'build', 'icon.png'),
     webPreferences: {
@@ -158,6 +179,12 @@ function createMainWindow(storage: StorageManager): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false
+    }
+  })
+
+  nativeTheme.on('updated', () => {
+    if (!win.isDestroyed()) {
+      win.setBackgroundColor(getThemeBg())
     }
   })
 

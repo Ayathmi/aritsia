@@ -1,0 +1,442 @@
+/* ==========================================================================
+ * Aritsia Dedicated Light Theme Stylesheet (html.light)
+ * --------------------------------------------------------------------------
+ * Engineered specifically for crisp Daylight readability across Windows,
+ * macOS, Linux, and Android:
+ *   1. Layered cool-slate surfaces & pure-white cards (no muddy gray-on-gray)
+ *   2. Vivid Cobalt Blue brand accent (#2563eb) on switches, primary CTAs,
+ *      active tabs, active sidebar rows, focus rings, and status indicators
+ *   3. Exact escaped class selectors — NEVER uses `[class*='bg-white/']`
+ *      substring wildcards so transparent icon/ghost buttons with
+ *      `hover:bg-white/...` stay 100% clean without unwanted background plates
+ * ========================================================================== */
+
+html.light {
+  /* Core Surfaces & Elevation */
+  --ag-bg-rgb: 255 255 255;
+  --ag-sidebar-rgb: 242 245 250;
+  --ag-surface-rgb: 247 249 252;
+  --ag-elevated-rgb: 255 255 255;
+  --ag-hover-rgb: 233 240 251;
+  --ag-active-rgb: 219 234 254;
+
+  /* Crisp Borders */
+  --ag-border: rgba(15, 23, 42, 0.1);
+  --ag-border-strong: rgba(15, 23, 42, 0.18);
+
+  /* Ink Hierarchy */
+  --ag-text-rgb: 15 23 42;
+  --ag-secondary-rgb: 71 85 105;
+  --ag-muted-rgb: 118 131 152;
+
+  /* Brand & Semantic Accents */
+  --ag-accent-rgb: 37 99 235;
+  --ag-accent-strong-rgb: 29 78 216;
+  --ag-success-rgb: 22 163 74;
+  --ag-danger-rgb: 220 38 38;
+  --ag-warn-rgb: 217 119 6;
+
+  /* Light Mode Shadows */
+  --ag-shadow-glow: 0 0 28px rgba(37, 99, 235, 0.18);
+  --ag-shadow-panel: 0 18px 44px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --ag-shadow-composer: 0 8px 28px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(37, 99, 235, 0.06);
+
+  color-scheme: light;
+  accent-color: #2563eb;
+}
+
+/* ==========================================================================
+ * 1. Toggle Switches — Unmistakable ON (Cobalt Blue) vs OFF (Cool Slate)
+ * ========================================================================== */
+html.light .ag-switch[data-checked='true'] {
+  background-color: #2563eb !important;
+  border: 1px solid #1d4ed8 !important;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.2), 0 1px 4px rgba(37, 99, 235, 0.28);
+}
+
+html.light .ag-switch[data-checked='true']:hover {
+  background-color: #1d4ed8 !important;
+}
+
+html.light .ag-switch[data-checked='false'] {
+  background-color: #cbd5e1 !important;
+  border: 1px solid #94a3b8 !important;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.1);
+}
+
+html.light .ag-switch[data-checked='false']:hover {
+  background-color: #b7c5d8 !important;
+  border-color: #64748b !important;
+}
+
+html.light .ag-switch .ag-switch-thumb {
+  background-color: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28), 0 0 0 0.5px rgba(15, 23, 42, 0.06);
+}
+
+/* ==========================================================================
+ * 2. Exact Hardcoded Dark Surface Mapping (zero substring leakage)
+ * ========================================================================== */
+html.light .bg-\[\#09090b\],
+html.light .bg-\[\#09090c\],
+html.light .bg-\[\#09090d\] {
+  background-color: #f1f5f9 !important;
+}
+
+html.light .bg-\[\#0c0d11\]\/80 {
+  background-color: rgba(241, 245, 249, 0.9) !important;
+}
+
+html.light .bg-\[\#0c0d12\],
+html.light .bg-\[\#0e0e12\],
+html.light .bg-\[\#0e0f13\] {
+  background-color: #eef2f7 !important;
+}
+
+html.light .bg-\[\#101117\]\/95 {
+  background-color: rgba(255, 255, 255, 0.96) !important;
+}
+
+html.light .bg-\[\#111115\],
+html.light .bg-\[\#111216\],
+html.light .bg-\[\#111217\],
+html.light .bg-\[\#111318\],
+html.light .bg-\[\#13141a\],
+html.light .bg-\[\#13141b\],
+html.light .bg-\[\#141419\],
+html.light .bg-\[\#14151c\] {
+  background-color: #f8fafc !important;
+}
+
+html.light .bg-\[\#111216\]\/90,
+html.light .bg-\[\#16171f\]\/90 {
+  background-color: rgba(255, 255, 255, 0.94) !important;
+}
+
+html.light .bg-\[\#15151a\],
+html.light .bg-\[\#16161b\],
+html.light .bg-\[\#16171d\],
+html.light .bg-\[\#18181d\] {
+  background-color: #ffffff !important;
+}
+
+/* User chat bubble stands out softly in cool accent tint */
+html.light .bg-\[\#18181f\] {
+  background-color: #eff5ff !important;
+  border-color: rgba(37, 99, 235, 0.18) !important;
+}
+
+/* ==========================================================================
+ * 3. Exact Non-Hover Translucent Fill Mapping (NO static plates on ghost btns)
+ * ========================================================================== */
+/* Ultra-subtle card/chip tints */
+html.light .bg-white\/\[0\.02\],
+html.light .bg-white\/\[0\.025\],
+html.light .bg-white\/\[0\.03\] {
+  background-color: rgba(15, 23, 42, 0.025) !important;
+}
+
+html.light .bg-white\/\[0\.04\],
+html.light .bg-white\/\[0\.05\] {
+  background-color: rgba(15, 23, 42, 0.04) !important;
+}
+
+html.light .bg-white\/\[0\.06\],
+html.light .bg-white\/\[0\.07\],
+html.light .bg-white\/\[0\.08\] {
+  background-color: rgba(15, 23, 42, 0.055) !important;
+}
+
+/* Active / Selected Pills, Tabs, Mode Switcher & Sidebar Rows -> Cobalt Accent Tint */
+html.light .bg-white\/\[0\.09\],
+html.light .bg-white\/\[0\.1\],
+html.light .bg-white\/\[0\.11\],
+html.light .bg-white\/\[0\.12\],
+html.light .bg-white\/\[0\.13\],
+html.light .bg-white\/\[0\.14\],
+html.light .bg-white\/10,
+html.light .bg-white\/15 {
+  background-color: rgba(37, 99, 235, 0.11) !important;
+}
+
+/* Active pill text gets crisp Cobalt Blue for unmistakable emphasis */
+html.light button.bg-white\/\[0\.1\],
+html.light button.bg-white\/\[0\.11\],
+html.light button.bg-white\/\[0\.12\],
+html.light button.bg-white\/\[0\.14\],
+html.light div.bg-white\/\[0\.09\].text-white,
+html.light div.bg-white\/\[0\.1\].text-white {
+  color: #1d4ed8 !important;
+}
+
+/* Sidebar primary "+ New Chat" button gets a crisp accent surface */
+html.light .ag-new-chat-btn {
+  background-color: rgba(37, 99, 235, 0.1) !important;
+  border: 1px solid rgba(37, 99, 235, 0.22) !important;
+  color: #1d4ed8 !important;
+  font-weight: 500 !important;
+}
+
+html.light .ag-new-chat-btn:hover {
+  background-color: rgba(37, 99, 235, 0.16) !important;
+  border-color: rgba(37, 99, 235, 0.34) !important;
+}
+
+html.light .ag-new-chat-btn svg {
+  color: #2563eb !important;
+}
+
+/* Unread completion dot & streaming indicator dots become vivid Cobalt Blue */
+html.light .ag-unread-dot,
+html.light .bg-white\/75,
+html.light .bg-white\/80 {
+  background-color: #2563eb !important;
+  box-shadow: 0 0 8px rgba(37, 99, 235, 0.45) !important;
+}
+
+html.light .bg-white\/35 {
+  background-color: rgba(37, 99, 235, 0.32) !important;
+}
+
+/* ==========================================================================
+ * 4. Hover-ONLY Surface Rules (ghost buttons stay completely transparent at rest)
+ * ========================================================================== */
+html.light .hover\:bg-white\/\[0\.025\]:hover,
+html.light .hover\:bg-white\/\[0\.03\]:hover,
+html.light .hover\:bg-white\/\[0\.04\]:hover {
+  background-color: rgba(15, 23, 42, 0.045) !important;
+}
+
+html.light .hover\:bg-white\/\[0\.05\]:hover,
+html.light .hover\:bg-white\/\[0\.06\]:hover,
+html.light .hover\:bg-white\/\[0\.07\]:hover,
+html.light .hover\:bg-white\/\[0\.08\]:hover {
+  background-color: rgba(37, 99, 235, 0.075) !important;
+}
+
+html.light .hover\:bg-white\/\[0\.09\]:hover,
+html.light .hover\:bg-white\/\[0\.1\]:hover,
+html.light .hover\:bg-white\/\[0\.11\]:hover,
+html.light .hover\:bg-white\/\[0\.12\]:hover,
+html.light .hover\:bg-white\/\[0\.13\]:hover,
+html.light .hover\:bg-white\/\[0\.14\]:hover,
+html.light .hover\:bg-white\/10:hover,
+html.light .hover\:bg-white\/20:hover {
+  background-color: rgba(37, 99, 235, 0.12) !important;
+}
+
+/* ==========================================================================
+ * 5. Primary CTA Buttons -> Vivid Cobalt Brand Accent (#2563eb + white text)
+ * ========================================================================== */
+html.light .bg-white.text-\[\#09090b\],
+html.light .bg-white.text-\[\#0c0d10\],
+html.light .bg-white.text-\[\#0b0c10\],
+html.light .bg-white.text-black {
+  background-color: #2563eb !important;
+  color: #ffffff !important;
+  border-color: #1d4ed8 !important;
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.26);
+}
+
+html.light .bg-white.text-\[\#09090b\]:hover,
+html.light .bg-white.text-\[\#0c0d10\]:hover,
+html.light .bg-white.text-\[\#0b0c10\]:hover,
+html.light .bg-white.text-black:hover {
+  background-color: #1d4ed8 !important;
+  box-shadow: 0 3px 14px rgba(37, 99, 235, 0.34);
+}
+
+html.light .bg-white.text-\[\#09090b\] *,
+html.light .bg-white.text-\[\#0c0d10\] *,
+html.light .bg-white.text-\[\#0b0c10\] *,
+html.light .bg-white.text-black * {
+  color: #ffffff !important;
+}
+
+/* ==========================================================================
+ * 6. Exact Non-Hover Border & Hover Border Mapping
+ * ========================================================================== */
+html.light .border-white\/\[0\.04\],
+html.light .border-white\/\[0\.06\],
+html.light .border-white\/\[0\.07\] {
+  border-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+html.light .border-white\/\[0\.08\],
+html.light .border-white\/\[0\.09\],
+html.light .border-white\/\[0\.1\],
+html.light .border-white\/\[0\.11\],
+html.light .border-white\/\[0\.12\],
+html.light .border-white\/10,
+html.light .border-white\/12 {
+  border-color: rgba(15, 23, 42, 0.12) !important;
+}
+
+html.light .border-white\/15,
+html.light .border-white\/20,
+html.light .border-white\/25 {
+  border-color: rgba(37, 99, 235, 0.28) !important;
+}
+
+html.light .border-white\/40 {
+  border-color: #2563eb !important;
+}
+
+html.light .hover\:border-white\/\[0\.15\]:hover,
+html.light .hover\:border-white\/20:hover,
+html.light .hover\:border-white\/25:hover,
+html.light .hover\:border-white\/30:hover {
+  border-color: rgba(37, 99, 235, 0.35) !important;
+}
+
+/* ==========================================================================
+ * 7. Crisp Ink & Semantic Accent Colors
+ * ========================================================================== */
+html.light .text-white,
+html.light .text-white\/95,
+html.light .text-white\/90,
+html.light .text-white\/85,
+html.light .text-white\/80 {
+  color: #0f172a !important;
+}
+
+/* Preserve white text on dark/colored semantic buttons & overlays */
+html.light .bg-red-500\/20,
+html.light .bg-red-500\/15 {
+  background-color: rgba(220, 38, 38, 0.1) !important;
+  border-color: rgba(220, 38, 38, 0.28) !important;
+}
+
+html.light .bg-\[\#e53935\]:hover,
+html.light .bg-\[\#e53935\]:hover *,
+html.light .bg-black\/60,
+html.light .bg-black\/60 *,
+html.light .bg-black\/85 > button,
+html.light .bg-black\/85 > button *,
+html.light .bg-black\/88 > button,
+html.light .bg-black\/88 > button * {
+  color: #ffffff !important;
+}
+
+html.light .hover\:text-white:hover {
+  color: #0f172a !important;
+}
+
+/* Rich saturated semantic badge & alert text */
+html.light .text-amber-200,
+html.light .text-amber-300 {
+  color: #b45309 !important;
+}
+
+html.light .text-emerald-200,
+html.light .text-emerald-300,
+html.light .text-emerald-400 {
+  color: #15803d !important;
+}
+
+html.light .text-red-200,
+html.light .text-red-300,
+html.light .text-red-400 {
+  color: #b91c1c !important;
+}
+
+html.light .text-sky-200,
+html.light .text-sky-300,
+html.light .text-sky-400 {
+  color: #0369a1 !important;
+}
+
+html.light .text-purple-200,
+html.light .text-purple-300 {
+  color: #7e22ce !important;
+}
+
+html.light .text-orange-300,
+html.light .text-orange-400 {
+  color: #c2410c !important;
+}
+
+/* ==========================================================================
+ * 8. Form Controls, Focus Rings, Scrollbars, Checkerboard & Markdown
+ * ========================================================================== */
+html.light input[type='text'],
+html.light input[type='password'],
+html.light input[type='number'],
+html.light select,
+html.light option {
+  color: #0f172a;
+}
+
+html.light select,
+html.light option {
+  background-color: #ffffff;
+}
+
+html.light input:focus,
+html.light select:focus {
+  border-color: rgba(37, 99, 235, 0.6) !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+html.light textarea:focus {
+  border-color: rgba(37, 99, 235, 0.55);
+}
+
+html.light .shadow-composer:focus-within {
+  border-color: rgba(37, 99, 235, 0.45) !important;
+  box-shadow: 0 8px 28px rgba(37, 99, 235, 0.1), 0 0 0 3px rgba(37, 99, 235, 0.09) !important;
+}
+
+html.light ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.18);
+}
+
+html.light ::-webkit-scrollbar-thumb:hover {
+  background: rgba(37, 99, 235, 0.42);
+}
+
+html.light .bg-checkerboard {
+  background-color: #f1f5f9;
+  background-image:
+    linear-gradient(45deg, rgba(15, 23, 42, 0.06) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(15, 23, 42, 0.06) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(15, 23, 42, 0.06) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(15, 23, 42, 0.06) 75%);
+}
+
+html.light .ag-markdown {
+  color: #1e293b;
+}
+
+html.light .ag-markdown h1,
+html.light .ag-markdown h2,
+html.light .ag-markdown h3 {
+  color: #0f172a;
+}
+
+html.light .ag-markdown a {
+  color: #2563eb;
+}
+
+html.light .ag-markdown code {
+  background: rgba(37, 99, 235, 0.08);
+  border-color: rgba(37, 99, 235, 0.16);
+  color: #1d4ed8;
+}
+
+html.light .ag-markdown pre {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+html.light .ag-markdown pre code {
+  color: #0f172a;
+}
+
+html.light .ag-markdown blockquote {
+  border-left: 3px solid #2563eb;
+  background: rgba(37, 99, 235, 0.04);
+  padding: 0.4rem 0.85rem;
+  border-radius: 0 8px 8px 0;
+  color: #475569;
+}

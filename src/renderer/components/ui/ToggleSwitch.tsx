@@ -32,21 +32,16 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
       role="switch"
       aria-checked={checked}
       aria-label={ariaLabel}
+      data-checked={checked ? 'true' : 'false'}
       disabled={disabled}
       onClick={(e) => {
         e.stopPropagation()
         if (!disabled) onChange(!checked)
       }}
-      className={`relative inline-flex items-center shrink-0 rounded-full transition-colors duration-200 focus:outline-none disabled:opacity-45 ${trackCls} ${
-        checked
-          ? 'bg-white'
-          : 'bg-white/[0.14] hover:bg-white/[0.20] border border-white/[0.08]'
-      }`}
+      className={`ag-switch relative inline-flex items-center shrink-0 rounded-full transition-colors duration-200 focus:outline-none disabled:opacity-45 ${trackCls}`}
     >
       <span
-        className={`inline-block rounded-full transition-transform duration-200 shadow-sm ${thumbCls} ${translateCls} ${
-          checked ? 'bg-[#09090b]' : 'bg-white/85'
-        }`}
+        className={`ag-switch-thumb inline-block rounded-full transition-transform duration-200 ${thumbCls} ${translateCls}`}
       />
     </button>
   )

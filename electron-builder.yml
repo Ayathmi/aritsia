@@ -60,3 +60,30 @@ dmg:
       y: 220
       type: link
       path: /Applications
+linux:
+  category: Graphics
+  icon: build/icon.png
+  executableName: aritsia
+  maintainer: Aritsia Art Dev Club
+  artifactName: Aritsia-${version}-linux-${arch}.${ext}
+  desktop:
+    entry:
+      Name: Aritsia
+      Comment: AI-Assisted Game Art & Document Studio
+      Categories: Graphics;2DGraphics;Office;
+      StartupWMClass: Aritsia
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+    - target: tar.gz
+      arch:
+        - x64
+  extraResources:
+    - from: resources
+      to: .
+      filter:
+        - "python-runtime-linux.tar.gz"

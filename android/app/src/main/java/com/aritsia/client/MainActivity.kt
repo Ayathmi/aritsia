@@ -1,0 +1,582 @@
+package com.aritsia.client
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Log
+import android.view.WindowManager
+import android.webkit.ConsoleMessage
+import android.webkit.MimeTypeMap
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.documentfile.provider.DocumentFile
+import androidx.webkit.WebViewAssetLoader
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+
+class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val TAG = "AritsiaMain"
+        private const val WEBVIEW_TAG = "AritsiaWebView"
+        private const val APP_ORIGIN = "https://appassets.androidplatform.net"
+        private const val START_URL = "$APP_ORIGIN/assets/web/index.html"
+        private val SUPPORTED_EXTS = setOf(
+            "png", "jpg", "jpeg", "webp", "gif", "bmp", "psd",
+            "doc", "docx", "xls", "xlsx", "ppt", "pptx"
+        )
+    }
+
+    private lateinit var webView: WebView
+    private lateinit var rootContainer: FrameLayout
+    private lateinit var httpClient: NativeHttpClient
+    private lateinit var pythonBridge: PythonBridge
+    private lateinit var nativeBridge: AritsiaNativeBridge
+    private var lastImeVisible = false
+    private var lastInsetTopDp = 0f
+    private var lastInsetBottomDp = 0f
+    private var lastInsetLeftDp = 0f
+    private var lastInsetRightDp = 0f
+
+    @Volatile
+    private var pageReady = false
+    private val pendingSharedPaths = mutableListOf<String>()
+    private var pendingNavigatePayload: JSONObject? = null
+
+    // Pending SAF activity continuations
+    private var pendingMultiFiles: CompletableDeferred<List<Uri>>? = null
+    private var pendingSingleFile: CompletableDeferred<Uri?>? = null
+    private var pendingFolderTree: CompletableDeferred<Uri?>? = null
+    private var pendingSaveFile: CompletableDeferred<Uri?>? = null
+
+    private lateinit var openMultipleLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var openSingleLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var openTreeLauncher: ActivityResultLauncher<Uri?>
+    private lateinit var createDocLauncher: ActivityResultLauncher<String>
+    private lateinit var notifPermLauncher: ActivityResultLauncher<String>
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        NotificationHelper.ensureChannels(this)
+        registerActivityLaunchers()
+
+        if (BuildConfig.DEBUG) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+
+        httpClient = NativeHttpClient()
+        pythonBridge = PythonBridge(applicationContext)
+
+        val isDarkNow = isSystemDarkMode()
+        val initBgColor = if (isDarkNow) 0xFF121215.toInt() else 0xFFF3F4F7.toInt()
+
+        webView = WebView(this).apply {
+            setBackgroundColor(initBgColor)
+            overScrollMode = WebView.OVER_SCROLL_NEVER
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                setSupportZoom(false)
+                builtInZoomControls = false
+                displayZoomControls = false
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            }
+        }
+
+        nativeBridge = AritsiaNativeBridge(this, webView, httpClient, pythonBridge)
+        webView.addJavascriptInterface(nativeBridge, "AritsiaNative")
+
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                val uri = request.url
+                if (uri.host == "appassets.androidplatform.net" && uri.path == "/local-file") {
+                    return serveLocalFile(uri.getQueryParameter("path"))
+                }
+                return assetLoader.shouldInterceptRequest(uri)
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                super.onPageFinished(view, url)
+                Log.i(TAG, "WebView loaded: $url (API ${Build.VERSION.SDK_INT}, ${Build.MANUFACTURER} ${Build.MODEL})")
+                pageReady = true
+                pushCssInsetsToWebView()
+                pushThemeToWebView()
+                flushPendingIntentEvents()
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                val msg = "${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                when (consoleMessage.messageLevel()) {
+                    ConsoleMessage.MessageLevel.ERROR -> Log.e(WEBVIEW_TAG, msg)
+                    ConsoleMessage.MessageLevel.WARNING -> Log.w(WEBVIEW_TAG, msg)
+                    else -> Log.d(WEBVIEW_TAG, msg)
+                }
+                return true
+            }
+        }
+
+        // True full-screen edge-to-edge immersion (transparent status bar & gesture nav pill, zero black bars!)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+
+        rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(initBgColor)
+            addView(
+                webView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        applySystemBarAppearance(isDarkNow)
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
+            val sysBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+
+            // Keep top/left/right = 0 so app background flows seamlessly behind status bar & gesture pill.
+            // Only apply bottom native padding when soft keyboard (IME) is open to lift the composer above IME.
+            view.setPadding(0, 0, 0, if (imeVisible) ime.bottom else 0)
+
+            lastInsetTopDp = sysBars.top / density
+            lastInsetBottomDp = if (imeVisible) 0f else (sysBars.bottom / density)
+            lastInsetLeftDp = sysBars.left / density
+            lastInsetRightDp = sysBars.right / density
+            pushCssInsetsToWebView()
+
+            if (imeVisible && !lastImeVisible && pageReady) {
+                webView.postDelayed({
+                    webView.evaluateJavascript(
+                        "(function(){var el=document.activeElement;if(el&&(el.tagName==='TEXTAREA'||el.tagName==='INPUT')){el.scrollIntoView({block:'nearest',behavior:'smooth'});}})();",
+                        null
+                    )
+                }, 120L)
+            }
+            lastImeVisible = imeVisible
+            WindowInsetsCompat.CONSUMED
+        }
+
+        setContentView(rootContainer)
+        ViewCompat.requestApplyInsets(rootContainer)
+
+        // Move app to background on Back press instead of killing running AI tasks
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                moveTaskToBack(true)
+            }
+        })
+
+        requestNotificationPermissionIfNeeded()
+        handleIncomingIntent(intent)
+        webView.loadUrl(START_URL)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        NotificationHelper.isAppInForeground = true
+    }
+
+    override fun onPause() {
+        NotificationHelper.isAppInForeground = false
+        super.onPause()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val isDark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val bg = if (isDark) 0xFF121215.toInt() else 0xFFF3F4F7.toInt()
+        rootContainer.setBackgroundColor(bg)
+        webView.setBackgroundColor(bg)
+        applySystemBarAppearance(isDark)
+        pushThemeToWebView(isDark)
+        ViewCompat.requestApplyInsets(rootContainer)
+    }
+
+    private fun isSystemDarkMode(): Boolean {
+        return (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun applySystemBarAppearance(isDark: Boolean) {
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !isDark
+            isAppearanceLightNavigationBars = !isDark
+        }
+    }
+
+    private fun pushCssInsetsToWebView() {
+        if (!pageReady) return
+        val js = """
+            (function(){
+              var s = document.documentElement.style;
+              s.setProperty('--aritsia-inset-top', '${String.format(java.util.Locale.US, "%.1f", lastInsetTopDp)}px');
+              s.setProperty('--aritsia-inset-bottom', '${String.format(java.util.Locale.US, "%.1f", lastInsetBottomDp)}px');
+              s.setProperty('--aritsia-inset-left', '${String.format(java.util.Locale.US, "%.1f", lastInsetLeftDp)}px');
+              s.setProperty('--aritsia-inset-right', '${String.format(java.util.Locale.US, "%.1f", lastInsetRightDp)}px');
+            })();
+        """.trimIndent()
+        runOnUiThread { webView.evaluateJavascript(js, null) }
+    }
+
+    private fun pushThemeToWebView(isDark: Boolean = isSystemDarkMode()) {
+        if (!pageReady) return
+        val themeStr = if (isDark) "dark" else "light"
+        nativeBridge.emitEvent("native:theme", JSONObject().put("theme", themeStr).toString())
+    }
+
+    override fun onDestroy() {
+        nativeBridge.destroy()
+        webView.destroy()
+        super.onDestroy()
+    }
+
+    private fun registerActivityLaunchers() {
+        openMultipleLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            pendingMultiFiles?.complete(uris ?: emptyList())
+            pendingMultiFiles = null
+        }
+
+        openSingleLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            pendingSingleFile?.complete(uri)
+            pendingSingleFile = null
+        }
+
+        openTreeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            pendingFolderTree?.complete(uri)
+            pendingFolderTree = null
+        }
+
+        createDocLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+            pendingSaveFile?.complete(uri)
+            pendingSaveFile = null
+        }
+
+        notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            Log.i(TAG, "POST_NOTIFICATIONS granted=$granted")
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    private fun serveLocalFile(rawPath: String?): WebResourceResponse {
+        if (rawPath.isNullOrBlank()) {
+            return WebResourceResponse("text/plain", "utf-8", 400, "Bad Request", emptyMap(), null)
+        }
+        return try {
+            val target = File(rawPath).canonicalFile
+            val allowedRoots = listOfNotNull(
+                filesDir.canonicalPath,
+                cacheDir.canonicalPath,
+                getExternalFilesDir(null)?.canonicalPath
+            )
+            val insideAllowed = allowedRoots.any { root ->
+                target.path == root || target.path.startsWith("$root${File.separator}")
+            }
+            if (!insideAllowed || !target.exists() || !target.isFile) {
+                Log.w(TAG, "Blocked or missing local-file request: ${target.path}")
+                return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), null)
+            }
+            val mime = guessMimeType(target.name)
+            val headers = mapOf(
+                "Access-Control-Allow-Origin" to "*",
+                "Cache-Control" to "no-store"
+            )
+            WebResourceResponse(mime, null, 200, "OK", headers, FileInputStream(target))
+        } catch (e: Exception) {
+            Log.e(TAG, "serveLocalFile error: ${e.message}")
+            WebResourceResponse("text/plain", "utf-8", 500, "Error", emptyMap(), null)
+        }
+    }
+
+    private fun guessMimeType(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "bmp" -> "image/bmp"
+            "svg" -> "image/svg+xml"
+            "psd" -> "image/vnd.adobe.photoshop"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        }
+    }
+
+    // --- SAF File Pickers called from AritsiaNativeBridge ---
+
+    suspend fun pickFilesSuspending(multi: Boolean, mimeTypes: Array<String>): List<String> {
+        val uris: List<Uri> = if (multi) {
+            val deferred = CompletableDeferred<List<Uri>>()
+            pendingMultiFiles = deferred
+            withContext(Dispatchers.Main) {
+                openMultipleLauncher.launch(mimeTypes)
+            }
+            deferred.await()
+        } else {
+            val deferred = CompletableDeferred<Uri?>()
+            pendingSingleFile = deferred
+            withContext(Dispatchers.Main) {
+                openSingleLauncher.launch(mimeTypes)
+            }
+            listOfNotNull(deferred.await())
+        }
+        return withContext(Dispatchers.IO) {
+            uris.mapNotNull { copyContentUriToImport(it) }
+        }
+    }
+
+    suspend fun pickFolderSuspending(): List<String> {
+        val deferred = CompletableDeferred<Uri?>()
+        pendingFolderTree = deferred
+        withContext(Dispatchers.Main) {
+            openTreeLauncher.launch(null)
+        }
+        val treeUri = deferred.await() ?: return emptyList()
+
+        return withContext(Dispatchers.IO) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+                // Some providers don't support persistable permissions; proceed with one-time copy
+            }
+            val treeDoc = DocumentFile.fromTreeUri(this@MainActivity, treeUri)
+            val folderName = sanitizeFileName(treeDoc?.name ?: "Workspace_${System.currentTimeMillis() % 10000}")
+            val localWsDir = File(File(filesDir, "aritsia/workspaces"), folderName).apply { mkdirs() }
+
+            // Import top-level art assets from selected SAF folder so Python/PSD tools have direct POSIX access
+            var copied = 0
+            treeDoc?.listFiles()?.forEach { child ->
+                if (copied >= 100) return@forEach
+                val childName = child.name ?: return@forEach
+                val ext = childName.substringAfterLast('.', "").lowercase()
+                if (child.isFile && ext in SUPPORTED_EXTS) {
+                    val dest = File(localWsDir, sanitizeFileName(childName))
+                    try {
+                        contentResolver.openInputStream(child.uri)?.use { input ->
+                            FileOutputStream(dest).use { output -> input.copyTo(output) }
+                        }
+                        copied++
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Skip SAF file $childName: ${e.message}")
+                    }
+                }
+            }
+            Log.i(TAG, "Imported SAF folder '$folderName' ($copied art files) -> ${localWsDir.absolutePath}")
+            listOf(localWsDir.absolutePath)
+        }
+    }
+
+    suspend fun saveFileSuspending(
+        sourcePath: String,
+        suggestedName: String,
+        mimeType: String
+    ): JSONObject {
+        val src = File(sourcePath)
+        if (!src.exists() || !src.isFile) {
+            throw IllegalArgumentException("Source file not found: $sourcePath")
+        }
+        val deferred = CompletableDeferred<Uri?>()
+        pendingSaveFile = deferred
+        withContext(Dispatchers.Main) {
+            createDocLauncher.launch(suggestedName)
+        }
+        val destUri = deferred.await()
+            ?: return JSONObject().put("canceled", true)
+
+        return withContext(Dispatchers.IO) {
+            contentResolver.openOutputStream(destUri)?.use { output ->
+                FileInputStream(src).use { input -> input.copyTo(output) }
+            } ?: throw IllegalStateException("Unable to open destination stream")
+
+            val displayName = queryDisplayName(destUri) ?: suggestedName
+            Log.i(TAG, "Exported ${src.name} ($mimeType) -> $displayName")
+            JSONObject()
+                .put("canceled", false)
+                .put("outputPath", displayName)
+        }
+    }
+
+    // --- Incoming Share Intents & Notification Deep Links ---
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+
+        // 1. Notification tap deep-link
+        val sessId = intent.getStringExtra(NotificationHelper.EXTRA_SESSION_ID)
+        if (!sessId.isNullOrBlank()) {
+            val agentId = intent.getStringExtra(NotificationHelper.EXTRA_AGENT_ID)
+            val nav = JSONObject()
+                .put("kind", "agent")
+                .put("sessionId", sessId)
+                .put("agentId", if (agentId.isNullOrBlank()) JSONObject.NULL else agentId)
+            pendingNavigatePayload = nav
+            if (pageReady) flushPendingIntentEvents()
+        }
+
+        // 2. Android Share Sheet (ACTION_SEND / ACTION_SEND_MULTIPLE)
+        val uris = mutableListOf<Uri>()
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                val u = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (u != null) uris.add(u)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                if (list != null) uris.addAll(list)
+            }
+        }
+
+        if (uris.isNotEmpty()) {
+            Thread {
+                val imported = uris.mapNotNull { copyContentUriToImport(it) }
+                if (imported.isNotEmpty()) {
+                    synchronized(pendingSharedPaths) {
+                        pendingSharedPaths.addAll(imported)
+                    }
+                    if (pageReady) flushPendingIntentEvents()
+                }
+            }.start()
+        }
+    }
+
+    private fun flushPendingIntentEvents() {
+        val nav = pendingNavigatePayload
+        if (nav != null) {
+            pendingNavigatePayload = null
+            nativeBridge.emitEvent("native:navigate", nav.toString())
+        }
+
+        val sharedCopy: List<String>
+        synchronized(pendingSharedPaths) {
+            if (pendingSharedPaths.isEmpty()) return
+            sharedCopy = pendingSharedPaths.toList()
+            pendingSharedPaths.clear()
+        }
+        nativeBridge.emitEvent("native:sharedFiles", JSONArray(sharedCopy).toString())
+    }
+
+    private fun copyContentUriToImport(uri: Uri): String? {
+        return try {
+            val rawName = queryDisplayName(uri) ?: "imported_${System.currentTimeMillis()}.png"
+            val cleanName = sanitizeFileName(rawName)
+            val importsDir = File(filesDir, "aritsia/imports").apply { mkdirs() }
+            val dest = File(importsDir, "${System.currentTimeMillis()}_$cleanName")
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(dest).use { output -> input.copyTo(output) }
+            } ?: return null
+            Log.d(TAG, "Imported content URI -> ${dest.absolutePath} (${dest.length()} bytes)")
+            dest.absolutePath
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to import URI $uri: ${e.message}", e)
+            null
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        if (uri.scheme == "file") return uri.lastPathSegment
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) return cursor.getString(idx)
+            }
+        }
+        return uri.lastPathSegment
+    }
+
+    private fun sanitizeFileName(name: String): String {
+        val cleaned = name.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").trim('_')
+        return cleaned.ifBlank { "file_${System.currentTimeMillis()}" }
+    }
+}

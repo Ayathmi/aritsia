@@ -17,7 +17,7 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   list_workspace_files: {
     name: 'list_workspace_files',
     description:
-      'Read-only: List supported art files (PSD, PNG, JPG, JPEG, WEBP, GIF, BMP) inside the current workspace folders.',
+      'Read-only: List supported art and Office document files (PSD, PNG, JPG, JPEG, WEBP, GIF, BMP, DOC, DOCX, XLS, XLSX, PPT, PPTX) inside the current workspace folders.',
     parameters: {
       type: 'object',
       properties: {
@@ -32,13 +32,128 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   inspect_art_file: {
     name: 'inspect_art_file',
     description:
-      'Read-only: Inspect image dimensions, PNG transparency/8-bit info, GIF frame count, or PSD layer/group hierarchy for a file inside the current workspace.',
+      'Read-only: Inspect image dimensions, PNG transparency/8-bit info, GIF frame count, PSD layer/group hierarchy, or Office document structure for a file inside the current workspace.',
     parameters: {
       type: 'object',
       properties: {
         file_path: {
           type: 'string',
-          description: 'Path of an art file located within the current workspace.'
+          description: 'Path of an art or Office file located within the current workspace.'
+        }
+      },
+      required: ['file_path'],
+      additionalProperties: false
+    }
+  },
+  inspect_office_doc: {
+    name: 'inspect_office_doc',
+    description:
+      'Read-only: Parse a Word (.doc/.docx), Excel (.xls/.xlsx), or PowerPoint (.ppt/.pptx) document inside the workspace and return its structured content (paragraphs/tables, sheets/rows, or slides/notes) and plain text summary.',
+    parameters: {
+      type: 'object',
+      properties: {
+        file_path: {
+          type: 'string',
+          description: 'Path of an Office document inside the current workspace.'
+        }
+      },
+      required: ['file_path'],
+      additionalProperties: false
+    }
+  },
+  render_office_screenshots: {
+    name: 'render_office_screenshots',
+    description:
+      'Read-only: Render visual PNG page/sheet/slide screenshots and a stitched vertical long screenshot for a Word, Excel, or PowerPoint file inside the workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        file_path: {
+          type: 'string',
+          description: 'Path of an Office document inside the current workspace.'
+        },
+        max_pages: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 30,
+          description: 'Optional maximum pages/sheets/slides to render (default 15).'
+        },
+        include_long_screenshot: {
+          type: 'boolean',
+          description: 'Whether to stitch all pages vertically into a single long screenshot PNG (default true).'
+        }
+      },
+      required: ['file_path'],
+      additionalProperties: false
+    }
+  },
+  edit_office_doc: {
+    name: 'edit_office_doc',
+    description:
+      'Perform light structured editing on a Word (.doc/.docx), Excel (.xls/.xlsx), or PowerPoint (.ppt/.pptx) file inside the workspace. Legacy binary formats (.doc/.xls/.ppt) are safely saved as modern .docx/.xlsx/.pptx.',
+    parameters: {
+      type: 'object',
+      properties: {
+        file_path: {
+          type: 'string',
+          description: 'Source Office document path inside the current workspace.'
+        },
+        output_path: {
+          type: 'string',
+          description: 'Optional destination path inside the workspace (defaults to updating/upgrading in place).'
+        },
+        paragraphs: {
+          type: 'array',
+          description: 'For Word: ordered list of paragraphs ({ style: "Normal"|"Heading 1"|"Heading 2"|"Heading 3", text }).',
+          items: {
+            type: 'object',
+            properties: {
+              style: { type: 'string' },
+              text: { type: 'string' }
+            },
+            required: ['text']
+          }
+        },
+        tables: {
+          type: 'array',
+          description: 'For Word: optional list of tables ({ rows: string[][] }).',
+          items: {
+            type: 'object',
+            properties: {
+              rows: {
+                type: 'array',
+                items: { type: 'array', items: { type: 'string' } }
+              }
+            }
+          }
+        },
+        sheets: {
+          type: 'array',
+          description: 'For Excel: list of sheets ({ name, rows: string[][] }).',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              rows: {
+                type: 'array',
+                items: { type: 'array', items: { type: 'string' } }
+              }
+            },
+            required: ['name', 'rows']
+          }
+        },
+        slides: {
+          type: 'array',
+          description: 'For PowerPoint: list of slides ({ title, texts: string[], notes?: string }).',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              texts: { type: 'array', items: { type: 'string' } },
+              notes: { type: 'string' }
+            },
+            required: ['title']
+          }
         }
       },
       required: ['file_path'],
@@ -468,6 +583,9 @@ export const ADOBE_WRITE_TOOLS = [
   'adobe_place_image'
 ] as const
 
+export const OFFICE_READ_TOOLS = ['inspect_office_doc', 'render_office_screenshots'] as const
+export const OFFICE_WRITE_TOOLS = ['edit_office_doc'] as const
+
 export const SUBAGENT_TOOLS = ['spawn_subagent', 'message_subagent', 'stop_subagent'] as const
 
 export function getAllowedToolNames(
@@ -483,6 +601,7 @@ export function getAllowedToolNames(
       return [
         'list_workspace_files',
         'inspect_art_file',
+        ...OFFICE_READ_TOOLS,
         'ask_user',
         'prepare_image_prompt',
         ...(subAgentsEnabled ? [...SUBAGENT_TOOLS] : []),
@@ -492,6 +611,8 @@ export function getAllowedToolNames(
       return [
         'list_workspace_files',
         'inspect_art_file',
+        ...OFFICE_READ_TOOLS,
+        ...OFFICE_WRITE_TOOLS,
         'ask_user',
         'generate_image',
         ...(subAgentsEnabled ? [...SUBAGENT_TOOLS] : []),
@@ -501,6 +622,8 @@ export function getAllowedToolNames(
       return [
         'list_workspace_files',
         'inspect_art_file',
+        ...OFFICE_READ_TOOLS,
+        ...OFFICE_WRITE_TOOLS,
         'ask_user',
         'set_iteration_goal',
         'generate_image',

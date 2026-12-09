@@ -101,6 +101,9 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
   const setActiveSubAgent = useAppStore((s) => s.setActiveSubAgent)
 
   const [zoom, setZoom] = useState(1)
+  const [isCompactScreen, setIsCompactScreen] = useState(
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  )
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
   const [hoveredEventId, setHoveredEventId] = useState<string | null>(null)
   const [isPanning, setIsPanning] = useState(false)
@@ -115,6 +118,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
     scrollTop: number
     moved: boolean
   } | null>(null)
+  const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null)
   const didAutoCenterRef = useRef(false)
 
   const events = session.traceEvents || []
@@ -225,12 +229,19 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
     [events, session.createdAt, session.updatedAt]
   )
 
+  useEffect(() => {
+    const onResize = () => setIsCompactScreen(window.innerWidth < 640)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  const labelColW = isCompactScreen ? 156 : LABEL_COL_W
   const totalVirtualMs = Math.max(1500, projection.totalVirtualMs)
   const baseTimelineWidth = Math.max(780, Math.min(3400, (totalVirtualMs / 1000) * 52))
   const timelineWidth = Math.round(baseTimelineWidth * zoom)
   const usableWidth = Math.max(260, timelineWidth - TIMELINE_PAD_X * 2)
 
-  const diagramWidth = LABEL_COL_W + timelineWidth
+  const diagramWidth = labelColW + timelineWidth
   const diagramHeight = RULER_HEIGHT + Math.max(1, lanes.length) * LANE_HEIGHT + 28
 
   const worldWidth = WORLD_PAD_LEFT + diagramWidth + WORLD_PAD_RIGHT
@@ -410,6 +421,56 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
     }
   }
 
+  // Touch single-finger pan + two-finger pinch-to-zoom for Android tablets & phones
+  const handleCanvasTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const vp = viewportRef.current
+    if (!vp) return
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX
+      const dy = e.touches[0].clientY - e.touches[1].clientY
+      pinchStartRef.current = { dist: Math.hypot(dx, dy) || 1, zoom }
+      panStartRef.current = null
+    } else if (e.touches.length === 1) {
+      const target = e.target as HTMLElement
+      if (target.closest('button') || target.closest('[data-trace-interactive="true"]')) return
+      pinchStartRef.current = null
+      panStartRef.current = {
+        clientX: e.touches[0].clientX,
+        clientY: e.touches[0].clientY,
+        scrollLeft: vp.scrollLeft,
+        scrollTop: vp.scrollTop,
+        moved: false
+      }
+    }
+  }
+
+  const handleCanvasTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const vp = viewportRef.current
+    if (!vp) return
+    if (e.touches.length === 2 && pinchStartRef.current) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX
+      const dy = e.touches[0].clientY - e.touches[1].clientY
+      const dist = Math.hypot(dx, dy)
+      const factor = dist / Math.max(1, pinchStartRef.current.dist)
+      const nextZoom = Math.max(
+        0.25,
+        Math.min(4, Number((pinchStartRef.current.zoom * factor).toFixed(2)))
+      )
+      setZoom(nextZoom)
+    } else if (e.touches.length === 1 && panStartRef.current) {
+      const dx = e.touches[0].clientX - panStartRef.current.clientX
+      const dy = e.touches[0].clientY - panStartRef.current.clientY
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) panStartRef.current.moved = true
+      vp.scrollLeft = panStartRef.current.scrollLeft - dx
+      vp.scrollTop = panStartRef.current.scrollTop - dy
+    }
+  }
+
+  const handleCanvasTouchEnd = () => {
+    pinchStartRef.current = null
+    panStartRef.current = null
+  }
+
   // Selected event + fallback lookup against lane TimelineItems for legacy traces without embedded detail
   const selectedEvent = useMemo(
     () => events.find((e) => e.id === selectedEventId) || null,
@@ -510,33 +571,34 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
     <div className="flex-1 flex flex-col min-w-0 min-h-0 w-full bg-ag-sidebar p-2 pt-0.5 select-none overflow-hidden">
       {/* Outer Concentric Rounded Frame strictly bounded inside window */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 w-full rounded-[16px] bg-ag-bg border border-white/[0.08] overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-        {/* Fullscreen Top Bar */}
-        <header className="px-5 py-3 border-b border-white/[0.07] bg-[#111216]/90 flex items-center justify-between gap-3 shrink-0 flex-wrap">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Strict 3-Zone Non-Crowding Top Bar */}
+        <header className="px-3 sm:px-5 py-2 sm:py-3 border-b border-white/[0.07] bg-[#111216]/90 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 sm:gap-3 shrink-0">
+          {/* Left Zone */}
+          <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
             <button
               type="button"
               onClick={closeTraceView}
-              className="h-8 px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[12.5px] text-white flex items-center gap-1.5 transition shrink-0"
+              className="h-8 px-2.5 sm:px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[12px] sm:text-[12.5px] text-white flex items-center gap-1.5 transition shrink-0 whitespace-nowrap"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
               <span>{t(locale, 'settingsBack')}</span>
             </button>
+            <Activity className="w-4 h-4 shrink-0 text-ag-secondary hidden sm:block" />
+            <h1 className="text-[13.5px] sm:text-[14.5px] font-semibold text-white shrink-0 whitespace-nowrap">
+              {t(locale, 'traceTitle')}
+            </h1>
+          </div>
 
-            <div className="flex items-center gap-2 min-w-0">
-              {/* Default monochrome stroke color (Requirement #1) */}
-              <Activity className="w-4 h-4 shrink-0 text-ag-secondary" />
-              <h1 className="text-[14.5px] font-semibold text-white shrink-0">
-                {t(locale, 'traceTitle')}
-              </h1>
-              <span className="text-[12px] text-ag-muted truncate max-w-[260px]">
-                · {session.title}
-              </span>
+          {/* Center Zone */}
+          <div className="min-w-0 px-1">
+            <div className="text-[11.5px] sm:text-[12px] text-ag-muted truncate" title={session.title}>
+              {session.title}
             </div>
           </div>
 
-          {/* Zoom Controls & Reset Camera button (Item #11: idle-cut toggle removed) */}
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-[#16171d] border border-white/[0.08]">
+          {/* Right Zone: Zoom Controls & Reset Camera */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 whitespace-nowrap">
+            <div className="flex items-center gap-0.5 sm:gap-1 p-0.5 sm:p-1 rounded-xl bg-[#16171d] border border-white/[0.08] shrink-0">
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
@@ -545,7 +607,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
-              <span className="w-11 text-center text-[11.5px] tabular-nums text-white">
+              <span className="w-9 sm:w-11 text-center text-[11px] sm:text-[11.5px] tabular-nums text-white">
                 {Math.round(zoom * 100)}%
               </span>
               <button
@@ -561,17 +623,17 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
             <button
               type="button"
               onClick={() => resetCamera(true)}
-              className="h-8 px-2.5 rounded-xl bg-[#16171d] hover:bg-white/[0.1] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1.5 transition"
+              className="h-8 px-2 sm:px-2.5 rounded-xl bg-[#16171d] hover:bg-white/[0.1] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1.5 transition shrink-0 whitespace-nowrap"
               title={t(locale, 'traceResetCamera')}
             >
-              <LocateFixed className="w-3.5 h-3.5" />
-              <span>{t(locale, 'traceResetCamera')}</span>
+              <LocateFixed className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{t(locale, 'traceResetCamera')}</span>
             </button>
           </div>
         </header>
 
         {/* Legend Strip */}
-        <div className="px-5 py-2 border-b border-white/[0.06] bg-[#0e0f13] flex items-center gap-4 flex-wrap text-[11.5px] text-ag-secondary shrink-0">
+        <div className="px-3 sm:px-5 py-1.5 sm:py-2 border-b border-white/[0.06] bg-[#0e0f13] flex items-center gap-2.5 sm:gap-4 flex-wrap text-[10.5px] sm:text-[11.5px] text-ag-secondary shrink-0">
           <span className="inline-flex items-center gap-1.5">
             <svg width="12" height="16" viewBox="0 0 12 16" className="shrink-0">
               <line x1="6" y1="8" x2="6" y2="14" stroke="#22d3ee" strokeWidth="1.6" />
@@ -628,9 +690,13 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                 ref={viewportRef}
                 onMouseDown={handleCanvasMouseDown}
                 onWheel={handleCanvasWheel}
+                onTouchStart={handleCanvasTouchStart}
+                onTouchMove={handleCanvasTouchMove}
+                onTouchEnd={handleCanvasTouchEnd}
                 className={`w-full h-full overflow-auto ${
                   isPanning ? 'cursor-grabbing' : 'cursor-grab'
                 }`}
+                style={{ touchAction: 'none' }}
               >
                 <div
                   className="relative"
@@ -655,7 +721,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                     {/* Left Agent Lane Label Column */}
                     <div
                       className="absolute left-0 top-0 bottom-0 bg-[#13141b] border-r border-white/[0.08] z-10"
-                      style={{ width: `${LABEL_COL_W}px` }}
+                      style={{ width: `${labelColW}px` }}
                     >
                       <div
                         style={{ height: `${RULER_HEIGHT}px` }}
@@ -722,7 +788,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                               closeTraceView()
                             }}
                             title={locale === 'zh_CN' ? '跳转到该对话' : 'Inspect Conversation'}
-                            className="opacity-0 group-hover:opacity-100 p-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-ag-secondary hover:text-white transition shrink-0"
+                            className="opacity-80 sm:opacity-0 sm:group-hover:opacity-100 p-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-ag-secondary hover:text-white transition shrink-0"
                           >
                             <ExternalLink className="w-3 h-3" />
                           </button>
@@ -735,7 +801,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                       width={timelineWidth}
                       height={diagramHeight}
                       className="block absolute top-0"
-                      style={{ left: `${LABEL_COL_W}px` }}
+                      style={{ left: `${labelColW}px` }}
                       onClick={() => {
                         if (!panStartRef.current?.moved) setSelectedEventId(null)
                       }}

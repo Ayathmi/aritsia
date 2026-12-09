@@ -6,8 +6,17 @@ release/
 python-runtime/
 resources/python-runtime.zip
 resources/python-runtime-mac.tar.gz
+resources/python-runtime-linux.tar.gz
 *.log
 *.tsbuildinfo
 .DS_Store
 Thumbs.db
 tmp/
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/web/
+__pycache__/
+*.pyc

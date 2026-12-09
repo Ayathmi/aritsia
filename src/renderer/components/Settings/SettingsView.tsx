@@ -34,11 +34,13 @@ import type {
   TextApiType
 } from '@shared/types'
 import {
+  autoPopulateModelProfiles,
   CONTEXT_LENGTH_PRESETS,
   getDefaultImageBaseUrl,
   isImageModelId,
   MAX_OUTPUT_PRESETS,
   OFFICIAL_BAILIAN_BASE_URL,
+  OFFICIAL_GEMINI_BASE_URL,
   OFFICIAL_OPENAI_BASE_URL,
   OFFICIAL_SCNET_BASE_URL,
   OFFICIAL_VOLCENGINE_BASE_URL,
@@ -61,6 +63,7 @@ const PROVIDER_PRESETS: Array<{
   imageApiType: ImageApiType
   useCustomBaseUrl: boolean
   customBaseUrl: string
+  defaultModels?: ProviderModelEntry[]
 }> = [
   {
     label: 'OpenAI',
@@ -69,6 +72,19 @@ const PROVIDER_PRESETS: Array<{
     imageApiType: 'images',
     useCustomBaseUrl: false,
     customBaseUrl: OFFICIAL_OPENAI_BASE_URL
+  },
+  {
+    label: 'Gemini / Nano Banana',
+    name: 'Google Gemini (Nano Banana)',
+    textApiType: 'chat_completions',
+    imageApiType: 'gemini',
+    useCustomBaseUrl: true,
+    customBaseUrl: OFFICIAL_GEMINI_BASE_URL,
+    defaultModels: [
+      { id: 'gemini-2.5-flash-image', enabled: true, kind: 'image' },
+      { id: 'gemini-3-pro-image-preview', enabled: true, kind: 'image' },
+      { id: 'gemini-3.1-flash-image-preview', enabled: true, kind: 'image' }
+    ]
   },
   {
     label: 'Volcengine',
@@ -200,6 +216,7 @@ export const SettingsView: React.FC = () => {
 
   if (!settings) return null
   const locale = localeDraft || settings.locale
+  const isAndroid = window.aritsia.platform === 'android'
   const pathSep = window.aritsia.platform === 'win32' ? '\\' : '/'
   const defaultPlatformShell = getDefaultMcpShell(window.aritsia.platform)
 
@@ -238,9 +255,9 @@ export const SettingsView: React.FC = () => {
       customBaseUrl: preset ? preset.customBaseUrl : '',
       textApiType: preset ? preset.textApiType : 'responses',
       imageApiType: preset ? preset.imageApiType : 'images',
-      enableTextModels: true,
+      enableTextModels: preset?.imageApiType === 'gemini' ? false : true,
       enableImageModels: true,
-      models: []
+      models: preset?.defaultModels ? structuredClone(preset.defaultModels) : []
     }
     setProviders((prev) => [...prev, next])
     setSelectedProviderId(id)
@@ -288,6 +305,8 @@ export const SettingsView: React.FC = () => {
         }
         return { ...cur, models: Array.from(existingMap.values()) }
       })
+      // Best-effort auto-fill 2024+ known text model context lengths (leaves unknown models blank)
+      setModelProfiles((prev) => autoPopulateModelProfiles(allIds, prev))
       const imgCount = allIds.filter((id) => isImageModelId(id)).length
       setFetchInfo({
         kind: 'ok',
@@ -318,6 +337,9 @@ export const SettingsView: React.FC = () => {
         models: [{ id, enabled: true, kind: newModelKind }, ...cur.models]
       }
     })
+    if (newModelKind !== 'image') {
+      setModelProfiles((prev) => autoPopulateModelProfiles([id], prev))
+    }
     setNewModelId('')
   }
 
@@ -495,7 +517,7 @@ export const SettingsView: React.FC = () => {
     }
   }
 
-  const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
+  const allTabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'defaults', label: t(locale, 'settingsTabApi'), icon: <Sparkles className="w-4 h-4" /> },
     { id: 'providers', label: t(locale, 'settingsTabModels'), icon: <Server className="w-4 h-4" /> },
     { id: 'mcp', label: t(locale, 'settingsTabMcp'), icon: <Plug className="w-4 h-4" /> },
@@ -503,13 +525,16 @@ export const SettingsView: React.FC = () => {
     { id: 'editor', label: t(locale, 'settingsTabEditor'), icon: <Sliders className="w-4 h-4" /> },
     { id: 'runtime', label: t(locale, 'settingsTabRuntime'), icon: <Terminal className="w-4 h-4" /> }
   ]
+  const tabs = isAndroid
+    ? allTabs.filter((tb) => tb.id !== 'mcp' && tb.id !== 'storage')
+    : allTabs
 
   return (
-    /* Flat shell matching main interface: flat sidebar on matte charcoal + single main page rounded rectangle */
-    <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden bg-ag-sidebar animate-ag-fade-up">
-      {/* Left Flat Navigation Sidebar (no panel card box) */}
-      <aside className="w-[232px] shrink-0 flex flex-col bg-ag-sidebar px-3 pt-2 pb-3 select-none">
-        <div className="flex items-center gap-2 px-1 pb-4">
+    /* Flat shell matching main interface: responsive top bar on phone, left sidebar on tablet/desktop */
+    <div className="flex-1 flex flex-col md:flex-row min-w-0 min-h-0 overflow-hidden bg-ag-sidebar animate-ag-fade-up">
+      {/* Left Flat Navigation Sidebar (Desktop/Tablet) / Top Bar (Mobile) */}
+      <aside className="w-full md:w-[232px] shrink-0 flex flex-col bg-ag-sidebar px-3 pt-2 pb-2 md:pb-3 select-none">
+        <div className="flex items-center gap-2 px-1 pb-2 md:pb-4">
           <button
             type="button"
             onClick={handleBackAndAutoSave}
@@ -524,13 +549,13 @@ export const SettingsView: React.FC = () => {
           </span>
         </div>
 
-        <nav className="space-y-1 flex-1 overflow-y-auto">
+        <nav className="flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto no-scrollbar md:flex-1 pb-1 md:pb-0">
           {tabs.map((tb) => (
             <button
               key={tb.id}
               type="button"
               onClick={() => setTab(tb.id)}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13px] transition ${
+              className={`shrink-0 md:w-full flex items-center gap-2 md:gap-2.5 px-3 py-1.5 md:py-2 rounded-[10px] text-[12.5px] md:text-[13px] transition whitespace-nowrap ${
                 tab === tb.id
                   ? 'bg-white/[0.1] text-white font-medium'
                   : 'text-ag-secondary hover:text-white hover:bg-white/[0.05]'
@@ -544,9 +569,9 @@ export const SettingsView: React.FC = () => {
       </aside>
 
       {/* Right: Single Main Page Rounded Rectangle — all inner sections flattened with generous whitespace */}
-      <div className="flex-1 flex min-w-0 min-h-0 pr-2 pb-2 pt-0.5 pl-0.5">
+      <div className="flex-1 flex min-w-0 min-h-0 px-1.5 pb-1.5 md:pr-2 md:pb-2 pt-0.5 md:pl-0.5">
         <main className="flex-1 flex flex-col min-w-0 min-h-0 rounded-[16px] bg-ag-bg border border-white/[0.08] overflow-y-auto shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-          <div className="max-w-[840px] w-full mx-auto px-8 py-8 space-y-10">
+          <div className="max-w-[840px] w-full mx-auto px-4 md:px-8 py-5 md:py-8 space-y-10">
             {/* TAB 1: 默认模型 */}
             {tab === 'defaults' && (
               <>
@@ -677,18 +702,20 @@ export const SettingsView: React.FC = () => {
                 </section>
 
                 <section className="space-y-6">
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="space-y-1">
-                      <div className="text-[13.5px] font-medium text-white">
-                        {t(locale, 'autoMergePsdToggle')}
+                  {!isAndroid && (
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="text-[13.5px] font-medium text-white">
+                          {t(locale, 'autoMergePsdToggle')}
+                        </div>
+                        <p className="text-[12px] text-ag-muted">{t(locale, 'autoMergePsdDesc')}</p>
                       </div>
-                      <p className="text-[12px] text-ag-muted">{t(locale, 'autoMergePsdDesc')}</p>
+                      <ToggleSwitch
+                        checked={autoMergePsdInAutoMode}
+                        onChange={setAutoMergePsdInAutoMode}
+                      />
                     </div>
-                    <ToggleSwitch
-                      checked={autoMergePsdInAutoMode}
-                      onChange={setAutoMergePsdInAutoMode}
-                    />
-                  </div>
+                  )}
 
                   <div className="space-y-3 pt-2">
                     <div className="flex items-center justify-between gap-4">
@@ -711,7 +738,7 @@ export const SettingsView: React.FC = () => {
                           max={99}
                           step={5}
                           size="sm"
-                          onChange={setCompactionThresholdPercent}
+                          onChange={(val) => setCompactionThresholdPercent(val ?? 90)}
                           className="w-[104px]"
                         />
                       </div>
@@ -888,6 +915,7 @@ export const SettingsView: React.FC = () => {
                               <option value="volcengine">{t(locale, 'apiTypeVolcengine')}</option>
                               <option value="bailian">{t(locale, 'apiTypeBailian')}</option>
                               <option value="scnet">{t(locale, 'apiTypeScnet')}</option>
+                              <option value="gemini">{t(locale, 'apiTypeGemini')}</option>
                             </select>
                           )}
                         </div>
@@ -1116,12 +1144,15 @@ export const SettingsView: React.FC = () => {
                                         </label>
                                         <NumberInput
                                           value={profile.contextLength}
+                                          allowEmpty
+                                          placeholder={t(locale, 'contextLengthPlaceholder')}
                                           min={1024}
                                           step={4096}
                                           onChange={(val) =>
                                             updateModelProfileById(entry.id, (p) => ({
                                               ...p,
-                                              contextLength: Math.max(1024, val || 128_000)
+                                              contextLength:
+                                                val !== undefined ? Math.max(1024, val) : undefined
                                             }))
                                           }
                                           className="w-full"
@@ -1160,7 +1191,7 @@ export const SettingsView: React.FC = () => {
                                           onChange={(val) =>
                                             updateModelProfileById(entry.id, (p) => ({
                                               ...p,
-                                              maxOutputTokens: Math.max(256, val || 16_384)
+                                              maxOutputTokens: Math.max(256, val ?? 16_384)
                                             }))
                                           }
                                           className="w-full"
@@ -1783,8 +1814,8 @@ export const SettingsView: React.FC = () => {
               </>
             )}
 
-            {/* TAB 4: 存储与路径 */}
-            {tab === 'storage' && (
+            {/* TAB 4: 存储与路径 (Desktop only) */}
+            {tab === 'storage' && !isAndroid && (
               <section className="space-y-4">
                 <h2 className="text-[14px] font-medium text-white">
                   {t(locale, 'storageLocationLabel')}
@@ -1801,21 +1832,23 @@ export const SettingsView: React.FC = () => {
                     type="text"
                     readOnly
                     value={settings.storageRoot}
-                    className="flex-1 px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white font-mono"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white font-mono"
                   />
-                  <button
-                    type="button"
-                    disabled={migrating}
-                    onClick={handleChangeStorage}
-                    className="px-3.5 py-2 rounded-[10px] bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90 disabled:opacity-50 flex items-center gap-1.5 shrink-0"
-                  >
-                    {migrating ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <FolderOpen className="w-3.5 h-3.5" />
-                    )}
-                    <span>{t(locale, 'storageChangeBtn')}</span>
-                  </button>
+                  {!isAndroid && (
+                    <button
+                      type="button"
+                      disabled={migrating}
+                      onClick={handleChangeStorage}
+                      className="px-3.5 py-2 rounded-[10px] bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90 disabled:opacity-50 flex items-center gap-1.5 shrink-0"
+                    >
+                      {migrating ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FolderOpen className="w-3.5 h-3.5" />
+                      )}
+                      <span>{t(locale, 'storageChangeBtn')}</span>
+                    </button>
+                  )}
                 </div>
 
                 {migrateMsg && (
@@ -1880,10 +1913,12 @@ export const SettingsView: React.FC = () => {
                     <span>{t(locale, 'psdApplyStyles')}</span>
                     <ToggleSwitch checked={applyStylesDefault} onChange={setApplyStylesDefault} />
                   </div>
-                  <div className="flex items-center justify-between text-[13.5px] text-white">
-                    <span>{t(locale, 'minimizeToTrayLabel')}</span>
-                    <ToggleSwitch checked={minimizeToTray} onChange={setMinimizeToTray} />
-                  </div>
+                  {!isAndroid && (
+                    <div className="flex items-center justify-between text-[13.5px] text-white">
+                      <span>{t(locale, 'minimizeToTrayLabel')}</span>
+                      <ToggleSwitch checked={minimizeToTray} onChange={setMinimizeToTray} />
+                    </div>
+                  )}
                   <div className="flex items-center justify-between text-[13.5px] text-white">
                     <span>{t(locale, 'enableNotificationsLabel')}</span>
                     <ToggleSwitch

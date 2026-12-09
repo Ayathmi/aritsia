@@ -17,6 +17,7 @@ import type {
 } from '@shared/types'
 import {
   getDefaultImageBaseUrl,
+  isOfficeDocFile,
   normalizeBaseUrl,
   OFFICIAL_OPENAI_BASE_URL,
   resolveModelProfile
@@ -26,6 +27,16 @@ import {
   getChatCompletionsTools,
   getResponsesApiTools
 } from '@shared/agent-tools'
+import {
+  extractGeminiBlockReason,
+  extractRawImageCandidates,
+  isGeminiApiUrlOrKey,
+  parseBase64ImageData,
+  parseImageSseEvent,
+  sizeToGeminiImageConfig,
+  stripGeminiModelPrefix,
+  supportsGptImageStreaming
+} from '@shared/image-response'
 import { estimateTimelineTokens, pruneHistoryForPrompt } from './compaction'
 import { withAutoRetry } from './retry'
 
@@ -111,12 +122,17 @@ export async function fetchOpenAIModels(
     throw new Error('API key is empty')
   }
 
+  const isGemini = isGeminiApiUrlOrKey(baseUrl, key)
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (isGemini) {
+    headers['x-goog-api-key'] = key
+  } else {
+    headers.Authorization = `Bearer ${key}`
+  }
+
   const res = await fetch(`${baseUrl}/models`, {
     method: 'GET',
-    headers: {
-      Authorization: `Bearer ${key}`,
-      'Content-Type': 'application/json'
-    }
+    headers
   })
 
   if (!res.ok) {
@@ -136,10 +152,10 @@ export async function fetchOpenAIModels(
         : []
   const ids = rawList
     .map((m) => {
-      if (typeof m === 'string') return m
+      if (typeof m === 'string') return stripGeminiModelPrefix(m)
       if (m && typeof m === 'object') {
         const obj = m as Record<string, unknown>
-        return String(obj.id || obj.model || obj.name || '')
+        return stripGeminiModelPrefix(String(obj.id || obj.model || obj.name || ''))
       }
       return ''
     })
@@ -200,13 +216,30 @@ export function resolveEffectiveImageConfig(settings: AppSettings, providerId?: 
 }
 
 /**
- * PSD container attachments are strictly local-only (used for local layer extraction and Merge-to-PSD)
- * and are NEVER transmitted to remote text or image models. Extracted `psd_layer` PNGs ARE sent.
+ * PSD container and raw Office document binaries are strictly local-only for image uploads
+ * (PSD is used for layer extraction / Merge-to-PSD; Office docs inject parsed text context into text models
+ * and are never uploaded as raw binary images). Extracted `psd_layer` PNGs and rendered screenshots ARE sent.
  */
 export function isLocalOnlyAttachment(att: AttachmentItem): boolean {
-  if (att.kind === 'psd') return true
+  if (att.kind === 'psd' || att.kind === 'office') return true
   const target = att.selection?.extractedPath || att.path
-  return Boolean(target && path.extname(target).toLowerCase() === '.psd')
+  if (!target) return false
+  return path.extname(target).toLowerCase() === '.psd' || isOfficeDocFile(target)
+}
+
+export function buildOfficeAttachmentContextText(attachments?: AttachmentItem[]): string {
+  if (!attachments || attachments.length === 0) return ''
+  const blocks: string[] = []
+  for (const att of attachments) {
+    if (att.kind !== 'office' || !att.officeInfo) continue
+    const info = att.officeInfo
+    const unitLabel =
+      info.category === 'excel' ? 'sheet(s)' : info.category === 'powerpoint' ? 'slide(s)' : 'page(s)'
+    const header = `[Attached Office Document: ${att.name} (${info.format.toUpperCase()}, ${info.pageCount} ${unitLabel}, path: ${att.sourcePath})]`
+    const body = (info.summaryText || '').trim().slice(0, 12_000)
+    blocks.push(body ? `${header}\n${body}` : header)
+  }
+  return blocks.join('\n\n')
 }
 
 export function getSendableAttachmentPaths(attachments?: AttachmentItem[]): string[] {
@@ -373,8 +406,10 @@ async function executeResponsesTextStream(
       })
     } else if (item.role === 'user' && item.mode === 'text') {
       const content: Array<Record<string, unknown>> = []
-      if (item.content.trim()) {
-        content.push({ type: 'input_text', text: item.content })
+      const officeContext = buildOfficeAttachmentContextText(item.attachments)
+      const combinedText = [item.content.trim(), officeContext].filter(Boolean).join('\n\n')
+      if (combinedText) {
+        content.push({ type: 'input_text', text: combinedText })
       }
       for (const imgPath of getSendableAttachmentPaths(item.attachments)) {
         content.push({
@@ -855,14 +890,16 @@ async function executeChatCompletionsStream(
       messages.push({ role: 'system', content: item.content })
     } else if (item.role === 'user' && item.mode === 'text') {
       const imgPaths = getSendableAttachmentPaths(item.attachments)
+      const officeContext = buildOfficeAttachmentContextText(item.attachments)
+      const combinedText = [item.content.trim(), officeContext].filter(Boolean).join('\n\n')
       if (imgPaths.length === 0) {
-        if (item.content.trim()) {
-          messages.push({ role: 'user', content: item.content })
+        if (combinedText) {
+          messages.push({ role: 'user', content: combinedText })
         }
       } else {
         const parts: Array<Record<string, unknown>> = []
-        if (item.content.trim()) {
-          parts.push({ type: 'text', text: item.content })
+        if (combinedText) {
+          parts.push({ type: 'text', text: combinedText })
         }
         for (const p of imgPaths) {
           parts.push({
@@ -1220,13 +1257,18 @@ async function executeChatCompletionsStream(
   }
 }
 
-function saveBase64Image(b64: string, destDir: string, prefix = 'gen'): string {
+function saveBase64Image(
+  b64: string,
+  destDir: string,
+  prefix = 'gen',
+  fallbackMime?: string
+): string {
   fs.mkdirSync(destDir, { recursive: true })
-  const raw = b64.includes(',') ? b64.split(',')[1] : b64
-  const buf = Buffer.from(raw, 'base64')
+  const parsed = parseBase64ImageData(b64, fallbackMime)
+  const buf = Buffer.from(parsed.base64, 'base64')
   const filePath = path.join(
     destDir,
-    `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.png`
+    `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${parsed.ext}`
   )
   fs.writeFileSync(filePath, buf)
   return filePath
@@ -1283,6 +1325,8 @@ export async function runImageGenerationWithRetry(
           return await executeBailianImageGeneration(req, cfg.baseUrl, cfg.apiKey)
         case 'scnet':
           return await executeScnetImageGeneration(req, cfg.baseUrl, cfg.apiKey)
+        case 'gemini':
+          return await executeGeminiImageGeneration(req, cfg.baseUrl, cfg.apiKey)
         case 'images':
         default:
           return await executeImagesApiGeneration(req, cfg.baseUrl, cfg.apiKey)
@@ -1315,36 +1359,46 @@ async function executeImagesApiGeneration(
   const { params, generatedDir, signal } = req
   const validAttachments = (params.attachments || []).filter((att) => {
     if (isLocalOnlyAttachment(att)) return false
-    const p = att.selection?.submissionMode === 'inpaint_mask' ? att.path : att.selection?.extractedPath || att.path
+    const p =
+      att.selection?.submissionMode === 'inpaint_mask'
+        ? att.path
+        : att.selection?.extractedPath || att.path
     return p && fs.existsSync(p)
   })
 
-  let res: Response
+  const wantStreaming = supportsGptImageStreaming(params.model)
 
-  if (validAttachments.length === 0) {
-    // Text-to-image via /v1/images/generations
-    const body: Record<string, unknown> = {
-      model: params.model,
-      prompt: params.prompt,
-      n: Math.max(1, Math.min(10, params.n || 1))
-    }
-    if (params.size && params.size !== 'auto') body.size = params.size
-    if (params.quality && params.quality !== 'auto') body.quality = params.quality
-    if (params.background && params.background !== 'auto') body.background = params.background
-    if (params.model.toLowerCase().includes('gpt-image')) {
-      body.output_format = 'png'
+  const sendRequest = async (withStream: boolean): Promise<Response> => {
+    if (validAttachments.length === 0) {
+      // Text-to-image via /v1/images/generations
+      const body: Record<string, unknown> = {
+        model: params.model,
+        prompt: params.prompt,
+        n: Math.max(1, Math.min(10, params.n || 1))
+      }
+      if (params.size && params.size !== 'auto') body.size = params.size
+      if (params.quality && params.quality !== 'auto') body.quality = params.quality
+      if (params.background && params.background !== 'auto') body.background = params.background
+      if (wantStreaming) {
+        body.output_format = 'png'
+        if (withStream) {
+          body.stream = true
+          body.partial_images = 2
+        }
+      }
+
+      return fetch(`${baseUrl}/images/generations`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          ...(withStream ? { Accept: 'text/event-stream, application/json' } : {})
+        },
+        body: JSON.stringify(body),
+        signal
+      })
     }
 
-    res = await fetch(`${baseUrl}/images/generations`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body),
-      signal
-    })
-  } else {
     // Image-to-image / selection-extract / inpaint edit via /v1/images/edits (multipart/form-data)
     const form = new FormData()
     form.append('model', params.model)
@@ -1354,8 +1408,12 @@ async function executeImagesApiGeneration(
     if (params.quality && params.quality !== 'auto') form.append('quality', params.quality)
     if (params.background && params.background !== 'auto') form.append('background', params.background)
     if (params.inputFidelity) form.append('input_fidelity', params.inputFidelity)
-    if (params.model.toLowerCase().includes('gpt-image')) {
+    if (wantStreaming) {
       form.append('output_format', 'png')
+      if (withStream) {
+        form.append('stream', 'true')
+        form.append('partial_images', '2')
+      }
     }
 
     const useArrayField = validAttachments.length > 1
@@ -1369,56 +1427,93 @@ async function executeImagesApiGeneration(
       const blob = new Blob([buf], { type: mime })
       form.append(useArrayField ? 'image[]' : 'image', blob, path.basename(imgPath))
 
-      if (isInpaint && !maskAttached && att.selection?.inpaintMaskPath && fs.existsSync(att.selection.inpaintMaskPath)) {
+      if (
+        isInpaint &&
+        !maskAttached &&
+        att.selection?.inpaintMaskPath &&
+        fs.existsSync(att.selection.inpaintMaskPath)
+      ) {
         const maskBuf = fs.readFileSync(att.selection.inpaintMaskPath)
         form.append('mask', new Blob([maskBuf], { type: 'image/png' }), 'mask.png')
         maskAttached = true
       }
     }
 
-    res = await fetch(`${baseUrl}/images/edits`, {
+    return fetch(`${baseUrl}/images/edits`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${apiKey}`
+        Authorization: `Bearer ${apiKey}`,
+        ...(withStream ? { Accept: 'text/event-stream, application/json' } : {})
       },
       body: form,
       signal
     })
   }
 
+  let res = await sendRequest(wantStreaming)
+
+  // Graceful fallback when a third-party OpenAI-compatible proxy rejects stream/partial_images with 400/422
+  if (wantStreaming && !res.ok && (res.status === 400 || res.status === 422)) {
+    res = await sendRequest(false)
+  }
+
   if (!res.ok) {
     throw new Error(await parseErrorResponse(res))
   }
 
-  const json = (await res.json()) as {
-    data?: Array<{ b64_json?: string; url?: string; revised_prompt?: string }>
-  }
-
-  const items = json.data || []
-  if (items.length === 0) {
-    throw new Error('Image API returned no images')
-  }
-
-  const out: GeneratedImageItem[] = []
-  for (let i = 0; i < items.length; i++) {
-    const entry = items[i]
-    let savedPath: string
-    if (entry.b64_json) {
-      savedPath = saveBase64Image(entry.b64_json, generatedDir, 'gen')
-    } else if (entry.url) {
-      savedPath = await downloadImageToFile(entry.url, generatedDir, signal)
-    } else {
-      continue
+  const contentType = (res.headers.get('content-type') || '').toLowerCase()
+  if (contentType.includes('text/event-stream') && res.body) {
+    const out: GeneratedImageItem[] = []
+    for await (const sse of iterateSseEvents(res.body, signal)) {
+      if (sse.data === '[DONE]') break
+      let ev: Record<string, unknown>
+      try {
+        ev = JSON.parse(sse.data)
+      } catch {
+        continue
+      }
+      const parsed = parseImageSseEvent(ev, sse.event)
+      if (parsed.kind === 'error') {
+        throw new Error(parsed.message)
+      }
+      if (parsed.kind === 'partial') {
+        const partialPath = saveBase64Image(parsed.b64, generatedDir, 'partial', parsed.mimeType)
+        req.emit({
+          requestId: req.requestId,
+          sessionId: req.sessionId,
+          itemId: req.itemId,
+          type: 'partial_image',
+          imagePath: partialPath,
+          partialIndex: parsed.partialIndex
+        })
+      } else if (parsed.kind === 'completed') {
+        for (const c of parsed.candidates) {
+          let savedPath: string | null = null
+          if (c.b64) {
+            savedPath = saveBase64Image(c.b64, generatedDir, 'gen', c.mimeType)
+          } else if (c.url) {
+            savedPath = await downloadImageToFile(c.url, generatedDir, signal)
+          }
+          if (savedPath) {
+            out.push({
+              id: `img_${Date.now()}_${out.length}_${Math.random().toString(36).slice(2, 6)}`,
+              path: savedPath,
+              revisedPrompt: c.revisedPrompt
+            })
+          }
+        }
+      }
     }
-    out.push({
-      id: `img_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-      path: savedPath,
-      revisedPrompt: entry.revised_prompt
-    })
+    if (out.length === 0) {
+      throw new Error('Image streaming API completed without returning final image data')
+    }
+    return out
   }
 
+  const json = (await res.json()) as Record<string, unknown>
+  const out = await extractImagesFromGenericResponse(json, generatedDir, signal)
   if (out.length === 0) {
-    throw new Error('Image API response did not include b64_json or url')
+    throw new Error('Image API response did not include base64 or image url')
   }
   return out
 }
@@ -1451,7 +1546,7 @@ async function executeResponsesImageGeneration(
 
   const toolConfig: Record<string, unknown> = {
     type: 'image_generation',
-    partial_images: 1
+    partial_images: 2
   }
   if (params.size && params.size !== 'auto') toolConfig.size = params.size
   if (params.quality && params.quality !== 'auto') toolConfig.quality = params.quality
@@ -1495,33 +1590,30 @@ async function executeResponsesImageGeneration(
     } catch {
       continue
     }
-    const evType = String(ev.type || sse.event || '')
-
-    if (evType === 'response.image_generation_call.partial_image' && typeof ev.partial_image_b64 === 'string') {
-      const partialPath = saveBase64Image(ev.partial_image_b64, generatedDir, 'partial')
+    const parsed = parseImageSseEvent(ev, sse.event)
+    if (parsed.kind === 'partial') {
+      const partialPath = saveBase64Image(parsed.b64, generatedDir, 'partial', parsed.mimeType)
       req.emit({
         requestId: req.requestId,
         sessionId: req.sessionId,
         itemId: req.itemId,
         type: 'partial_image',
-        imagePath: partialPath
+        imagePath: partialPath,
+        partialIndex: parsed.partialIndex
       })
-    } else if (evType === 'response.output_item.done') {
-      const item = ev.item as Record<string, unknown> | undefined
-      if (item?.type === 'image_generation_call' && typeof item.result === 'string') {
-        const savedPath = saveBase64Image(item.result, generatedDir, 'gen')
-        results.push({
-          id: `img_${Date.now()}_${results.length}_${Math.random().toString(36).slice(2, 6)}`,
-          path: savedPath,
-          revisedPrompt: item.revised_prompt ? String(item.revised_prompt) : undefined
-        })
+    } else if (parsed.kind === 'completed') {
+      for (const c of parsed.candidates) {
+        if (c.b64) {
+          const savedPath = saveBase64Image(c.b64, generatedDir, 'gen', c.mimeType)
+          results.push({
+            id: `img_${Date.now()}_${results.length}_${Math.random().toString(36).slice(2, 6)}`,
+            path: savedPath,
+            revisedPrompt: c.revisedPrompt
+          })
+        }
       }
-    } else if (evType === 'response.failed' || evType === 'error') {
-      const errObj = (ev.error || (ev.response as Record<string, unknown> | undefined)?.error || {}) as Record<
-        string,
-        unknown
-      >
-      throw new Error(String(errObj.message || 'Responses API image generation failed'))
+    } else if (parsed.kind === 'error') {
+      throw new Error(parsed.message)
     }
   }
 
@@ -1569,65 +1661,16 @@ async function extractImagesFromGenericResponse(
   generatedDir: string,
   signal?: AbortSignal
 ): Promise<GeneratedImageItem[]> {
-  const candidates: Array<{ url?: string; b64?: string; revisedPrompt?: string }> = []
-
-  // 1. OpenAI / Volcengine style: { data: [{ url, b64_json, revised_prompt }] }
-  if (Array.isArray(json.data)) {
-    for (const item of json.data as Array<Record<string, unknown>>) {
-      if (!item || typeof item !== 'object') continue
-      candidates.push({
-        url: typeof item.url === 'string' ? item.url : undefined,
-        b64: typeof item.b64_json === 'string' ? item.b64_json : undefined,
-        revisedPrompt: typeof item.revised_prompt === 'string' ? item.revised_prompt : undefined
-      })
-    }
-  }
-
-  // 2. DashScope / SCNet style: { output: { results, choices, image_url } }
-  const output = json.output as Record<string, unknown> | undefined
-  if (output && typeof output === 'object') {
-    if (Array.isArray(output.results)) {
-      for (const r of output.results as Array<Record<string, unknown>>) {
-        if (!r || typeof r !== 'object') continue
-        candidates.push({
-          url: typeof r.url === 'string' ? r.url : typeof r.image_url === 'string' ? r.image_url : undefined,
-          b64: typeof r.b64_json === 'string' ? r.b64_json : typeof r.b64 === 'string' ? r.b64 : undefined,
-          revisedPrompt: typeof r.actual_prompt === 'string' ? r.actual_prompt : undefined
-        })
-      }
-    }
-    if (Array.isArray(output.choices)) {
-      for (const ch of output.choices as Array<Record<string, unknown>>) {
-        const msg = ch?.message as Record<string, unknown> | undefined
-        const content = msg?.content
-        if (Array.isArray(content)) {
-          for (const part of content as Array<Record<string, unknown>>) {
-            if (typeof part?.image === 'string') {
-              candidates.push({ url: part.image })
-            } else if (typeof part?.image_url === 'string') {
-              candidates.push({ url: part.image_url })
-            }
-          }
-        }
-      }
-    }
-    if (typeof output.image_url === 'string') {
-      candidates.push({ url: output.image_url })
-    }
-    if (typeof output.url === 'string') {
-      candidates.push({ url: output.url })
-    }
-  }
-
+  const candidates = extractRawImageCandidates(json)
   const saved: GeneratedImageItem[] = []
   for (let i = 0; i < candidates.length; i++) {
     const c = candidates[i]
     let savedPath: string | null = null
     if (c.b64) {
-      savedPath = saveBase64Image(c.b64, generatedDir, 'gen')
+      savedPath = saveBase64Image(c.b64, generatedDir, 'gen', c.mimeType)
     } else if (c.url) {
       if (c.url.startsWith('data:')) {
-        savedPath = saveBase64Image(c.url, generatedDir, 'gen')
+        savedPath = saveBase64Image(c.url, generatedDir, 'gen', c.mimeType)
       } else {
         savedPath = await downloadImageToFile(c.url, generatedDir, signal)
       }
@@ -1641,6 +1684,119 @@ async function extractImagesFromGenericResponse(
     }
   }
   return saved
+}
+
+/**
+ * Google Gemini / Nano Banana Native Image Generation & Editing:
+ * POST {baseUrl}/models/{model}:generateContent
+ * Auth header: x-goog-api-key (plus optional Authorization Bearer on custom proxies)
+ * Supports reference image attachments via inlineData, aspectRatio / imageSize imageConfig,
+ * and base64 inlineData / inline_data response extraction.
+ */
+async function executeGeminiImageGeneration(
+  req: GenerateImagesParams,
+  baseUrl: string,
+  apiKey: string
+): Promise<GeneratedImageItem[]> {
+  const { params, generatedDir, signal } = req
+  const cleanModel = stripGeminiModelPrefix(params.model) || 'gemini-2.5-flash-image'
+  const endpoint = `${baseUrl}/models/${encodeURIComponent(cleanModel)}:generateContent`
+  const targetCount = Math.max(1, Math.min(10, params.n || 1))
+
+  const parts: Array<Record<string, unknown>> = []
+  if (params.prompt.trim()) {
+    parts.push({ text: params.prompt })
+  }
+
+  for (const att of params.attachments || []) {
+    if (isLocalOnlyAttachment(att)) continue
+    const imgPath =
+      att.selection?.submissionMode === 'inpaint_mask'
+        ? att.path
+        : att.selection?.extractedPath || att.path
+    if (imgPath && fs.existsSync(imgPath)) {
+      const buf = fs.readFileSync(imgPath)
+      parts.push({
+        inlineData: {
+          mimeType: guessMimeType(imgPath),
+          data: buf.toString('base64')
+        }
+      })
+    }
+  }
+
+  const imgCfg = sizeToGeminiImageConfig(params.size, params.quality, cleanModel)
+  const isOfficialGoogle = baseUrl.toLowerCase().includes('generativelanguage.googleapis.com')
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-goog-api-key': apiKey
+  }
+  if (!isOfficialGoogle) {
+    headers.Authorization = `Bearer ${apiKey}`
+  }
+
+  const out: GeneratedImageItem[] = []
+  let guard = 0
+  while (out.length < targetCount && guard < targetCount) {
+    guard++
+    const buildBody = (includeImageSize: boolean) => {
+      const generationConfig: Record<string, unknown> = {
+        responseModalities: ['TEXT', 'IMAGE']
+      }
+      const nextImgCfg: Record<string, string> = {}
+      if (imgCfg.aspectRatio) nextImgCfg.aspectRatio = imgCfg.aspectRatio
+      if (includeImageSize && imgCfg.imageSize) nextImgCfg.imageSize = imgCfg.imageSize
+      if (Object.keys(nextImgCfg).length > 0) {
+        generationConfig.imageConfig = nextImgCfg
+      }
+      return {
+        contents: [{ role: 'user', parts }],
+        generationConfig
+      }
+    }
+
+    let res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(buildBody(Boolean(imgCfg.imageSize))),
+      signal
+    })
+
+    // Some Nano Banana / Gemini models reject imageConfig.imageSize with 400 -> retry with aspectRatio only
+    if (!res.ok && res.status === 400 && imgCfg.imageSize) {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(buildBody(false)),
+        signal
+      })
+    }
+
+    if (!res.ok) {
+      throw new Error(await parseErrorResponse(res))
+    }
+
+    const json = (await res.json()) as Record<string, unknown>
+    const batch = await extractImagesFromGenericResponse(json, generatedDir, signal)
+    if (batch.length === 0) {
+      const blocked = extractGeminiBlockReason(json)
+      throw new Error(blocked || 'Google Gemini / Nano Banana returned no image data')
+    }
+    out.push(...batch)
+
+    if (out.length < targetCount && batch[0]?.path) {
+      req.emit({
+        requestId: req.requestId,
+        sessionId: req.sessionId,
+        itemId: req.itemId,
+        type: 'partial_image',
+        imagePath: batch[0].path,
+        partialIndex: out.length
+      })
+    }
+  }
+
+  return out.slice(0, targetCount)
 }
 
 /**

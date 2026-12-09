@@ -67,7 +67,12 @@ $Requirements = @(
     "numpy>=2.0.0",
     "scipy>=1.14.0",
     "aggdraw>=1.3.19",
-    "psd-tools>=1.10.0"
+    "psd-tools>=1.10.0",
+    "python-docx>=1.1.2",
+    "openpyxl>=3.1.5",
+    "python-pptx>=1.0.2",
+    "xlrd>=2.0.1",
+    "olefile>=0.47"
 )
 
 $UvExe = (Get-Command uv -ErrorAction SilentlyContinue)
@@ -95,7 +100,7 @@ Get-ChildItem -Path $SitePackages -Recurse -Directory -Include "__pycache__","te
 
 # Verify imports cleanly inside the isolated embeddable runtime
 Write-Host "[Aritsia] Verifying embedded Python imports..."
-& $PythonExe -c "import sys, PIL, numpy, scipy, aggdraw, psd_tools; print('Python:', sys.version); print('Pillow:', PIL.__version__, 'psd-tools:', psd_tools.__version__)"
+& $PythonExe -c "import sys, PIL, numpy, scipy, aggdraw, psd_tools, docx, openpyxl, pptx, xlrd, olefile; print('Python:', sys.version); print('Pillow:', PIL.__version__, 'psd-tools:', psd_tools.__version__, 'docx:', docx.__version__, 'openpyxl:', openpyxl.__version__, 'pptx:', pptx.__version__)"
 if ($LASTEXITCODE -ne 0) { throw "Embedded Python verification failed!" }
 
 Set-Content -Path $ReadyMarker -Value "python=$PythonVersion" -Encoding UTF8

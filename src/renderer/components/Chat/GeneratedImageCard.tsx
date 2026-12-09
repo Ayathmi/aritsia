@@ -4,17 +4,21 @@ import {
   RotateCcw,
   MessageSquareText,
   Layers,
+  Download,
   AlertCircle,
+  AlertTriangle,
   Columns2,
   Wand2,
   Crop,
-  CheckCircle2
+  CheckCircle2,
+  Loader2
 } from 'lucide-react'
 import type { GeneratedImageItem, TimelineItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 
 interface GeneratedImageCardProps {
+  workspaceId: string
   item: TimelineItem
   onOpenMerge: (item: TimelineItem, image: GeneratedImageItem) => void
   onOpenLightbox: (path: string) => void
@@ -29,6 +33,7 @@ interface GeneratedImageCardProps {
  * - 1 nested rounded rectangle specifically framing the generated image
  */
 export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
+  workspaceId,
   item,
   onOpenMerge,
   onOpenLightbox,
@@ -37,18 +42,42 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
 }) => {
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
   const retryImageResult = useAppStore((s) => s.retryImageResult)
+  const showToast = useAppStore((s) => s.showToast)
+  const isAndroid = window.aritsia.platform === 'android'
 
   const [selectedIdx, setSelectedIdx] = useState(0)
   const [compareMode, setCompareMode] = useState(false)
   const [sliderPos, setSliderPos] = useState(50)
+  const [savingImage, setSavingImage] = useState(false)
 
   const images = item.images || []
   const activeImage = images[selectedIdx] || images[0]
   const sourceRefAtt = item.imageParams?.attachments?.[0]
   const sourceRefPath = sourceRefAtt?.selection?.extractedPath || sourceRefAtt?.path
 
+  const handleAndroidDirectSave = async () => {
+    if (!activeImage || savingImage) return
+    setSavingImage(true)
+    try {
+      const suggested =
+        activeImage.path.split(/[\\/]/).pop() || `aritsia_${Date.now()}.png`
+      const res = await window.aritsia.art.exportPng({
+        workspaceId,
+        imagePath: activeImage.path,
+        suggestedName: suggested
+      })
+      if (!res.canceled) {
+        showToast(t(locale, 'imageSavedToast', { path: res.outputPath || suggested }))
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingImage(false)
+    }
+  }
+
   return (
-    <div className="animate-ag-fade-up rounded-2xl bg-[#111216] border border-white/[0.08] p-4 space-y-3">
+    <div className="animate-ag-fade-up rounded-2xl bg-[#111216] border border-white/[0.08] p-3 sm:p-4 space-y-3">
       {/* Flat Header */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 text-[12px]">
@@ -111,8 +140,13 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
         </div>
       )}
 
-      {/* Body: Error OR 1 Nested Rounded Rectangle around the Generated Image */}
-      {item.error ? (
+      {/* Body: Interrupted Warning, Error, OR 1 Nested Rounded Rectangle around the Generated Image */}
+      {item.interrupted && !activeImage ? (
+        <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-amber-500/12 border border-amber-400/35 text-[12.5px] text-amber-200">
+          <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+          <span>{t(locale, 'modelInterruptedWarn')}</span>
+        </div>
+      ) : item.error ? (
         <div className="py-2 flex items-start gap-2.5 text-[12.5px] text-red-300">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span className="break-all">{item.error}</span>
@@ -164,7 +198,7 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
               <img
                 src={window.aritsia.toFileUrl(activeImage.path)}
                 alt="Generated art"
-                className="max-h-[460px] w-auto object-contain"
+                className="max-h-[340px] sm:max-h-[460px] w-auto object-contain"
               />
             </button>
           )}
@@ -236,16 +270,31 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
           </button>
         </div>
 
-        {activeImage && (
-          <button
-            type="button"
-            onClick={() => onOpenMerge(item, activeImage)}
-            className="px-4 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90 flex items-center gap-1.5 transition"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>{t(locale, 'mergeBtn')}</span>
-          </button>
-        )}
+        {activeImage &&
+          (isAndroid ? (
+            <button
+              type="button"
+              disabled={savingImage}
+              onClick={() => void handleAndroidDirectSave()}
+              className="px-4 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90 disabled:opacity-50 flex items-center gap-1.5 transition"
+            >
+              {savingImage ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>{t(locale, 'saveImageBtn')}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenMerge(item, activeImage)}
+              className="px-4 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90 flex items-center gap-1.5 transition"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>{t(locale, 'mergeBtn')}</span>
+            </button>
+          ))}
       </div>
     </div>
   )

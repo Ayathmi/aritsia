@@ -1,6 +1,6 @@
 {
   "name": "aritsia",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Aritsia - AI-Assisted Game Art Client",
   "main": "./out/main/index.js",
   "author": "Aritsia Art Dev Club",
@@ -13,11 +13,18 @@
     "test": "vitest run",
     "prepare:python": "powershell -ExecutionPolicy Bypass -File scripts/prepare-python.ps1",
     "prepare:python:mac": "bash scripts/prepare-python-mac.sh",
+    "prepare:python:linux": "bash scripts/prepare-python-linux.sh",
     "prepare:fonts": "powershell -ExecutionPolicy Bypass -File scripts/fetch-fonts.ps1",
     "build:win": "pnpm run build && electron-builder --win --x64 --publish never",
     "build:mac": "pnpm run build && electron-builder --mac --arm64 --publish never",
     "build:mac:zip": "pnpm run build && electron-builder --mac zip --arm64 --publish never",
-    "build:dir": "pnpm run build && electron-builder --win --x64 --dir"
+    "build:linux": "pnpm run build && electron-builder --linux --x64 --publish never",
+    "build:linux:appimage": "pnpm run build && electron-builder --linux AppImage --x64 --publish never",
+    "build:linux:deb": "pnpm run build && electron-builder --linux deb --x64 --publish never",
+    "build:dir": "pnpm run build && electron-builder --win --x64 --dir",
+    "prepare:android:python": "powershell -ExecutionPolicy Bypass -File scripts/prepare-android-python.ps1",
+    "build:android:web": "vite build -c vite.android.config.ts",
+    "build:android:apk": "powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

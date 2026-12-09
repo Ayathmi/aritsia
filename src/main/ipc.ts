@@ -12,13 +12,23 @@ import type {
   ImageInspectResult,
   IterationGoal,
   McpServerConfig,
+  OfficeDocInfo,
+  OfficeEditPayload,
+  OfficeRenderResult,
   PsdInspectResult,
   Session,
   StatsRange,
   TextStreamEvent,
   TimelineItem
 } from '@shared/types'
-import { filterImageModels, filterTextModels, getModelContextLimit, type ModelVendor } from '@shared/models'
+import {
+  filterImageModels,
+  filterTextModels,
+  getModelContextLimit,
+  guessOfficeMimeType,
+  isOfficeDocFile,
+  type ModelVendor
+} from '@shared/models'
 import { StorageManager } from './storage'
 import { UsageStore } from './usage-store'
 import { PythonRuntimeManager } from './python-runtime'
@@ -132,11 +142,26 @@ export function registerIpcHandlers(
       properties: ['openFile', 'multiSelections'],
       filters: [
         {
-          name: 'Supported Art Files',
-          extensions: ['psd', 'png', 'jpg', 'jpeg', 'bmp', 'webp', 'gif']
+          name: 'Supported Art & Office Files',
+          extensions: [
+            'psd',
+            'png',
+            'jpg',
+            'jpeg',
+            'bmp',
+            'webp',
+            'gif',
+            'doc',
+            'docx',
+            'xls',
+            'xlsx',
+            'ppt',
+            'pptx'
+          ]
         },
         { name: 'Photoshop Document', extensions: ['psd'] },
-        { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'webp', 'gif'] }
+        { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'webp', 'gif'] },
+        { name: 'Office Documents', extensions: ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'] }
       ]
     })
     return res.canceled ? [] : res.filePaths
@@ -791,6 +816,23 @@ export function registerIpcHandlers(
         }
       }
 
+      if (isOfficeDocFile(absPath)) {
+        const officeInfo = await python.call<OfficeDocInfo>('inspect_office_doc', {
+          file_path: absPath,
+          thumb_dir: storage.getCacheDir(),
+          render_preview: true
+        })
+        return {
+          id,
+          kind: 'office',
+          name,
+          path: officeInfo.previewPath || absPath,
+          sourcePath: absPath,
+          mimeType: guessOfficeMimeType(absPath),
+          officeInfo
+        }
+      }
+
       const imgInfo = await python.call<ImageInspectResult>('inspect_image', {
         file_path: absPath
       })
@@ -1016,6 +1058,87 @@ export function registerIpcHandlers(
       fs.mkdirSync(path.dirname(saveRes.filePath), { recursive: true })
       fs.copyFileSync(payload.imagePath, saveRes.filePath)
       return { canceled: false, outputPath: saveRes.filePath }
+    }
+  )
+
+  ipcMain.handle(
+    'art:renderOfficeScreenshots',
+    async (
+      _ev,
+      payload: {
+        workspaceId: string
+        sessionId: string
+        filePath: string
+        maxPages?: number
+        includeLongScreenshot?: boolean
+      }
+    ): Promise<OfficeRenderResult> => {
+      const outDir = path.join(storage.getCacheDir(), 'office_renders', payload.sessionId || 'draft')
+      return await python.call<OfficeRenderResult>('render_office_screenshots', {
+        file_path: payload.filePath,
+        output_dir: outDir,
+        max_pages: payload.maxPages ?? 30,
+        include_long_screenshot: payload.includeLongScreenshot ?? true
+      })
+    }
+  )
+
+  ipcMain.handle(
+    'art:editOfficeDoc',
+    async (
+      _ev,
+      payload: {
+        workspaceId: string
+        filePath: string
+        edits: OfficeEditPayload
+        mode: 'save' | 'save_as'
+      }
+    ): Promise<{
+      canceled: boolean
+      outputPath?: string
+      upgradedFromLegacy?: boolean
+      info?: OfficeDocInfo
+    }> => {
+      const ws = storage.getWorkspace(payload.workspaceId)
+      const ext = path.extname(payload.filePath).toLowerCase()
+      const targetExt =
+        ext === '.doc' || ext === '.docx'
+          ? 'docx'
+          : ext === '.xls' || ext === '.xlsx'
+            ? 'xlsx'
+            : 'pptx'
+      let targetPath: string | null = null
+
+      if (payload.mode === 'save_as') {
+        const win = getMainWindow()
+        const stem = path.basename(payload.filePath, ext) || 'document'
+        const defaultDir = ws?.primaryFolder || path.dirname(payload.filePath)
+        const saveRes = await dialog.showSaveDialog(win ?? undefined!, {
+          defaultPath: path.join(defaultDir, `${stem}_edited.${targetExt}`),
+          filters: [{ name: `${targetExt.toUpperCase()} Document (*.${targetExt})`, extensions: [targetExt] }]
+        })
+        if (saveRes.canceled || !saveRes.filePath) {
+          return { canceled: true }
+        }
+        targetPath = saveRes.filePath
+      }
+
+      const res = await python.call<{
+        outputPath: string
+        upgradedFromLegacy: boolean
+        info: OfficeDocInfo
+      }>('edit_office_doc', {
+        file_path: payload.filePath,
+        edits: payload.edits,
+        output_path: targetPath,
+        thumb_dir: storage.getCacheDir()
+      })
+      return {
+        canceled: false,
+        outputPath: res.outputPath,
+        upgradedFromLegacy: res.upgradedFromLegacy,
+        info: res.info
+      }
     }
   )
 

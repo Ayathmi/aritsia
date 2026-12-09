@@ -16,6 +16,8 @@ export const WorkspaceModal: React.FC = () => {
   const updateWorkspace = useAppStore((s) => s.updateWorkspace)
   const deleteWorkspace = useAppStore((s) => s.deleteWorkspace)
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
+  const storageRoot = useAppStore((s) => s.settings?.storageRoot ?? '')
+  const isAndroid = window.aritsia.platform === 'android'
 
   const [folders, setFolders] = useState<string[]>([])
   const [primaryFolder, setPrimaryFolder] = useState<string>('')
@@ -65,23 +67,53 @@ export const WorkspaceModal: React.FC = () => {
     }
   }
 
+  const handleQuickAndroidFolder = () => {
+    const cleanRoot = (storageRoot || '/data/user/0/com.aritsia.client/files/aritsia').replace(
+      /\/+$/,
+      ''
+    )
+    const slug = (name.trim() || `project_${Date.now().toString().slice(-4)}`).replace(
+      /[^\w\u4e00-\u9fa5-]+/g,
+      '_'
+    )
+    const dir = `${cleanRoot}/workspaces/${slug}`
+    const merged = Array.from(new Set([...folders, dir]))
+    setFolders(merged)
+    if (!primaryFolder) setPrimaryFolder(dir)
+    setError(null)
+  }
+
   const handleSave = async () => {
-    if (folders.length === 0) {
-      setError(t(locale, 'workspaceNoFolders'))
-      return
+    let effectiveFolders = folders
+    let effectivePrimary = primaryFolder || folders[0] || ''
+    if (effectiveFolders.length === 0) {
+      if (isAndroid) {
+        const cleanRoot = (storageRoot || '/data/user/0/com.aritsia.client/files/aritsia').replace(
+          /\/+$/,
+          ''
+        )
+        const slug = (name.trim() || `project_${Date.now().toString().slice(-4)}`).replace(
+          /[^\w\u4e00-\u9fa5-]+/g,
+          '_'
+        )
+        effectivePrimary = `${cleanRoot}/workspaces/${slug}`
+        effectiveFolders = [effectivePrimary]
+      } else {
+        setError(t(locale, 'workspaceNoFolders'))
+        return
+      }
     }
-    const effectivePrimary = primaryFolder || folders[0]
     const finalName = name.trim() || folderBaseName(effectivePrimary)
     if (editing) {
       await updateWorkspace(editing.id, {
         name: finalName,
-        folders,
+        folders: effectiveFolders,
         primaryFolder: effectivePrimary
       })
     } else {
       await createWorkspace({
         name: finalName,
-        folders,
+        folders: effectiveFolders,
         primaryFolder: effectivePrimary
       })
     }
@@ -121,13 +153,26 @@ export const WorkspaceModal: React.FC = () => {
             </div>
 
             {folders.length === 0 ? (
-              <button
-                onClick={handleAddFolders}
-                className="w-full py-7 rounded-xl border border-dashed border-ag-borderStrong hover:border-white/30 bg-ag-bg/60 text-ag-muted hover:text-ag-text text-[13px] flex flex-col items-center gap-2 transition"
-              >
-                <FolderPlus className="w-5 h-5 opacity-70" />
-                <span>{t(locale, 'workspaceAddFolders')}</span>
-              </button>
+              <div className="space-y-2">
+                <button
+                  onClick={handleAddFolders}
+                  className="w-full py-6 rounded-xl border border-dashed border-ag-borderStrong hover:border-white/30 bg-ag-bg/60 text-ag-muted hover:text-ag-text text-[13px] flex flex-col items-center gap-2 transition"
+                >
+                  <FolderPlus className="w-5 h-5 opacity-70" />
+                  <span>{t(locale, 'workspaceAddFolders')}</span>
+                </button>
+                {isAndroid && (
+                  <button
+                    type="button"
+                    onClick={handleQuickAndroidFolder}
+                    className="w-full py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 text-[12.5px] text-white/90 transition"
+                  >
+                    {locale === 'zh_CN'
+                      ? '直接创建应用内工作区目录（推荐，无需授权系统目录）'
+                      : 'Create App Workspace Folder (Recommended on Android)'}
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="space-y-1.5 max-h-[210px] overflow-y-auto pr-1">
                 {folders.map((folder) => {

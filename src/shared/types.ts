@@ -22,6 +22,7 @@ export interface ToolCallRecord {
   name: string
   argsSummary: string
   status: 'running' | 'completed' | 'error'
+  interrupted?: boolean
   resultSummary?: string
   error?: string
   /** Item #3: Expandable detailed inspection fields */
@@ -150,7 +151,7 @@ export type TraceEvent =
     }
 
 export type TextApiType = 'responses' | 'chat_completions'
-export type ImageApiType = 'images' | 'responses' | 'volcengine' | 'bailian' | 'scnet'
+export type ImageApiType = 'images' | 'responses' | 'volcengine' | 'bailian' | 'scnet' | 'gemini'
 
 export interface ApiEndpointConfig {
   apiKey: string
@@ -179,7 +180,7 @@ export interface ReasoningEffortLevel {
 
 export interface ModelProfile {
   modelId: string
-  contextLength: number
+  contextLength?: number
   maxOutputTokens: number
   supportsReasoning: boolean
   reasoningLevels: ReasoningEffortLevel[]
@@ -367,9 +368,88 @@ export interface SelectionExtractInfo {
   bbox: PsdBBox
 }
 
+export type OfficeDocCategory = 'word' | 'excel' | 'powerpoint'
+
+export interface OfficeWordParagraph {
+  index: number
+  style: string
+  text: string
+}
+
+export interface OfficeWordTable {
+  index: number
+  rows: string[][]
+}
+
+export interface OfficeWordData {
+  paragraphs: OfficeWordParagraph[]
+  tables: OfficeWordTable[]
+}
+
+export interface OfficeExcelSheet {
+  name: string
+  rows: string[][]
+  maxRow?: number
+  maxCol?: number
+}
+
+export interface OfficeExcelData {
+  sheets: OfficeExcelSheet[]
+}
+
+export interface OfficePptSlide {
+  index: number
+  title: string
+  texts: string[]
+  tables?: string[][][]
+  notes: string
+}
+
+export interface OfficePptData {
+  slides: OfficePptSlide[]
+}
+
+export interface OfficeDocInfo {
+  path: string
+  name: string
+  format: string
+  category: OfficeDocCategory
+  legacy: boolean
+  pageCount: number
+  summaryText: string
+  previewPath: string | null
+  word?: OfficeWordData | null
+  excel?: OfficeExcelData | null
+  powerpoint?: OfficePptData | null
+}
+
+export interface OfficeScreenshotPage {
+  index: number
+  label: string
+  path: string
+  width: number
+  height: number
+}
+
+export interface OfficeRenderResult {
+  path: string
+  category: OfficeDocCategory
+  pages: OfficeScreenshotPage[]
+  longScreenshotPath: string | null
+  longWidth: number
+  longHeight: number
+}
+
+export interface OfficeEditPayload {
+  paragraphs?: Array<{ style: string; text: string }>
+  tables?: Array<{ rows: string[][] }>
+  sheets?: Array<{ name: string; rows: string[][] }>
+  slides?: Array<{ title: string; texts: string[]; notes?: string }>
+}
+
 export interface AttachmentItem {
   id: string
-  kind: 'image' | 'psd' | 'psd_layer' | 'gif_frame' | 'selection'
+  kind: 'image' | 'psd' | 'psd_layer' | 'gif_frame' | 'selection' | 'office'
   name: string
   path: string
   sourcePath: string
@@ -389,6 +469,8 @@ export interface AttachmentItem {
   psdApplyStyles?: boolean
   /** Original .psd file path kept locally for Merge-to-PSD while path/sourcePath point to LocalLow cache PNG */
   originPsdPath?: string
+  /** Parsed Office document metadata & structured editable content for doc/docx/xls/xlsx/ppt/pptx */
+  officeInfo?: OfficeDocInfo
   selection?: SelectionExtractInfo
   selectionMaskDataUrl?: string
   selectionDraftOptions?: {
@@ -438,6 +520,9 @@ export interface TimelineItem {
   reasoning?: string
   isReasoningActive?: boolean
   isStreaming?: boolean
+  /** True when the application closed/terminated while the model was thinking, outputting, or invoking tools */
+  interrupted?: boolean
+  interruptedAt?: number
   /** Item #1: Chronologically interleaved reasoning, output, tool call, and ask blocks */
   blocks?: AssistantContentBlock[]
   /** Item #19: Context compaction checkpoint metadata */
@@ -447,6 +532,9 @@ export interface TimelineItem {
     estimatedSavedTokens: number
     summary: string
   }
+  /** Live intermediate partial image path during GPT-Image / Responses streaming generation */
+  partialImagePath?: string
+  partialImageIndex?: number
   attachments?: AttachmentItem[]
   images?: GeneratedImageItem[]
   imageParams?: ImageGenerationParams
@@ -585,6 +673,7 @@ export interface TextStreamEvent {
     | 'error'
   delta?: string
   imagePath?: string
+  partialIndex?: number
   revisedPrompt?: string
   responseId?: string
   usage?: TokenUsageInfo
@@ -628,6 +717,7 @@ export interface ImageGenEvent {
   itemId: string
   type: 'start' | 'partial_image' | 'retry' | 'done' | 'error'
   imagePath?: string
+  partialIndex?: number
   images?: GeneratedImageItem[]
   retryAttempt?: number
   retryDelayMs?: number

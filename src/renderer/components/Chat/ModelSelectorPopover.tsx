@@ -33,11 +33,13 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
   onSelect
 }) => {
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
+  const isAndroid = window.aritsia.platform === 'android'
   const [open, setOpen] = useState(false)
   const [otherExpanded, setOtherExpanded] = useState(false)
   const [sortBy, setSortBy] = useState<'model' | 'provider'>('model')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
   const [hoveredEntry, setHoveredEntry] = useState<ModelOptionEntry | null>(null)
+  const [expandedTouchKey, setExpandedTouchKey] = useState<string | null>(null)
   const [hoveredRowTop, setHoveredRowTop] = useState<number>(0)
   const [canScrollUp, setCanScrollUp] = useState(false)
   const [canScrollDown, setCanScrollDown] = useState(false)
@@ -201,40 +203,104 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
       mode === 'text' && profile?.supportsReasoning && profile.reasoningLevels.length > 0
     )
 
+    const isTouchExpanded = isAndroid && expandedTouchKey === entry.key
+
     return (
-      <button
-        key={entry.key}
-        type="button"
-        onMouseEnter={(e) => handleRowEnter(entry, e.currentTarget)}
-        onClick={() => {
-          onSelect(entry.modelId, undefined, entry.providerId)
-          setOpen(false)
-        }}
-        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12.5px] text-left transition ${
-          isSelected
-            ? 'bg-white/[0.1] text-white'
-            : hoveredEntry?.key === entry.key
-              ? 'bg-white/[0.06] text-white'
-              : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
-        }`}
-      >
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <VendorIcon modelId={entry.modelId} isImage={mode === 'image'} className="w-3.5 h-3.5" />
-          <div className="min-w-0 flex-1">
-            <div className="truncate leading-snug">{entry.modelId}</div>
-            {showProviderBadge && (
-              <div className="text-[10px] text-ag-muted truncate leading-tight">
-                {entry.providerName}
-              </div>
-            )}
+      <div key={entry.key} className="space-y-0.5">
+        <div
+          onMouseEnter={(e) => !isAndroid && handleRowEnter(entry, e.currentTarget)}
+          className={`w-full flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg text-[12.5px] text-left transition ${
+            isSelected
+              ? 'bg-white/[0.1] text-white'
+              : hoveredEntry?.key === entry.key
+                ? 'bg-white/[0.06] text-white'
+                : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              onSelect(entry.modelId, undefined, entry.providerId)
+              setOpen(false)
+            }}
+            className="flex items-center gap-2 min-w-0 flex-1 text-left"
+          >
+            <VendorIcon modelId={entry.modelId} isImage={mode === 'image'} className="w-3.5 h-3.5" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate leading-snug">{entry.modelId}</div>
+              {showProviderBadge && (
+                <div className="text-[10px] text-ag-muted truncate leading-tight">
+                  {entry.providerName}
+                </div>
+              )}
+            </div>
+          </button>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {isSelected && <Check className="w-3.5 h-3.5 text-white" />}
+            {hasReasoning &&
+              (isAndroid ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setExpandedTouchKey((prev) => (prev === entry.key ? null : entry.key))
+                  }}
+                  className="p-1 rounded-md hover:bg-white/[0.1] text-ag-muted hover:text-white"
+                  aria-label="Reasoning Effort"
+                >
+                  {isTouchExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-ag-muted" />
+              ))}
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          {isSelected && <Check className="w-3.5 h-3.5 text-white" />}
-          {hasReasoning && <ChevronRight className="w-3.5 h-3.5 text-ag-muted" />}
-        </div>
-      </button>
+        {/* Inline touch-friendly reasoning effort picker on Android */}
+        {isTouchExpanded && profile && profile.reasoningLevels.length > 0 && (
+          <div className="ml-4 pl-2 border-l border-white/[0.08] py-1 flex flex-wrap gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                onSelect(entry.modelId, '', entry.providerId)
+                setOpen(false)
+              }}
+              className={`px-2 py-1 rounded-md text-[11px] transition ${
+                isSelected && !selectedReasoningEffort
+                  ? 'bg-white text-[#09090b] font-medium'
+                  : 'bg-white/[0.06] text-ag-secondary'
+              }`}
+            >
+              {t(locale, 'reasoningEffortNone')}
+            </button>
+            {profile.reasoningLevels.map((lvl) => {
+              const active = isSelected && lvl.apiValue === selectedReasoningEffort
+              return (
+                <button
+                  key={lvl.id}
+                  type="button"
+                  onClick={() => {
+                    onSelect(entry.modelId, lvl.apiValue, entry.providerId)
+                    setOpen(false)
+                  }}
+                  className={`px-2 py-1 rounded-md text-[11px] transition ${
+                    active
+                      ? 'bg-white text-[#09090b] font-medium'
+                      : 'bg-white/[0.06] text-ag-secondary'
+                  }`}
+                >
+                  {lvl.label}
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </div>
     )
   }
 
@@ -261,7 +327,7 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
       {open && (
         <div
           onMouseLeave={scheduleClearHover}
-          className="absolute bottom-full left-0 mb-2 w-[312px] bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1.5 z-50 animate-ag-fade-up"
+          className="absolute bottom-full left-0 mb-2 w-[min(312px,88vw)] bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1.5 z-50 animate-ag-fade-up"
         >
           {/* Header + Sort Controls (Item #15: sort by model/provider, asc/desc) */}
           <div className="px-2 pt-1 pb-1.5 flex items-center justify-between gap-2 border-b border-white/[0.06] mb-1">
@@ -340,8 +406,9 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
             )}
           </div>
 
-          {/* Rightward Hover Flyout Popover for Text Model Reasoning Effort */}
-          {hoveredEntry &&
+          {/* Rightward Hover Flyout Popover for Text Model Reasoning Effort (Desktop) */}
+          {!isAndroid &&
+            hoveredEntry &&
             hoveredProfile &&
             hoveredProfile.supportsReasoning &&
             hoveredProfile.reasoningLevels.length > 0 && (

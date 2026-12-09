@@ -8,6 +8,8 @@ import type {
   ImageGenerationParams,
   ImageInspectResult,
   IterationGoal,
+  OfficeDocInfo,
+  OfficeRenderResult,
   PsdInspectResult,
   SubAgentMode,
   TextStreamEvent,
@@ -15,6 +17,7 @@ import type {
   TraceEvent
 } from '@shared/types'
 import { getAllowedToolNames } from '@shared/agent-tools'
+import { isOfficeDocFile } from '@shared/models'
 import type { StorageManager } from './storage'
 import type { UsageStore } from './usage-store'
 import type { PythonRuntimeManager } from './python-runtime'
@@ -97,11 +100,11 @@ export interface ToolExecutionOutput {
 }
 
 function collectLatestReferenceAttachments(history: TimelineItem[]): AttachmentItem[] {
-  // Search backwards for the most recent user message containing sendable (non-PSD-container) attachments
+  // Search backwards for the most recent user message containing sendable image attachments
   for (let i = history.length - 1; i >= 0; i--) {
     const it = history[i]
     if (it.role === 'user' && it.attachments && it.attachments.length > 0) {
-      const sendable = it.attachments.filter((att) => att.kind !== 'psd')
+      const sendable = it.attachments.filter((att) => att.kind !== 'psd' && att.kind !== 'office')
       if (sendable.length > 0) return sendable
     }
   }
@@ -155,7 +158,12 @@ function summarizeArgs(name: string, args: Record<string, unknown>): string {
   if (name === 'set_iteration_goal') {
     return String(args.title || '')
   }
-  if (name === 'inspect_art_file') {
+  if (
+    name === 'inspect_art_file' ||
+    name === 'inspect_office_doc' ||
+    name === 'render_office_screenshots' ||
+    name === 'edit_office_doc'
+  ) {
     return path.basename(String(args.file_path || ''))
   }
   if (name === 'list_workspace_files') {
@@ -331,6 +339,21 @@ export async function executeSafeAgentTool(
             }))
           }
         }
+      } else if (isOfficeDocFile(candidatePath)) {
+        const doc = await ctx.python.call<OfficeDocInfo>('inspect_office_doc', {
+          file_path: candidatePath,
+          thumb_dir: ctx.storage.getCacheDir(),
+          render_preview: true
+        })
+        output = {
+          ok: true,
+          summary: `${doc.format.toUpperCase()} (${doc.pageCount} ${doc.category === 'excel' ? 'sheets' : doc.category === 'powerpoint' ? 'slides' : 'pages'})`,
+          previewImages: doc.previewPath ? [doc.previewPath] : undefined,
+          payload: {
+            ok: true,
+            ...doc
+          }
+        }
       } else {
         const img = await ctx.python.call<ImageInspectResult>('inspect_image', {
           file_path: candidatePath
@@ -349,6 +372,101 @@ export async function executeSafeAgentTool(
             frameCount: img.frameCount
           }
         }
+      }
+    } else if (toolName === 'inspect_office_doc') {
+      const requested = String(args.file_path || '').trim()
+      if (!requested) throw new Error('file_path is required')
+      const candidatePath = path.isAbsolute(requested)
+        ? requested
+        : path.resolve(ws?.primaryFolder || '', requested)
+      if (!isPathInsideAllowedRoots(candidatePath, allowedRoots)) {
+        throw new Error('Access denied: file is outside the active workspace sandbox.')
+      }
+      if (!fs.existsSync(candidatePath)) {
+        throw new Error(`File not found: ${candidatePath}`)
+      }
+      const doc = await ctx.python.call<OfficeDocInfo>('inspect_office_doc', {
+        file_path: candidatePath,
+        thumb_dir: ctx.storage.getCacheDir(),
+        render_preview: true
+      })
+      output = {
+        ok: true,
+        summary: `${doc.format.toUpperCase()} · ${doc.pageCount} ${doc.category === 'excel' ? 'sheets' : doc.category === 'powerpoint' ? 'slides' : 'pages'}`,
+        previewImages: doc.previewPath ? [doc.previewPath] : undefined,
+        payload: { ok: true, ...doc }
+      }
+    } else if (toolName === 'render_office_screenshots') {
+      const requested = String(args.file_path || '').trim()
+      if (!requested) throw new Error('file_path is required')
+      const candidatePath = path.isAbsolute(requested)
+        ? requested
+        : path.resolve(ws?.primaryFolder || '', requested)
+      if (!isPathInsideAllowedRoots(candidatePath, allowedRoots)) {
+        throw new Error('Access denied: file is outside the active workspace sandbox.')
+      }
+      if (!fs.existsSync(candidatePath)) {
+        throw new Error(`File not found: ${candidatePath}`)
+      }
+      const outDir = path.join(ctx.storage.getCacheDir(), 'office_renders', ctx.sessionId || 'draft')
+      const rendered = await ctx.python.call<OfficeRenderResult>('render_office_screenshots', {
+        file_path: candidatePath,
+        output_dir: outDir,
+        max_pages: typeof args.max_pages === 'number' ? args.max_pages : 15,
+        include_long_screenshot: args.include_long_screenshot !== false
+      })
+      const previews = rendered.pages.slice(0, 4).map((p) => p.path)
+      if (rendered.longScreenshotPath && previews.length === 0) {
+        previews.push(rendered.longScreenshotPath)
+      }
+      output = {
+        ok: true,
+        summary: `Rendered ${rendered.pages.length} page(s)${rendered.longScreenshotPath ? ' + long screenshot' : ''}`,
+        previewImages: previews.length > 0 ? previews : undefined,
+        payload: { ok: true, ...rendered }
+      }
+    } else if (toolName === 'edit_office_doc') {
+      const requested = String(args.file_path || '').trim()
+      if (!requested) throw new Error('file_path is required')
+      const candidatePath = path.isAbsolute(requested)
+        ? requested
+        : path.resolve(ws?.primaryFolder || '', requested)
+      if (!isPathInsideAllowedRoots(candidatePath, allowedRoots)) {
+        throw new Error('Access denied: source file is outside the active workspace sandbox.')
+      }
+      if (!fs.existsSync(candidatePath)) {
+        throw new Error(`File not found: ${candidatePath}`)
+      }
+      let outPath: string | null = null
+      if (typeof args.output_path === 'string' && args.output_path.trim()) {
+        const resolvedOut = path.isAbsolute(args.output_path.trim())
+          ? args.output_path.trim()
+          : path.resolve(ws?.primaryFolder || '', args.output_path.trim())
+        if (!isPathInsideAllowedRoots(resolvedOut, allowedRoots)) {
+          throw new Error('Access denied: output_path is outside the active workspace sandbox.')
+        }
+        outPath = resolvedOut
+      }
+      const edits: Record<string, unknown> = {}
+      if (Array.isArray(args.paragraphs)) edits.paragraphs = args.paragraphs
+      if (Array.isArray(args.tables)) edits.tables = args.tables
+      if (Array.isArray(args.sheets)) edits.sheets = args.sheets
+      if (Array.isArray(args.slides)) edits.slides = args.slides
+      const saved = await ctx.python.call<{
+        outputPath: string
+        upgradedFromLegacy: boolean
+        info: OfficeDocInfo
+      }>('edit_office_doc', {
+        file_path: candidatePath,
+        edits,
+        output_path: outPath,
+        thumb_dir: ctx.storage.getCacheDir()
+      })
+      output = {
+        ok: true,
+        summary: `Saved ${path.basename(saved.outputPath)}`,
+        previewImages: saved.info?.previewPath ? [saved.info.previewPath] : undefined,
+        payload: { ok: true, ...saved }
       }
     } else if (toolName === 'prepare_image_prompt') {
       const prompt = String(args.prompt || '').trim()
@@ -522,7 +640,8 @@ export async function executeSafeAgentTool(
                 sessionId: ctx.sessionId,
                 itemId: ctx.itemId,
                 type: 'partial_image',
-                imagePath: imgEv.imagePath
+                imagePath: imgEv.imagePath,
+                partialIndex: imgEv.partialIndex
               })
             } else if (imgEv.type === 'retry') {
               ctx.emitText({

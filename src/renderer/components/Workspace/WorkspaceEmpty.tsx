@@ -16,11 +16,11 @@ export const WorkspaceEmpty: React.FC = () => {
 
   if (!activeWs) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center animate-ag-fade-up">
+      <div className="flex-1 flex flex-col items-center justify-center p-5 sm:p-8 text-center animate-ag-fade-up">
         <div className="w-12 h-12 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-center mb-5 text-white/85">
           <FolderPlus className="w-5 h-5" />
         </div>
-        <h2 className="text-[22px] font-medium text-white mb-6">
+        <h2 className="text-[19px] sm:text-[22px] font-medium text-white mb-6">
           {t(locale, 'workspaceEmptyTitle')}
         </h2>
         <button
@@ -36,15 +36,15 @@ export const WorkspaceEmpty: React.FC = () => {
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center animate-ag-fade-up">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[12px] text-ag-secondary mb-5">
-          <FolderOpen className="w-3.5 h-3.5 text-ag-secondary" />
-          <span className="text-ag-text">{activeWs.name}</span>
-          <span className="text-ag-muted">·</span>
-          <span className="text-ag-muted truncate max-w-[260px]">{activeWs.primaryFolder}</span>
+      <div className="flex-1 flex flex-col items-center justify-center p-5 sm:p-8 text-center animate-ag-fade-up">
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[12px] text-ag-secondary mb-5 max-w-[90%]">
+          <FolderOpen className="w-3.5 h-3.5 text-ag-secondary shrink-0" />
+          <span className="text-ag-text shrink-0">{activeWs.name}</span>
+          <span className="text-ag-muted shrink-0">·</span>
+          <span className="text-ag-muted truncate max-w-[160px] sm:max-w-[260px]">{activeWs.primaryFolder}</span>
         </div>
 
-        <h2 className="text-[26px] font-medium text-white mb-7 tracking-tight">
+        <h2 className="text-[21px] sm:text-[26px] font-medium text-white mb-7 tracking-tight">
           {t(locale, 'workspaceReadyTitle')}
         </h2>
 

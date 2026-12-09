@@ -11,6 +11,7 @@ import type {
   WorkspaceFileEntry
 } from '@shared/types'
 import { isImageModelId, isSupportedArtFile } from '@shared/models'
+import { recoverInterruptedSession } from '@shared/session-recovery'
 
 interface BootstrapConfig {
   storageRoot: string
@@ -66,7 +67,7 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
     reasoningEffort: '',
     controlMode: 'read_only',
     autoMergePsdInAutoMode: true,
-    enableAdobeTools: true,
+    enableAdobeTools: process.platform !== 'linux',
     autoCompactionEnabled: true,
     compactionThresholdPercent: 90,
     minimizeToTray: true,
@@ -628,12 +629,12 @@ export class StorageManager {
         if (!fs.existsSync(sessFile)) continue
         try {
           const parsed = JSON.parse(fs.readFileSync(sessFile, 'utf-8')) as Session
-          // Clear any dangling streaming flags from prior abrupt exit
-          for (const item of parsed.items || []) {
-            item.isStreaming = false
-            item.isReasoningActive = false
+          // Recover any in-flight thinking/output/tool/image task from prior abrupt exit
+          const { session: recovered, changed } = recoverInterruptedSession(parsed)
+          if (changed) {
+            this.writeJsonAtomic(sessFile, recovered)
           }
-          this.sessions.set(parsed.id, parsed)
+          this.sessions.set(recovered.id, recovered)
         } catch {
           // skip corrupted session file
         }

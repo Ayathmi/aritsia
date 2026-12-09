@@ -620,77 +620,134 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
   ]
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[1120px] h-[88vh] rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
-        {/* Header */}
-        <div className="px-4 py-2.5 border-b border-white/[0.07] flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <h3 className="text-[15.5px] font-medium text-white">{t(locale, 'selTitle')}</h3>
-            <span className="text-[12px] text-ag-muted">
+    <div
+      style={{
+        paddingTop: 'max(0.75rem, var(--aritsia-inset-top, 0px))',
+        paddingBottom: 'max(0.75rem, var(--aritsia-inset-bottom, 0px))'
+      }}
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center px-2.5 sm:px-4"
+    >
+      <div className="w-full max-w-[1120px] h-full max-h-[90vh] rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
+        {/* Strict 3-Zone Non-Crowding Header: Left (Title) | Center (Truncated File Name) | Right (Zoom & Actions) */}
+        <div className="px-3 sm:px-4 py-2.5 border-b border-white/[0.07] grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 shrink-0">
+          {/* Left Zone */}
+          <h3 className="text-[14px] sm:text-[15.5px] font-medium text-white whitespace-nowrap shrink-0">
+            {t(locale, 'selTitle')}
+          </h3>
+
+          {/* Center Zone: compresses strictly inside center without pushing left or right */}
+          <div className="min-w-0 px-1 text-center sm:text-left">
+            <div
+              className="text-[11.5px] sm:text-[12px] text-ag-muted truncate"
+              title={`${attachment.name} (${imgSize.w}×${imgSize.h})`}
+            >
               {attachment.name} ({imgSize.w}×{imgSize.h})
-            </span>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
+
+          {/* Right Zone: never shrinks or wraps */}
+          <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0 whitespace-nowrap">
             <button
               onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.15).toFixed(2))))}
-              className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07]"
+              className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07] shrink-0"
+              aria-label="Zoom Out"
             >
               <ZoomOut className="w-4 h-4" />
             </button>
-            <span className="text-[12px] text-ag-secondary w-12 text-center">
+            <span className="text-[11.5px] sm:text-[12px] text-ag-secondary min-w-[38px] sm:w-12 text-center tabular-nums shrink-0">
               {Math.round(zoom * 100)}%
             </span>
             <button
               onClick={() => setZoom((z) => Math.min(3, Number((z + 0.15).toFixed(2))))}
-              className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07]"
+              className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07] shrink-0"
+              aria-label="Zoom In"
             >
               <ZoomIn className="w-4 h-4" />
             </button>
-            <div className="w-px h-4 bg-ag-border mx-1" />
-            <button
-              onClick={handleUndo}
-              disabled={!canUndo}
-              className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07] disabled:opacity-30"
-              title={t(locale, 'selUndo')}
-            >
-              <Undo2 className="w-4 h-4" />
-            </button>
-            <button
-              onClick={handleRedo}
-              disabled={!canRedo}
-              className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07] disabled:opacity-30"
-              title={t(locale, 'selRedo')}
-            >
-              <Redo2 className="w-4 h-4" />
-            </button>
-            <button
-              onClick={handleInvert}
-              className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07]"
-              title={t(locale, 'selInvert')}
-            >
-              <Contrast className="w-4 h-4" />
-            </button>
-            <button
-              onClick={handleClear}
-              className="p-1.5 rounded-lg text-ag-secondary hover:text-red-400 hover:bg-white/[0.07]"
-              title={t(locale, 'selClear')}
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
-            <div className="w-px h-4 bg-ag-border mx-1" />
+
+            <div className="hidden sm:flex items-center gap-1">
+              <div className="w-px h-4 bg-ag-border mx-1" />
+              <button
+                onClick={handleUndo}
+                disabled={!canUndo}
+                className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07] disabled:opacity-30"
+                title={t(locale, 'selUndo')}
+              >
+                <Undo2 className="w-4 h-4" />
+              </button>
+              <button
+                onClick={handleRedo}
+                disabled={!canRedo}
+                className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07] disabled:opacity-30"
+                title={t(locale, 'selRedo')}
+              >
+                <Redo2 className="w-4 h-4" />
+              </button>
+              <button
+                onClick={handleInvert}
+                className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07]"
+                title={t(locale, 'selInvert')}
+              >
+                <Contrast className="w-4 h-4" />
+              </button>
+              <button
+                onClick={handleClear}
+                className="p-1.5 rounded-lg text-ag-secondary hover:text-red-400 hover:bg-white/[0.07]"
+                title={t(locale, 'selClear')}
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="w-px h-4 bg-ag-border mx-0.5 sm:mx-1 shrink-0" />
             <button
               onClick={handleClosePreserveDraft}
-              className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.07]"
+              className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.07] shrink-0"
+              aria-label="Close"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
+        {/* Mobile Secondary Quick-Actions Bar so Undo/Redo/Invert/Clear never crowd the 3-zone header */}
+        <div className="flex sm:hidden items-center justify-around px-3 py-1.5 border-b border-white/[0.06] bg-[#0e0e12] shrink-0">
+          <button
+            onClick={handleUndo}
+            disabled={!canUndo}
+            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-white hover:bg-white/[0.07] disabled:opacity-30 flex items-center gap-1 whitespace-nowrap"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            <span>{t(locale, 'selUndo')}</span>
+          </button>
+          <button
+            onClick={handleRedo}
+            disabled={!canRedo}
+            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-white hover:bg-white/[0.07] disabled:opacity-30 flex items-center gap-1 whitespace-nowrap"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+            <span>{t(locale, 'selRedo')}</span>
+          </button>
+          <button
+            onClick={handleInvert}
+            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-white hover:bg-white/[0.07] flex items-center gap-1 whitespace-nowrap"
+          >
+            <Contrast className="w-3.5 h-3.5" />
+            <span>{t(locale, 'selInvert')}</span>
+          </button>
+          <button
+            onClick={handleClear}
+            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-red-400 hover:bg-white/[0.07] flex items-center gap-1 whitespace-nowrap"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>{t(locale, 'selClear')}</span>
+          </button>
+        </div>
+
         {/* Body */}
-        <div className="flex-1 flex min-h-0">
-          {/* Left Tool Controls */}
-          <div className="w-[266px] shrink-0 border-r border-white/[0.07] bg-[#0e0e12] p-3.5 overflow-y-auto no-scrollbar space-y-4">
+        <div className="flex-1 flex flex-col md:flex-row min-h-0">
+          {/* Left / Top Tool Controls */}
+          <div className="w-full md:w-[266px] max-h-[34vh] md:max-h-none shrink-0 border-b md:border-b-0 md:border-r border-white/[0.07] bg-[#0e0e12] p-3.5 overflow-y-auto no-scrollbar space-y-4">
             <div>
               <div className="text-[11px] uppercase tracking-wider text-ag-muted mb-2">Tools</div>
               <div className="space-y-1">

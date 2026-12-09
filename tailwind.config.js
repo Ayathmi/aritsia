@@ -1,5 +1,6 @@
 /** @type {import('tailwindcss').Config} */
 module.exports = {
+  darkMode: 'class',
   content: ['./src/renderer/index.html', './src/renderer/**/*.{ts,tsx}'],
   theme: {
     extend: {
@@ -9,28 +10,28 @@ module.exports = {
       },
       colors: {
         ag: {
-          bg: '#09090b',
-          sidebar: '#121215',
-          surface: '#161619',
-          elevated: '#1d1d21',
-          hover: '#25252b',
-          active: '#2c2c33',
-          border: 'rgba(255, 255, 255, 0.08)',
-          borderStrong: 'rgba(255, 255, 255, 0.13)',
-          text: '#ededf0',
-          secondary: '#9898a2',
-          muted: '#63636c',
-          accent: '#a8c7fa',
-          accentStrong: '#7aa7f9',
-          success: '#4ade80',
-          danger: '#f87171',
-          warn: '#fbbf24'
+          bg: 'rgb(var(--ag-bg-rgb) / <alpha-value>)',
+          sidebar: 'rgb(var(--ag-sidebar-rgb) / <alpha-value>)',
+          surface: 'rgb(var(--ag-surface-rgb) / <alpha-value>)',
+          elevated: 'rgb(var(--ag-elevated-rgb) / <alpha-value>)',
+          hover: 'rgb(var(--ag-hover-rgb) / <alpha-value>)',
+          active: 'rgb(var(--ag-active-rgb) / <alpha-value>)',
+          border: 'var(--ag-border)',
+          borderStrong: 'var(--ag-border-strong)',
+          text: 'rgb(var(--ag-text-rgb) / <alpha-value>)',
+          secondary: 'rgb(var(--ag-secondary-rgb) / <alpha-value>)',
+          muted: 'rgb(var(--ag-muted-rgb) / <alpha-value>)',
+          accent: 'rgb(var(--ag-accent-rgb) / <alpha-value>)',
+          accentStrong: 'rgb(var(--ag-accent-strong-rgb) / <alpha-value>)',
+          success: 'rgb(var(--ag-success-rgb) / <alpha-value>)',
+          danger: 'rgb(var(--ag-danger-rgb) / <alpha-value>)',
+          warn: 'rgb(var(--ag-warn-rgb) / <alpha-value>)'
         }
       },
       boxShadow: {
-        glow: '0 0 36px rgba(255, 255, 255, 0.12)',
-        panel: '0 18px 50px rgba(0, 0, 0, 0.68)',
-        composer: '0 6px 28px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.04)'
+        glow: 'var(--ag-shadow-glow)',
+        panel: 'var(--ag-shadow-panel)',
+        composer: 'var(--ag-shadow-composer)'
       }
     }
   },

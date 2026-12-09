@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Brain,
   AlertCircle,
+  AlertTriangle,
   RefreshCw,
   Layers,
   Gauge,
@@ -17,11 +18,15 @@ import {
   Send,
   SkipForward,
   Archive,
-  Info
+  Info,
+  FileText,
+  FileSpreadsheet,
+  Presentation
 } from 'lucide-react'
 import type {
   AskQuestionState,
   AssistantContentBlock,
+  AttachmentItem,
   Locale,
   TimelineItem,
   ToolCallRecord
@@ -36,6 +41,7 @@ interface MessageItemProps {
   item: TimelineItem
   onContextMenuText: (e: React.MouseEvent, selectedText: string) => void
   onOpenImageLightbox: (path: string) => void
+  onOpenOfficeDoc?: (attachment: AttachmentItem) => void
 }
 
 /** Item #2: Flat expandable reasoning block directly on the canvas (NO rounded rectangle wrapper) */
@@ -95,9 +101,13 @@ const ToolCallInspectorRow: React.FC<{
       ? locale === 'zh_CN'
         ? '运行中...'
         : 'Running...'
-      : tc.status === 'completed'
-        ? t(locale, 'toolSucceeded')
-        : t(locale, 'toolFailed')
+      : tc.interrupted
+        ? locale === 'zh_CN'
+          ? '已中断'
+          : 'Interrupted'
+        : tc.status === 'completed'
+          ? t(locale, 'toolSucceeded')
+          : t(locale, 'toolFailed')
 
   const exitBadge =
     tc.exitCode !== undefined ? t(locale, 'toolExitCode', { code: tc.exitCode }) : null
@@ -117,6 +127,8 @@ const ToolCallInspectorRow: React.FC<{
           )}
           {tc.status === 'running' ? (
             <Loader2 className="w-3.5 h-3.5 text-ag-accent animate-spin shrink-0" />
+          ) : tc.interrupted ? (
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
           ) : tc.status === 'completed' ? (
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           ) : (
@@ -137,9 +149,11 @@ const ToolCallInspectorRow: React.FC<{
           {tc.status !== 'running' && (
             <span
               className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
-                tc.status === 'error'
-                  ? 'bg-red-500/15 text-red-300'
-                  : 'bg-emerald-500/15 text-emerald-300'
+                tc.interrupted
+                  ? 'bg-amber-500/15 text-amber-300'
+                  : tc.status === 'error'
+                    ? 'bg-red-500/15 text-red-300'
+                    : 'bg-emerald-500/15 text-emerald-300'
               }`}
             >
               {statusText}
@@ -456,7 +470,8 @@ const CompactionCheckpointCard: React.FC<{
 export const MessageItem: React.FC<MessageItemProps> = ({
   item,
   onContextMenuText,
-  onOpenImageLightbox
+  onOpenImageLightbox,
+  onOpenOfficeDoc
 }) => {
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
 
@@ -525,18 +540,33 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   if (item.role === 'user') {
     return (
       <div className="flex justify-end animate-ag-fade-up">
-        <div className="max-w-[78%] rounded-2xl bg-[#18181f] border border-white/[0.08] px-4 py-2.5 space-y-2.5">
+        <div className="max-w-[90%] sm:max-w-[78%] rounded-2xl bg-[#18181f] border border-white/[0.08] px-3.5 sm:px-4 py-2.5 space-y-2.5">
           {item.attachments && item.attachments.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {item.attachments.map((att) => {
-                const imgSrc = window.aritsia.toFileUrl(att.selection?.extractedPath || att.path)
+                const isOffice = att.kind === 'office'
+                const imgSrc = isOffice
+                  ? att.officeInfo?.previewPath
+                    ? window.aritsia.toFileUrl(att.officeInfo.previewPath)
+                    : ''
+                  : window.aritsia.toFileUrl(att.selection?.extractedPath || att.path)
+                const OfficeIcon =
+                  att.officeInfo?.category === 'excel'
+                    ? FileSpreadsheet
+                    : att.officeInfo?.category === 'powerpoint'
+                      ? Presentation
+                      : FileText
                 return (
                   <button
                     key={att.id}
                     type="button"
-                    onClick={() =>
-                      onOpenImageLightbox(att.selection?.extractedPath || att.path)
-                    }
+                    onClick={() => {
+                      if (isOffice && onOpenOfficeDoc) {
+                        onOpenOfficeDoc(att)
+                      } else {
+                        onOpenImageLightbox(att.selection?.extractedPath || att.path)
+                      }
+                    }}
                     className="group flex items-center gap-2 p-1.5 pr-2.5 rounded-lg bg-[#111115] border border-white/[0.07] hover:border-white/[0.15] transition text-left"
                   >
                     <div className="w-9 h-9 rounded-md bg-checkerboard overflow-hidden flex items-center justify-center shrink-0">
@@ -546,6 +576,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                           alt={att.name}
                           className="w-full h-full object-contain"
                         />
+                      ) : isOffice ? (
+                        <OfficeIcon className="w-4 h-4 text-sky-400" />
                       ) : (
                         <Layers className="w-4 h-4 text-ag-secondary" />
                       )}
@@ -555,7 +587,11 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                         {att.name}
                       </div>
                       <div className="text-[10px] text-ag-muted">
-                        {att.width && att.height ? `${att.width}×${att.height}` : att.kind}
+                        {isOffice && att.officeInfo
+                          ? `${att.officeInfo.format.toUpperCase()} · ${t(locale, 'officePreviewEditBtn')}`
+                          : att.width && att.height
+                            ? `${att.width}×${att.height}`
+                            : att.kind}
                         {att.is8BitPng ? ' · 8-bit' : ''}
                       </div>
                     </div>
@@ -670,9 +706,25 @@ export const MessageItem: React.FC<MessageItemProps> = ({
           </div>
         )}
 
+        {/* Live intermediate partial image preview during Agent / Responses GPT-Image streaming */}
+        {item.partialImagePath && (
+          <div className="relative rounded-xl overflow-hidden bg-checkerboard border border-ag-accent/30 inline-flex max-w-full">
+            <img
+              src={window.aritsia.toFileUrl(item.partialImagePath)}
+              alt="Partial streaming preview"
+              className="max-h-[300px] object-contain"
+            />
+            <span className="absolute bottom-2 right-2 px-2.5 py-0.5 rounded-full bg-black/60 text-white text-[11px] backdrop-blur-sm">
+              {locale === 'zh_CN'
+                ? `中间预览 #${item.partialImageIndex || 1}`
+                : `Partial #${item.partialImageIndex || 1}`}
+            </span>
+          </div>
+        )}
+
         {/* Inline images */}
         {item.images && item.images.length > 0 && (
-          <div className="grid grid-cols-2 gap-3 pt-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             {item.images.map((img) => (
               <button
                 key={img.id}
@@ -695,6 +747,14 @@ export const MessageItem: React.FC<MessageItemProps> = ({
           <div className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-red-500/10 border border-red-500/25 text-[12.5px] text-red-300">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span className="break-all">{item.error}</span>
+          </div>
+        )}
+
+        {/* Application Interruption Warning (cross-platform: shown right where thinking/output/tool was interrupted) */}
+        {item.interrupted && !item.isStreaming && (
+          <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-amber-500/12 border border-amber-400/35 text-[12.5px] text-amber-200">
+            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+            <span>{t(locale, 'modelInterruptedWarn')}</span>
           </div>
         )}
       </div>

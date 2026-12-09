@@ -22,6 +22,7 @@ import PIL
 import psd_tools
 
 import image_engine
+import office_engine
 import psd_engine
 
 
@@ -45,6 +46,10 @@ METHODS: Dict[str, Callable[..., Any]] = {
     "reassemble_gif": image_engine.reassemble_gif,
     "extract_selection": image_engine.extract_selection,
     "convert_to_png": image_engine.convert_to_png,
+    "inspect_office_doc": office_engine.inspect_office_doc,
+    "render_office_screenshots": office_engine.render_office_screenshots,
+    "edit_office_doc": office_engine.edit_office_doc,
+    "create_sample_office_docs": office_engine.create_sample_office_docs,
 }
 
 
@@ -74,6 +79,16 @@ def handle_request(req: Dict[str, Any]) -> Dict[str, Any]:
             "error": str(exc),
             "traceback": traceback.format_exc(),
         }
+
+
+def handle_request_json(req_json: str) -> str:
+    """In-process JSON string entrypoint for Android Chaquopy bridge."""
+    try:
+        req = json.loads(req_json)
+    except json.JSONDecodeError as exc:
+        return json.dumps({"id": None, "ok": False, "error": f"Invalid JSON: {exc}"}, ensure_ascii=False)
+    resp = handle_request(req)
+    return json.dumps(resp, ensure_ascii=False)
 
 
 def main() -> None:

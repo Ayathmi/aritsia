@@ -1,20 +1,35 @@
 import path from 'path'
 import { describe, it, expect } from 'vitest'
 import {
+  autoPopulateModelProfiles,
   CONTEXT_LENGTH_PRESETS,
   detectModelVendor,
   filterImageModels,
   filterTextModels,
   getDefaultImageBaseUrl,
   getModelContextLimit,
+  isOfficeDocFile,
+  isSupportedArtFile,
+  lookupKnownTextModelContextLength,
   MAX_OUTPUT_PRESETS,
   normalizeBaseUrl,
   OFFICIAL_BAILIAN_BASE_URL,
+  OFFICIAL_GEMINI_BASE_URL,
   OFFICIAL_OPENAI_BASE_URL,
   OFFICIAL_SCNET_BASE_URL,
   OFFICIAL_VOLCENGINE_BASE_URL,
   resolveModelProfile
 } from '../src/shared/models'
+import {
+  extractGeminiBlockReason,
+  extractRawImageCandidates,
+  parseBase64ImageData,
+  parseImageSseEvent,
+  sizeToGeminiImageConfig,
+  stripGeminiModelPrefix,
+  supportsGptImageStreaming
+} from '../src/shared/image-response'
+import { recoverInterruptedSession } from '../src/shared/session-recovery'
 import { AUTO_RETRY_DELAYS_MS, withAutoRetry } from '../src/main/retry'
 import {
   createInitialQueueState,
@@ -29,6 +44,8 @@ import {
   getAllowedToolNames,
   getChatCompletionsTools,
   getResponsesApiTools,
+  OFFICE_READ_TOOLS,
+  OFFICE_WRITE_TOOLS,
   SAFE_AGENT_TOOL_SPECS
 } from '../src/shared/agent-tools'
 import {
@@ -38,6 +55,7 @@ import {
   parseRawArgsToPairs
 } from '../src/shared/mcp-utils'
 import {
+  buildOfficeAttachmentContextText,
   computeStepUsageMetrics,
   isLocalOnlyAttachment,
   resolveEffectiveImageConfig,
@@ -970,5 +988,297 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
     )
     // Weighted total output / active output time = (100 + 300) / (1s + 9s) = 40.0 tok/s (NOT naive mean 66.7)
     expect(stats.totals.avgOutputSpeed).toBe(40)
+  })
+})
+
+describe('2024+ multi-vendor text model context auto-fill & app interruption recovery', () => {
+  it('auto-fills known 2024+ text model context lengths across all supported icon vendors and leaves unknown models blank', () => {
+    // OpenAI
+    expect(lookupKnownTextModelContextLength('gpt-4o')).toBe(128_000)
+    expect(lookupKnownTextModelContextLength('gpt-4.1')).toBe(1_047_576)
+    expect(lookupKnownTextModelContextLength('gpt-5')).toBe(400_000)
+    expect(lookupKnownTextModelContextLength('gpt-5.4')).toBe(1_050_000)
+    expect(lookupKnownTextModelContextLength('o3-mini')).toBe(200_000)
+    // Anthropic
+    expect(lookupKnownTextModelContextLength('claude-3.5-sonnet')).toBe(200_000)
+    expect(lookupKnownTextModelContextLength('claude-sonnet-4-6')).toBe(1_000_000)
+    // Google Gemini
+    expect(lookupKnownTextModelContextLength('gemini-1.5-pro')).toBe(2_097_152)
+    expect(lookupKnownTextModelContextLength('gemini-2.5-pro')).toBe(1_048_576)
+    // DeepSeek
+    expect(lookupKnownTextModelContextLength('Pro/deepseek-ai/DeepSeek-R1')).toBe(128_000)
+    expect(lookupKnownTextModelContextLength('deepseek-v3.2')).toBe(128_000)
+    // Zhipu GLM
+    expect(lookupKnownTextModelContextLength('glm-4.5-air')).toBe(128_000)
+    expect(lookupKnownTextModelContextLength('glm-4.7')).toBe(200_000)
+    expect(lookupKnownTextModelContextLength('glm-5')).toBe(200_000)
+    expect(lookupKnownTextModelContextLength('glm-4-long')).toBe(1_000_000)
+    // Moonshot Kimi
+    expect(lookupKnownTextModelContextLength('moonshot-v1-32k')).toBe(32_768)
+    expect(lookupKnownTextModelContextLength('kimi-k2')).toBe(128_000)
+    expect(lookupKnownTextModelContextLength('kimi-k2.5')).toBe(256_000)
+    // MiniMax
+    expect(lookupKnownTextModelContextLength('MiniMax-M1')).toBe(1_000_000)
+    expect(lookupKnownTextModelContextLength('MiniMax-M2.5')).toBe(204_800)
+    // Qwen / Bailian
+    expect(lookupKnownTextModelContextLength('qwen2.5-72b-instruct')).toBe(131_072)
+    expect(lookupKnownTextModelContextLength('qwen3-coder-plus')).toBe(262_144)
+    expect(lookupKnownTextModelContextLength('qwen3.5-plus')).toBe(1_000_000)
+    expect(lookupKnownTextModelContextLength('qwen-long')).toBe(10_000_000)
+    // StepFun
+    expect(lookupKnownTextModelContextLength('step-2-16k')).toBe(16_384)
+    expect(lookupKnownTextModelContextLength('step-3')).toBe(65_536)
+    expect(lookupKnownTextModelContextLength('step-3.5-flash')).toBe(256_000)
+    // Doubao
+    expect(lookupKnownTextModelContextLength('doubao-1-5-pro-32k-250115')).toBe(32_768)
+    expect(lookupKnownTextModelContextLength('doubao-seed-1-6-250615')).toBe(256_000)
+    expect(lookupKnownTextModelContextLength('doubao-seed-2-0-pro')).toBe(256_000)
+
+    // Unrecognized & image models MUST remain undefined (left blank)
+    expect(lookupKnownTextModelContextLength('custom-inhouse-model-v9')).toBeUndefined()
+    expect(lookupKnownTextModelContextLength('gpt-image-1.5')).toBeUndefined()
+    expect(resolveModelProfile('custom-inhouse-model-v9').contextLength).toBeUndefined()
+
+    const populated = autoPopulateModelProfiles(
+      ['deepseek-r1', 'custom-inhouse-model-v9', 'gpt-image-1.5'],
+      {}
+    )
+    expect(populated['deepseek-r1']?.contextLength).toBe(128_000)
+    expect(populated['custom-inhouse-model-v9']).toBeUndefined()
+    expect(populated['gpt-image-1.5']).toBeUndefined()
+  })
+
+  it('recovers in-flight thinking, output, tool calls, and subagents as interrupted on app restart', () => {
+    const mockSession: Session = {
+      id: 'sess_crash',
+      workspaceId: 'ws_1',
+      kind: 'chat',
+      title: 'Crash test',
+      folderName: 'crash',
+      status: 'active',
+      stage: 'd',
+      started: true,
+      unreadDone: false,
+      hasError: false,
+      selectedTextModel: 'gpt-5',
+      selectedImageModel: 'gpt-image-1',
+      contextUsedTokens: 1000,
+      createdAt: 1000,
+      updatedAt: 2000,
+      items: [
+        {
+          id: 'msg_a1',
+          role: 'assistant',
+          mode: 'text',
+          createdAt: 1500,
+          model: 'gpt-5',
+          content: 'Partial answer...',
+          reasoning: 'Thinking step...',
+          isStreaming: true,
+          isReasoningActive: true,
+          toolCalls: [
+            {
+              id: 'tc_1',
+              name: 'inspect_psd',
+              argsSummary: 'hero.psd',
+              status: 'running',
+              startedAt: 1600
+            }
+          ],
+          blocks: [
+            { id: 'b1', type: 'reasoning', text: 'Thinking step...', active: true },
+            {
+              id: 'b2',
+              type: 'tool',
+              toolCall: {
+                id: 'tc_1',
+                name: 'inspect_psd',
+                argsSummary: 'hero.psd',
+                status: 'running',
+                startedAt: 1600
+              }
+            }
+          ]
+        }
+      ],
+      subAgents: [
+        {
+          id: 'sub_1',
+          rootSessionId: 'sess_crash',
+          parentId: 'sess_crash',
+          workspaceId: 'ws_1',
+          title: 'Helper',
+          role: 'Artist',
+          mode: 'continuable',
+          status: 'running',
+          activationCount: 1,
+          selectedTextModel: 'gpt-5',
+          selectedImageModel: 'gpt-image-1',
+          contextUsedTokens: 0,
+          createdAt: 1700,
+          updatedAt: 1800,
+          items: [
+            {
+              id: 'sub_a1',
+              role: 'assistant',
+              mode: 'text',
+              createdAt: 1750,
+              content: '',
+              isStreaming: true
+            }
+          ]
+        }
+      ]
+    }
+
+    const { session: recovered, changed } = recoverInterruptedSession(mockSession, 5000)
+    expect(changed).toBe(true)
+    expect(recovered.items[0].isStreaming).toBe(false)
+    expect(recovered.items[0].isReasoningActive).toBe(false)
+    expect(recovered.items[0].interrupted).toBe(true)
+    expect(recovered.items[0].toolCalls?.[0].status).toBe('error')
+    expect(recovered.items[0].toolCalls?.[0].interrupted).toBe(true)
+    expect(recovered.items[0].blocks?.[0].type === 'reasoning' && recovered.items[0].blocks?.[0].active).toBe(false)
+    expect(recovered.subAgents?.[0].status).toBe('stopped')
+    expect(recovered.subAgents?.[0].items[0].interrupted).toBe(true)
+    expect(t('zh_CN', 'modelInterruptedWarn')).toBe('模型运行中断，请重试')
+
+    // Running recovery a second time on already-recovered session is a no-op
+    const second = recoverInterruptedSession(recovered, 6000)
+    expect(second.changed).toBe(false)
+  })
+
+  it('recognizes Office documents, guards image uploads, injects LLM text context, and gates Office tools by control tier', () => {
+    for (const ext of ['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx']) {
+      expect(isOfficeDocFile(`/docs/spec${ext}`)).toBe(true)
+      expect(isSupportedArtFile(`/docs/spec${ext}`)).toBe(true)
+    }
+    expect(isOfficeDocFile('/art/hero.png')).toBe(false)
+
+    const officeAtt = {
+      id: 'att_doc_1',
+      kind: 'office' as const,
+      name: 'character_brief.docx',
+      path: '/cache/preview.png',
+      sourcePath: '/ws/character_brief.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      officeInfo: {
+        path: '/ws/character_brief.docx',
+        name: 'character_brief.docx',
+        format: 'docx',
+        category: 'word' as const,
+        legacy: false,
+        pageCount: 2,
+        summaryText: '# Character Spec\nIce blue armor with crisp silhouette.',
+        previewPath: '/cache/preview.png'
+      }
+    }
+
+    // Raw Office attachments must not be sent as binary image uploads
+    expect(isLocalOnlyAttachment(officeAtt)).toBe(true)
+    // Text context injection formats summary cleanly for text LLMs
+    const ctx = buildOfficeAttachmentContextText([officeAtt])
+    expect(ctx).toContain('character_brief.docx')
+    expect(ctx).toContain('Ice blue armor')
+
+    // Office tools strictly gated by control mode
+    const fillTools = getAllowedToolNames('fill_prompt')
+    for (const r of OFFICE_READ_TOOLS) expect(fillTools).toContain(r)
+    for (const w of OFFICE_WRITE_TOOLS) expect(fillTools).not.toContain(w)
+
+    const autoTools = getAllowedToolNames('auto_generate')
+    for (const r of OFFICE_READ_TOOLS) expect(autoTools).toContain(r)
+    for (const w of OFFICE_WRITE_TOOLS) expect(autoTools).toContain(w)
+  })
+
+  it('parses base64 returns, GPT-Image partial SSE streams, and Google Gemini / Nano Banana native payloads', () => {
+    expect(getDefaultImageBaseUrl('gemini')).toBe(OFFICIAL_GEMINI_BASE_URL)
+    expect(filterImageModels(['gemini-2.5-flash-image', 'nano-banana-pro', 'gemini-2.5-pro'])).toEqual([
+      'gemini-2.5-flash-image',
+      'nano-banana-pro'
+    ])
+    expect(detectModelVendor('nano-banana-pro')).toBe('gemini')
+    expect(stripGeminiModelPrefix('models/gemini-2.5-flash-image')).toBe('gemini-2.5-flash-image')
+    expect(supportsGptImageStreaming('gpt-image-1.5')).toBe(true)
+    expect(supportsGptImageStreaming('chatgpt-image-latest')).toBe(true)
+    expect(supportsGptImageStreaming('doubao-seedream-4-0')).toBe(false)
+
+    // Base64 magic detection & data URI stripping
+    expect(parseBase64ImageData('data:image/jpeg;base64,/9j/4AAQ\nSkZJRg==')).toEqual({
+      base64: '/9j/4AAQSkZJRg==',
+      mimeType: 'image/jpeg',
+      ext: 'jpg'
+    })
+    expect(parseBase64ImageData('UklGRh4AAABXRUJQ')).toEqual({
+      base64: 'UklGRh4AAABXRUJQ',
+      mimeType: 'image/webp',
+      ext: 'webp'
+    })
+
+    // OpenAI / proxy base64 & data URI extraction
+    const openAiCands = extractRawImageCandidates({
+      data: [
+        { b64_json: 'iVBORw0KGgo=', revised_prompt: 'Stylized knight' },
+        { url: 'data:image/jpeg;base64,/9j/4AAQ==' }
+      ]
+    })
+    expect(openAiCands).toHaveLength(2)
+    expect(openAiCands[0].b64).toBe('iVBORw0KGgo=')
+    expect(openAiCands[1].b64).toContain('/9j/4AAQ==')
+
+    // Google Gemini / Nano Banana native generateContent inlineData response
+    const geminiCands = extractRawImageCandidates({
+      candidates: [
+        {
+          content: {
+            parts: [
+              { text: 'Here is your concept art.' },
+              { inlineData: { mimeType: 'image/jpeg', data: '/9j/4AAQNanoBanana==' } }
+            ]
+          }
+        }
+      ]
+    })
+    expect(geminiCands).toHaveLength(1)
+    expect(geminiCands[0]).toEqual({
+      b64: '/9j/4AAQNanoBanana==',
+      mimeType: 'image/jpeg',
+      revisedPrompt: 'Here is your concept art.'
+    })
+
+    // GPT-Image streaming SSE partial & completed events
+    const partialEv = parseImageSseEvent({
+      type: 'image_generation.partial_image',
+      partial_image_index: 0,
+      b64_json: 'iVBORpartial==',
+      output_format: 'png'
+    })
+    expect(partialEv).toEqual({
+      kind: 'partial',
+      b64: 'iVBORpartial==',
+      mimeType: 'image/png',
+      partialIndex: 1
+    })
+
+    const completedEv = parseImageSseEvent({
+      type: 'image_edit.completed',
+      b64_json: 'iVBORfinal=='
+    })
+    expect(completedEv.kind).toBe('completed')
+    if (completedEv.kind === 'completed') {
+      expect(completedEv.candidates[0].b64).toBe('iVBORfinal==')
+    }
+
+    // Aspect ratio & Gemini block reason helpers
+    expect(sizeToGeminiImageConfig('1536x1024', 'high', 'gemini-3-pro-image-preview')).toEqual({
+      aspectRatio: '3:2',
+      imageSize: '2K'
+    })
+    expect(sizeToGeminiImageConfig('1024x1024', 'auto', 'gemini-2.5-flash-image')).toEqual({
+      aspectRatio: '1:1'
+    })
+    expect(
+      extractGeminiBlockReason({ promptFeedback: { blockReason: 'SAFETY' } })
+    ).toContain('SAFETY')
   })
 })

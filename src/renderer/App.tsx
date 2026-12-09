@@ -1,4 +1,7 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
+import type { AttachmentItem } from '@shared/types'
+import { isSupportedArtFile } from '@shared/models'
+import { onNativeEvent } from '@core/native-protocol'
 import { useAppStore } from './store/useAppStore'
 import { TitleBar } from './components/TitleBar'
 import { SplashPage } from './components/Onboarding/SplashPage'
@@ -32,8 +35,43 @@ export const App: React.FC = () => {
   const selectSession = useAppStore((s) => s.selectSession)
   const setActiveSubAgent = useAppStore((s) => s.setActiveSubAgent)
   const setMainView = useAppStore((s) => s.setMainView)
+  const addAttachments = useAppStore((s) => s.addAttachments)
+  const showToast = useAppStore((s) => s.showToast)
+  const markActiveTasksInterrupted = useAppStore((s) => s.markActiveTasksInterrupted)
 
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>('splash')
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null)
+  const drawerSwipeStartRef = useRef<{ x: number; y: number } | null>(null)
+
+  const isAndroid = window.aritsia.platform === 'android'
+
+  // Follow system light/dark theme automatically on Windows, macOS, Linux, and Android
+  useEffect(() => {
+    const applyTheme = (isDark: boolean) => {
+      const root = document.documentElement
+      root.classList.toggle('dark', isDark)
+      root.classList.toggle('light', !isDark)
+    }
+
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+    if (mq) {
+      applyTheme(mq.matches)
+      const onChange = (e: MediaQueryListEvent) => applyTheme(e.matches)
+      mq.addEventListener('change', onChange)
+      const offNativeTheme = isAndroid
+        ? onNativeEvent<{ theme?: string }>('native:theme', (payload) => {
+            if (payload?.theme === 'light') applyTheme(false)
+            else if (payload?.theme === 'dark') applyTheme(true)
+          })
+        : () => {}
+      return () => {
+        mq.removeEventListener('change', onChange)
+        offNativeTheme()
+      }
+    }
+    return undefined
+  }, [isAndroid])
 
   useEffect(() => {
     void bootstrap()
@@ -48,10 +86,54 @@ export const App: React.FC = () => {
         setMainView('workspace')
       }
     })
+    const offShared = window.aritsia.window.onSharedFiles
+      ? window.aritsia.window.onSharedFiles(async (paths) => {
+          const valid = (paths || []).filter((p) => p && isSupportedArtFile(p))
+          if (valid.length === 0) return
+          try {
+            const inspected: AttachmentItem[] = []
+            for (const p of valid) {
+              inspected.push(await window.aritsia.art.inspectFile(p))
+            }
+            if (inspected.length > 0) {
+              addAttachments(inspected)
+              setMainView('workspace')
+              const loc = useAppStore.getState().settings?.locale ?? 'zh_CN'
+              showToast(
+                loc === 'zh_CN'
+                  ? `已从系统分享导入 ${inspected.length} 个文件`
+                  : `Imported ${inspected.length} shared file(s)`
+              )
+            }
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : String(err))
+          }
+        })
+      : () => {}
+    const onBeforeUnload = () => {
+      void markActiveTasksInterrupted()
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+
+    // Keep focused inputs scrolled visibly above Android soft keyboard (IME)
+    const onFocusIn = (e: FocusEvent) => {
+      if (!isAndroid) return
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT')) {
+        setTimeout(() => {
+          target.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+        }, 200)
+      }
+    }
+    window.addEventListener('focusin', onFocusIn)
+
     return () => {
       offText()
       offImg()
       offTray()
+      offShared()
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      window.removeEventListener('focusin', onFocusIn)
     }
   }, [
     bootstrap,
@@ -60,16 +142,95 @@ export const App: React.FC = () => {
     openSettingsView,
     selectSession,
     setActiveSubAgent,
-    setMainView
+    setMainView,
+    addAttachments,
+    showToast,
+    markActiveTasksInterrupted,
+    isAndroid
   ])
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) || null
   const activeSession = sessions.find((s) => s.id === activeSessionId) || null
 
+  const showMobileMenuButton =
+    Boolean(initialized && settings?.onboardingCompleted) &&
+    mainView !== 'settings' &&
+    mainView !== 'trace'
+
+  // Swipe right anywhere in main content body (excluding TitleBar & Composer/inputs/scrollable elements) to open Sidebar
+  const handleWorkspaceTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (mobileSidebarOpen || e.touches.length !== 1 || window.innerWidth >= 768) {
+      swipeStartRef.current = null
+      return
+    }
+    const target = e.target as HTMLElement | null
+    if (
+      target &&
+      target.closest(
+        '[data-no-sidebar-swipe="true"], textarea, input, select, canvas, pre, table, [role="slider"]'
+      )
+    ) {
+      swipeStartRef.current = null
+      return
+    }
+    swipeStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }
+  }
+
+  const handleWorkspaceTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current
+    if (!start || e.touches.length !== 1) return
+    const dx = e.touches[0].clientX - start.x
+    const dy = e.touches[0].clientY - start.y
+    if (Math.abs(dy) > 36 && Math.abs(dy) > Math.abs(dx)) {
+      swipeStartRef.current = null
+      return
+    }
+    if (dx > 56 && Math.abs(dx) > Math.abs(dy) * 1.55) {
+      swipeStartRef.current = null
+      setMobileSidebarOpen(true)
+    }
+  }
+
+  const handleWorkspaceTouchEnd = () => {
+    swipeStartRef.current = null
+  }
+
+  const handleDrawerTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!mobileSidebarOpen || e.touches.length !== 1) return
+    drawerSwipeStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }
+  }
+
+  const handleDrawerTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = drawerSwipeStartRef.current
+    if (!start || e.touches.length !== 1) return
+    const dx = e.touches[0].clientX - start.x
+    const dy = e.touches[0].clientY - start.y
+    if (dx < -48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      drawerSwipeStartRef.current = null
+      setMobileSidebarOpen(false)
+    }
+  }
+
+  const handleDrawerTouchEnd = () => {
+    drawerSwipeStartRef.current = null
+  }
+
   return (
-    /* Outer Antigravity matte charcoal shell (#121215) wrapping inset large-radius inner stages */
-    <div className="h-screen w-screen flex flex-col bg-ag-sidebar text-ag-text overflow-hidden border border-white/[0.08]">
-      <TitleBar />
+    /* Outer Antigravity shell wrapping inset large-radius inner stages + full-screen Android insets */
+    <div
+      style={{
+        paddingBottom: isAndroid ? 'var(--aritsia-inset-bottom, 0px)' : undefined,
+        paddingLeft: isAndroid ? 'var(--aritsia-inset-left, 0px)' : undefined,
+        paddingRight: isAndroid ? 'var(--aritsia-inset-right, 0px)' : undefined
+      }}
+      className={`h-full w-full flex flex-col bg-ag-sidebar text-ag-text overflow-hidden ${
+        isAndroid ? '' : 'border border-white/[0.08]'
+      }`}
+    >
+      <TitleBar
+        showMenuButton={showMobileMenuButton}
+        onToggleMenu={() => setMobileSidebarOpen((v) => !v)}
+      />
 
       {!initialized || !settings ? (
         <div className="flex-1 p-2 pt-0 flex min-h-0">
@@ -107,10 +268,47 @@ export const App: React.FC = () => {
           <TraceViewer session={activeSession} />
         </div>
       ) : (
-        <div className="flex-1 flex min-h-0 overflow-hidden bg-ag-sidebar">
-          <Sidebar />
+        <div
+          onTouchStart={handleWorkspaceTouchStart}
+          onTouchMove={handleWorkspaceTouchMove}
+          onTouchEnd={handleWorkspaceTouchEnd}
+          className="flex-1 flex min-h-0 overflow-hidden bg-ag-sidebar relative"
+        >
+          {/* Desktop & Tablet (>=768px): fixed left sidebar */}
+          <div className="hidden md:flex h-full shrink-0">
+            <Sidebar />
+          </div>
 
-          <div className="flex-1 flex min-w-0 min-h-0 pr-2 pb-2 pt-0.5 pl-0.5">
+          {/* Mobile Phone (<768px): animated slide-over sidebar drawer (open via button or right-swipe) */}
+          <div
+            className={`fixed inset-0 z-50 flex md:hidden transition-opacity duration-250 ease-out ${
+              mobileSidebarOpen
+                ? 'opacity-100 pointer-events-auto'
+                : 'opacity-0 pointer-events-none'
+            }`}
+            aria-hidden={!mobileSidebarOpen}
+          >
+            <div
+              className="fixed inset-0 bg-black/55 backdrop-blur-[1px]"
+              onClick={() => setMobileSidebarOpen(false)}
+            />
+            <div
+              onTouchStart={handleDrawerTouchStart}
+              onTouchMove={handleDrawerTouchMove}
+              onTouchEnd={handleDrawerTouchEnd}
+              style={{
+                paddingTop: isAndroid ? 'var(--aritsia-inset-top, 0px)' : undefined,
+                paddingBottom: isAndroid ? 'var(--aritsia-inset-bottom, 0px)' : undefined
+              }}
+              className={`relative z-10 h-full bg-ag-sidebar border-r border-white/[0.08] shadow-panel transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full'
+              }`}
+            >
+              <Sidebar onNavigate={() => setMobileSidebarOpen(false)} />
+            </div>
+          </div>
+
+          <div className="flex-1 flex min-w-0 min-h-0 px-1.5 pb-1.5 md:pr-2 md:pb-2 pt-0.5 md:pl-0.5">
             <main className="flex-1 flex flex-col min-w-0 min-h-0 rounded-[16px] bg-ag-bg border border-white/[0.08] overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
               {mainView === 'stats' ? (
                 <StatsView />

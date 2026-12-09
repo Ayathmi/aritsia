@@ -14,7 +14,11 @@ import type { Session } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 
-export const Sidebar: React.FC = () => {
+interface SidebarProps {
+  onNavigate?: () => void
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
   const settings = useAppStore((s) => s.settings)
   const workspaces = useAppStore((s) => s.workspaces)
   const sessions = useAppStore((s) => s.sessions)
@@ -34,6 +38,8 @@ export const Sidebar: React.FC = () => {
   const openSettingsView = useAppStore((s) => s.openSettingsView)
 
   const locale = settings?.locale ?? 'zh_CN'
+  const isAndroid = window.aritsia.platform === 'android'
+  const actionVisClass = isAndroid ? 'opacity-75' : 'opacity-0 group-hover:opacity-100'
 
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>({})
   const [renamingId, setRenamingId] = useState<string | null>(null)
@@ -84,7 +90,7 @@ export const Sidebar: React.FC = () => {
     if (unreadDone) {
       return (
         <span
-          className="w-2 h-2 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.85)] shrink-0"
+          className="ag-unread-dot w-2 h-2 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.85)] shrink-0"
           title="Completed"
         />
       )
@@ -99,7 +105,12 @@ export const Sidebar: React.FC = () => {
     return (
       <div
         key={sess.id}
-        onClick={() => !isRenaming && selectSession(sess.id)}
+        onClick={() => {
+          if (!isRenaming) {
+            selectSession(sess.id)
+            onNavigate?.()
+          }
+        }}
         onDoubleClick={(e) => {
           e.stopPropagation()
           startRename(sess)
@@ -147,7 +158,7 @@ export const Sidebar: React.FC = () => {
                 e.stopPropagation()
                 startRename(sess)
               }}
-              className="opacity-0 group-hover:opacity-100 p-0.5 text-ag-muted hover:text-white transition"
+              className={`${actionVisClass} p-0.5 text-ag-muted hover:text-white transition`}
               title={t(locale, 'rename')}
             >
               <Pencil className="w-3 h-3" />
@@ -158,7 +169,7 @@ export const Sidebar: React.FC = () => {
                 e.stopPropagation()
                 deleteSession(sess.id)
               }}
-              className="opacity-0 group-hover:opacity-100 p-0.5 text-ag-muted hover:text-red-400 transition"
+              className={`${actionVisClass} p-0.5 text-ag-muted hover:text-red-400 transition`}
               title={t(locale, 'delete')}
             >
               <Trash2 className="w-3 h-3" />
@@ -175,15 +186,21 @@ export const Sidebar: React.FC = () => {
       {/* Top Primary Actions (Item #13: Flows removed — Sessions only!) */}
       <div className="space-y-1 pb-3">
         <button
-          onClick={() => createSession('chat')}
-          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-[13px] text-white/95 font-normal transition"
+          onClick={() => {
+            void createSession('chat')
+            onNavigate?.()
+          }}
+          className="ag-new-chat-btn w-full flex items-center gap-2.5 px-3 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-[13px] text-white/95 font-normal transition"
         >
           <Plus className="w-3.5 h-3.5 text-ag-secondary" />
           <span>{t(locale, 'navNewChat')}</span>
         </button>
 
         <button
-          onClick={() => setMainView('stats')}
+          onClick={() => {
+            setMainView('stats')
+            onNavigate?.()
+          }}
           className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-[13px] transition ${
             mainView === 'stats'
               ? 'bg-white/[0.1] text-white font-medium'
@@ -195,7 +212,10 @@ export const Sidebar: React.FC = () => {
         </button>
 
         <button
-          onClick={() => openWorkspaceModal(null)}
+          onClick={() => {
+            openWorkspaceModal(null)
+            onNavigate?.()
+          }}
           className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-[13px] text-ag-secondary hover:bg-white/[0.05] hover:text-white transition"
         >
           <FolderPlus className="w-3.5 h-3.5 opacity-80" />
@@ -248,7 +268,10 @@ export const Sidebar: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => openWorkspaceHome(ws.id)}
+                    onClick={() => {
+                      openWorkspaceHome(ws.id)
+                      onNavigate?.()
+                    }}
                     className="flex-1 flex items-center gap-1.5 min-w-0 text-left"
                     title={ws.primaryFolder}
                   >
@@ -261,8 +284,9 @@ export const Sidebar: React.FC = () => {
                     onClick={(e) => {
                       e.stopPropagation()
                       void createSession('chat', ws.id)
+                      onNavigate?.()
                     }}
-                    className="p-1 rounded-md text-ag-muted opacity-0 group-hover:opacity-100 hover:bg-white/[0.1] hover:text-white transition shrink-0"
+                    className={`p-1 rounded-md text-ag-muted ${actionVisClass} hover:bg-white/[0.1] hover:text-white transition shrink-0`}
                     title={t(locale, 'navNewChat')}
                   >
                     <Plus className="w-3 h-3" />
@@ -273,8 +297,9 @@ export const Sidebar: React.FC = () => {
                     onClick={(e) => {
                       e.stopPropagation()
                       openWorkspaceModal(ws)
+                      onNavigate?.()
                     }}
-                    className="p-1 rounded-md text-ag-muted opacity-0 group-hover:opacity-100 hover:bg-white/[0.1] hover:text-white transition shrink-0"
+                    className={`p-1 rounded-md text-ag-muted ${actionVisClass} hover:bg-white/[0.1] hover:text-white transition shrink-0`}
                     title={t(locale, 'editWorkspaceTitle')}
                   >
                     <Pencil className="w-3 h-3" />
@@ -301,7 +326,10 @@ export const Sidebar: React.FC = () => {
       {/* Bottom: Settings */}
       <div className="pt-2">
         <button
-          onClick={openSettingsView}
+          onClick={() => {
+            openSettingsView()
+            onNavigate?.()
+          }}
           className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] text-ag-secondary hover:bg-white/[0.06] hover:text-white transition"
         >
           <Settings className="w-3.5 h-3.5 opacity-80" />

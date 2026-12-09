@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Search, X, FileImage, Layers, RefreshCw } from 'lucide-react'
+import { Search, X, FileImage, Layers, RefreshCw, FileText, FileSpreadsheet, Presentation } from 'lucide-react'
 import type { WorkspaceFileEntry } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
@@ -92,6 +92,9 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
             filtered.map((f) => {
               const checked = Boolean(selected[f.path])
               const isPsd = f.ext === '.psd'
+              const isWord = f.ext === '.doc' || f.ext === '.docx'
+              const isExcel = f.ext === '.xls' || f.ext === '.xlsx'
+              const isPpt = f.ext === '.ppt' || f.ext === '.pptx'
               return (
                 <label
                   key={f.path}
@@ -111,6 +114,12 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
                   />
                   {isPsd ? (
                     <Layers className="w-4 h-4 text-ag-accent shrink-0" />
+                  ) : isWord ? (
+                    <FileText className="w-4 h-4 text-sky-400 shrink-0" />
+                  ) : isExcel ? (
+                    <FileSpreadsheet className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : isPpt ? (
+                    <Presentation className="w-4 h-4 text-orange-400 shrink-0" />
                   ) : (
                     <FileImage className="w-4 h-4 text-ag-secondary shrink-0" />
                   )}

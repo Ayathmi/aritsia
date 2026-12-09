@@ -2,8 +2,9 @@ import React from 'react'
 import { ChevronUp, ChevronDown } from 'lucide-react'
 
 interface NumberInputProps {
-  value: number
-  onChange: (next: number) => void
+  value: number | undefined
+  onChange: (next: number | undefined) => void
+  allowEmpty?: boolean
   min?: number
   max?: number
   step?: number
@@ -17,6 +18,7 @@ interface NumberInputProps {
 export const NumberInput: React.FC<NumberInputProps> = ({
   value,
   onChange,
+  allowEmpty = false,
   min,
   max,
   step = 1,
@@ -26,6 +28,8 @@ export const NumberInput: React.FC<NumberInputProps> = ({
   disabled = false,
   size = 'md'
 }) => {
+  const hasNum = typeof value === 'number' && Number.isFinite(value)
+
   const clamp = (n: number): number => {
     let v = n
     if (min !== undefined) v = Math.max(min, v)
@@ -35,7 +39,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
 
   const bump = (delta: number) => {
     if (disabled) return
-    const base = Number.isFinite(value) ? value : min ?? 0
+    const base = hasNum ? value! : min ?? 0
     onChange(clamp(base + delta))
   }
 
@@ -60,7 +64,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
     >
       <input
         type="number"
-        value={Number.isFinite(value) ? value : ''}
+        value={hasNum ? value : ''}
         min={min}
         max={max}
         step={step}
@@ -68,16 +72,18 @@ export const NumberInput: React.FC<NumberInputProps> = ({
         placeholder={placeholder}
         onKeyDown={handleKeyDown}
         onChange={(e) => {
+          if (e.target.value === '') {
+            onChange(allowEmpty ? undefined : (min ?? 0))
+            return
+          }
           const parsed = Number(e.target.value)
           if (Number.isFinite(parsed)) {
             onChange(parsed)
-          } else if (e.target.value === '') {
-            onChange(min ?? 0)
           }
         }}
         onBlur={() => {
-          if (Number.isFinite(value)) {
-            const clamped = clamp(value)
+          if (hasNum) {
+            const clamped = clamp(value!)
             if (clamped !== value) onChange(clamped)
           }
         }}
@@ -87,7 +93,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
         <button
           type="button"
           tabIndex={-1}
-          disabled={disabled || (max !== undefined && value >= max)}
+          disabled={disabled || (max !== undefined && hasNum && value! >= max)}
           onClick={() => bump(step)}
           className="flex-1 flex items-center justify-center text-ag-muted hover:text-white hover:bg-white/[0.09] active:bg-white/[0.14] transition disabled:opacity-30"
           aria-label="Increment"
@@ -97,7 +103,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
         <button
           type="button"
           tabIndex={-1}
-          disabled={disabled || (min !== undefined && value <= min)}
+          disabled={disabled || (min !== undefined && hasNum && value! <= min)}
           onClick={() => bump(-step)}
           className="flex-1 flex items-center justify-center text-ag-muted hover:text-white hover:bg-white/[0.09] active:bg-white/[0.14] transition disabled:opacity-30"
           aria-label="Decrement"

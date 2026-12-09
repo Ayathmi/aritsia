@@ -62,7 +62,7 @@ export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value,
 
       {/* Clean single-layer popover: ascending tiers from top (只读) to bottom (加速模式) */}
       {open && (
-        <div className="absolute bottom-full right-0 mb-2 w-[268px] bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1.5 z-50 animate-ag-fade-up">
+        <div className="absolute bottom-full right-0 mb-2 w-[min(268px,86vw)] bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1.5 z-50 animate-ag-fade-up">
           <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-ag-muted tracking-wide">
             {t(locale, 'controlModeMenuTitle')}
           </div>

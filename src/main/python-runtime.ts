@@ -79,6 +79,12 @@ export class PythonRuntimeManager {
         path.join(base, 'python-runtime.tar.gz')
       ]
     }
+    if (process.platform === 'linux') {
+      return [
+        path.join(base, 'python-runtime-linux.tar.gz'),
+        path.join(base, 'python-runtime.tar.gz')
+      ]
+    }
     return [
       path.join(base, 'python-runtime.zip'),
       path.join(base, 'python-runtime.tar.gz')

@@ -1,4 +1,4 @@
-import type { AritsiaBridge } from './index'
+import type { AritsiaBridge } from '@shared/bridge-types'
 
 declare global {
   interface Window {

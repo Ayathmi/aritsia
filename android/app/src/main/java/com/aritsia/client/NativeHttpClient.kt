@@ -1,0 +1,275 @@
+package com.aritsia.client
+
+import android.util.Log
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStreamReader
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * Native OkHttp 4 networking layer bypassing WebView CORS limits.
+ * Supports JSON requests, multipart file uploads (/v1/images/edits),
+ * true line-by-line SSE streaming, direct file downloads, and per-request cancellation.
+ */
+class NativeHttpClient {
+
+    companion object {
+        private const val TAG = "AritsiaHttp"
+    }
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
+        .readTimeout(300, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+
+    fun abort(requestId: String) {
+        if (requestId.isBlank()) return
+        activeCalls.remove(requestId)?.let { call ->
+            Log.d(TAG, "Aborting request $requestId")
+            call.cancel()
+        }
+    }
+
+    fun request(params: JSONObject): JSONObject {
+        val requestId = params.optString("requestId", "req_${System.currentTimeMillis()}")
+        val url = params.optString("url")
+        val method = params.optString("method", "GET").uppercase()
+        val headersObj = params.optJSONObject("headers")
+        val multipartObj = params.optJSONObject("multipart")
+
+        val builder = Request.Builder().url(url)
+        var contentTypeHeader: String? = null
+        if (headersObj != null) {
+            val keys = headersObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = headersObj.optString(k)
+                if (k.equals("Content-Type", ignoreCase = true)) {
+                    contentTypeHeader = v
+                }
+                if (multipartObj == null || !k.equals("Content-Type", ignoreCase = true)) {
+                    builder.header(k, v)
+                }
+            }
+        }
+
+        val reqBody: RequestBody? = when {
+            multipartObj != null -> buildMultipartBody(multipartObj)
+            method == "GET" || method == "HEAD" -> null
+            else -> {
+                val bodyStr = params.optString("body", "")
+                val mediaType = (contentTypeHeader ?: "application/json; charset=utf-8").toMediaTypeOrNull()
+                bodyStr.toRequestBody(mediaType)
+            }
+        }
+
+        builder.method(method, reqBody)
+        val call = client.newCall(builder.build())
+        activeCalls[requestId] = call
+
+        return try {
+            call.execute().use { resp ->
+                val text = resp.body?.string() ?: ""
+                JSONObject()
+                    .put("status", resp.code)
+                    .put("ok", resp.isSuccessful)
+                    .put("text", text)
+            }
+        } catch (e: IOException) {
+            val canceled = call.isCanceled()
+            Log.w(TAG, "HTTP $method $url failed (canceled=$canceled): ${e.message}")
+            JSONObject()
+                .put("status", 0)
+                .put("ok", false)
+                .put("text", "")
+                .put("error", if (canceled) "ABORTED" else (e.message ?: e.toString()))
+        } finally {
+            activeCalls.remove(requestId)
+        }
+    }
+
+    fun streamSse(
+        params: JSONObject,
+        onEvent: (event: String?, data: String) -> Unit
+    ): JSONObject {
+        val requestId = params.optString("requestId", "sse_${System.currentTimeMillis()}")
+        val url = params.optString("url")
+        val method = params.optString("method", "POST").uppercase()
+        val headersObj = params.optJSONObject("headers")
+        val multipartObj = params.optJSONObject("multipart")
+        val bodyStr = params.optString("body", "")
+
+        val builder = Request.Builder().url(url)
+        var contentTypeHeader = "application/json; charset=utf-8"
+        if (headersObj != null) {
+            val keys = headersObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = headersObj.optString(k)
+                if (k.equals("Content-Type", ignoreCase = true)) {
+                    contentTypeHeader = v
+                }
+                if (multipartObj == null || !k.equals("Content-Type", ignoreCase = true)) {
+                    builder.header(k, v)
+                }
+            }
+        }
+        builder.header("Accept", "text/event-stream, application/json")
+        val reqBody: RequestBody = if (multipartObj != null) {
+            buildMultipartBody(multipartObj)
+        } else {
+            bodyStr.toRequestBody(contentTypeHeader.toMediaTypeOrNull())
+        }
+        builder.method(method, reqBody)
+
+        val call = client.newCall(builder.build())
+        activeCalls[requestId] = call
+
+        return try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val errText = resp.body?.string() ?: ""
+                    Log.w(TAG, "SSE HTTP ${resp.code} from $url")
+                    return JSONObject()
+                        .put("status", resp.code)
+                        .put("ok", false)
+                        .put("errorText", errText)
+                }
+
+                val body = resp.body
+                    ?: return JSONObject()
+                        .put("status", resp.code)
+                        .put("ok", false)
+                        .put("errorText", "Empty SSE response body")
+
+                val respContentType = (resp.header("Content-Type") ?: "").lowercase()
+                if (!respContentType.contains("text/event-stream")) {
+                    // Server returned plain JSON instead of SSE (common on OpenAI-compat image proxies)
+                    val fullText = body.string()
+                    return JSONObject()
+                        .put("status", resp.code)
+                        .put("ok", true)
+                        .put("isJsonFallback", true)
+                        .put("text", fullText)
+                }
+
+                BufferedReader(InputStreamReader(body.byteStream(), StandardCharsets.UTF_8)).use { reader ->
+                    var currentEvent: String? = null
+                    val dataLines = mutableListOf<String>()
+
+                    fun flushEvent() {
+                        if (dataLines.isNotEmpty()) {
+                            val joined = dataLines.joinToString("\n")
+                            onEvent(currentEvent, joined)
+                            dataLines.clear()
+                        }
+                        currentEvent = null
+                    }
+
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) {
+                            flushEvent()
+                        } else if (line.startsWith(":")) {
+                            // SSE heartbeat comment — ignore
+                        } else if (line.startsWith("event:")) {
+                            currentEvent = line.substring(6).trim()
+                        } else if (line.startsWith("data:")) {
+                            val payload = line.substring(5)
+                            dataLines.add(if (payload.startsWith(" ")) payload.substring(1) else payload)
+                        }
+                    }
+                    flushEvent()
+                }
+
+                JSONObject()
+                    .put("status", resp.code)
+                    .put("ok", true)
+            }
+        } catch (e: IOException) {
+            val canceled = call.isCanceled()
+            Log.w(TAG, "SSE $url ended (canceled=$canceled): ${e.message}")
+            JSONObject()
+                .put("status", 0)
+                .put("ok", false)
+                .put("errorText", if (canceled) "ABORTED" else (e.message ?: e.toString()))
+        } finally {
+            activeCalls.remove(requestId)
+        }
+    }
+
+    fun downloadFile(params: JSONObject): JSONObject {
+        val requestId = params.optString("requestId", "dl_${System.currentTimeMillis()}")
+        val url = params.optString("url")
+        val destPath = params.optString("destPath")
+
+        val destFile = File(destPath)
+        destFile.parentFile?.mkdirs()
+
+        val call = client.newCall(Request.Builder().url(url).get().build())
+        activeCalls[requestId] = call
+
+        return try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("Download HTTP ${resp.code} for $url")
+                }
+                val stream = resp.body?.byteStream() ?: throw IOException("Empty download body")
+                FileOutputStream(destFile).use { out ->
+                    stream.copyTo(out)
+                }
+                JSONObject().put("path", destFile.absolutePath)
+            }
+        } finally {
+            activeCalls.remove(requestId)
+        }
+    }
+
+    private fun buildMultipartBody(mp: JSONObject): RequestBody {
+        val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
+        val fields = mp.optJSONObject("fields")
+        if (fields != null) {
+            val keys = fields.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                builder.addFormDataPart(k, fields.optString(k))
+            }
+        }
+        val files = mp.optJSONArray("files")
+        if (files != null) {
+            for (i in 0 until files.length()) {
+                val entry = files.optJSONObject(i) ?: continue
+                val field = entry.optString("field", "image")
+                val filePath = entry.optString("filePath")
+                val fileName = entry.optString("fileName", File(filePath).name)
+                val mimeType = entry.optString("mimeType", "image/png")
+                val file = File(filePath)
+                if (file.exists() && file.isFile) {
+                    builder.addFormDataPart(
+                        field,
+                        fileName,
+                        file.asRequestBody(mimeType.toMediaTypeOrNull())
+                    )
+                }
+            }
+        }
+        return builder.build()
+    }
+}

@@ -272,7 +272,7 @@ class McpStdioClient {
     await this.request('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
-      clientInfo: { name: 'Aritsia', version: '1.0.6' }
+      clientInfo: { name: 'Aritsia', version: '1.0.7' }
     })
 
     // 2. notifications/initialized

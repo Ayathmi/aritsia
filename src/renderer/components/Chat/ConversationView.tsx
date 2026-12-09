@@ -28,6 +28,7 @@ import { Composer } from './Composer'
 import { SubAgentTreePopover } from './SubAgentTreePopover'
 import { MergeModal } from '../Merge/MergeModal'
 import { SelectionEditorModal } from '../Selection/SelectionEditorModal'
+import { DocumentStudioModal } from '../Document/DocumentStudioModal'
 
 interface ConversationViewProps {
   workspace: Workspace
@@ -55,6 +56,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
   const locale = settings.locale
   const isMac = window.aritsia.platform === 'darwin'
+  const isAndroid = window.aritsia.platform === 'android'
   const activeSubAgentId = activeAgentBySession[session.id] || null
   const activeSubAgent = activeSubAgentId
     ? (session.subAgents || []).find((sub) => sub.id === activeSubAgentId) || null
@@ -68,12 +70,14 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const isCompacting = Boolean(compactingSessions[session.id])
 
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null)
+  const [touchSelectionText, setTouchSelectionText] = useState<string>('')
   const [lightboxPath, setLightboxPath] = useState<string | null>(null)
   const [mergeTarget, setMergeTarget] = useState<{
     item: TimelineItem
     image: GeneratedImageItem
   } | null>(null)
   const [maskTargetAttachment, setMaskTargetAttachment] = useState<AttachmentItem | null>(null)
+  const [officeTargetAttachment, setOfficeTargetAttachment] = useState<AttachmentItem | null>(null)
 
   const timelineEndRef = useRef<HTMLDivElement | null>(null)
 
@@ -103,6 +107,17 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
     window.addEventListener('click', close)
     return () => window.removeEventListener('click', close)
   }, [ctxMenu])
+
+  // Android / touch text selection watcher -> floating "Extract as Image Prompt" pill
+  useEffect(() => {
+    if (!isAndroid) return
+    const onSelectionChange = () => {
+      const sel = window.getSelection()?.toString().trim() || ''
+      setTouchSelectionText(sel.length >= 2 ? sel : '')
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => document.removeEventListener('selectionchange', onSelectionChange)
+  }, [isAndroid])
 
   const activeTextModel =
     activeSubAgent?.selectedTextModel || session.selectedTextModel || settings.defaultTextModel
@@ -188,13 +203,13 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-ag-bg relative">
       {/* Clean Top Session Telemetry Bar with SubAgent Tree Switcher, Trace Button, Context Label & Compaction */}
-      <div className="px-5 py-2 border-b border-white/[0.06] bg-ag-bg flex items-center justify-between gap-3 shrink-0 flex-wrap">
-        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+      <div className="px-3 sm:px-5 py-1.5 sm:py-2 border-b border-white/[0.06] bg-ag-bg flex items-center justify-between gap-2 sm:gap-3 shrink-0 flex-wrap">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-wrap">
           {/* Root Session Title (click returns to Root when inspecting a SubAgent) */}
           <button
             type="button"
             onClick={() => activeSubAgent && setActiveSubAgent(session.id, null)}
-            className={`text-[12.5px] font-medium truncate max-w-[260px] transition ${
+            className={`text-[12px] sm:text-[12.5px] font-medium truncate max-w-[140px] sm:max-w-[260px] transition ${
               activeSubAgent
                 ? 'text-ag-muted hover:text-white cursor-pointer'
                 : 'text-ag-secondary cursor-default'
@@ -252,9 +267,9 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
           </button>
         </div>
 
-        <div className="flex items-center gap-3 text-[11.5px]">
+        <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-[11.5px] flex-wrap">
           {activeTextTask && activeTextTask.liveTokensPerSecond > 0 && (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-ag-accent/12 border border-ag-accent/25 text-ag-accent">
+            <div className="flex items-center gap-1.5 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-ag-accent/12 border border-ag-accent/25 text-ag-accent">
               <Gauge className="w-3.5 h-3.5" />
               <span>
                 {activeTextTask.liveTokensPerSecond} {t(locale, 'tokensPerSec')}
@@ -264,15 +279,15 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
           {/* Item #18: Context Occupancy Monitor with explicit "上下文占用" text */}
           <div
-            className="flex items-center gap-2 text-ag-secondary"
+            className="flex items-center gap-1.5 sm:gap-2 text-ag-secondary"
             title={t(locale, 'contextOccupancyLabel')}
           >
-            <Database className="w-3.5 h-3.5 text-ag-muted" />
-            <span className="text-ag-muted">{t(locale, 'contextOccupancyLabel')}</span>
+            <Database className="w-3.5 h-3.5 text-ag-muted shrink-0" />
+            <span className="hidden sm:inline text-ag-muted">{t(locale, 'contextOccupancyLabel')}</span>
             <span className="tabular-nums text-white/90">
               {contextUsed.toLocaleString()} / {contextLimit.toLocaleString()}
             </span>
-            <div className="w-14 h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+            <div className="w-10 sm:w-14 h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all ${
                   contextPct >= (settings.compactionThresholdPercent || 90)
@@ -409,17 +424,17 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       )}
 
       {/* Unified Timeline Stream */}
-      <div className="flex-1 overflow-y-auto px-4 py-5">
-        <div className="w-full max-w-[980px] mx-auto space-y-6">
+      <div className="flex-1 overflow-y-auto px-2.5 sm:px-4 py-3.5 sm:py-5">
+        <div className="w-full max-w-[980px] mx-auto space-y-5 sm:space-y-6">
           {visibleItems.length === 0 && !activeImageTask && (
-            <div className="py-16 text-center space-y-3 animate-ag-fade-up">
+            <div className="py-12 sm:py-16 text-center space-y-3 animate-ag-fade-up">
               <div className="w-11 h-11 mx-auto rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-center text-white/85">
                 <Sparkles className="w-5 h-5" />
               </div>
-              <h3 className="text-[18px] font-medium text-white">
+              <h3 className="text-[17px] sm:text-[18px] font-medium text-white">
                 {activeSubAgent ? activeSubAgent.title : session.title}
               </h3>
-              <p className="text-[13px] text-ag-secondary max-w-[460px] mx-auto leading-relaxed">
+              <p className="text-[12.5px] sm:text-[13px] text-ag-secondary max-w-[460px] mx-auto leading-relaxed px-2">
                 {activeSubAgent?.role || t(locale, 'sessionEmptyHero')}
               </p>
             </div>
@@ -427,14 +442,17 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
           {visibleItems.map((item) =>
             item.role === 'image_result' ? (
-              <GeneratedImageCard
-                key={item.id}
-                item={item}
-                onOpenMerge={(it, img) => setMergeTarget({ item: it, image: img })}
-                onOpenLightbox={setLightboxPath}
-                onEditGenerated={handleEditGenerated}
-                onMaskGenerated={openMaskEditorForImage}
-              />
+              item.isStreaming && activeImageTask?.itemId === item.id ? null : (
+                <GeneratedImageCard
+                  key={item.id}
+                  workspaceId={workspace.id}
+                  item={item}
+                  onOpenMerge={(it, img) => setMergeTarget({ item: it, image: img })}
+                  onOpenLightbox={setLightboxPath}
+                  onEditGenerated={handleEditGenerated}
+                  onMaskGenerated={openMaskEditorForImage}
+                />
+              )
             ) : (
               <MessageItem
                 key={item.id}
@@ -443,6 +461,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                   setCtxMenu({ x: e.clientX, y: e.clientY, text: selectedText })
                 }
                 onOpenImageLightbox={setLightboxPath}
+                onOpenOfficeDoc={setOfficeTargetAttachment}
               />
             )
           )}
@@ -466,9 +485,13 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                                 sec: Math.round((activeImageTask.retryDelayMs || 0) / 1000)
                               })
                       })
-                    : locale === 'zh_CN'
-                      ? '正在生成图像...'
-                      : 'Generating image...'}
+                    : activeImageTask.partialImagePath
+                      ? locale === 'zh_CN'
+                        ? `正在渲染中间预览 #${activeImageTask.partialImageIndex || 1}...`
+                        : `Streaming partial preview #${activeImageTask.partialImageIndex || 1}...`
+                      : locale === 'zh_CN'
+                        ? '正在生成图像...'
+                        : 'Generating image...'}
                 </span>
               </div>
 
@@ -480,12 +503,17 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
               )}
 
               {activeImageTask.partialImagePath ? (
-                <div className="rounded-xl overflow-hidden bg-checkerboard border border-white/[0.08] flex justify-center">
+                <div className="relative rounded-xl overflow-hidden bg-checkerboard border border-white/[0.08] flex justify-center">
                   <img
                     src={window.aritsia.toFileUrl(activeImageTask.partialImagePath)}
                     alt="Partial preview"
-                    className="max-h-[340px] object-contain opacity-90"
+                    className="max-h-[340px] object-contain transition-opacity duration-300"
                   />
+                  <span className="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-full bg-black/60 text-white text-[11px] backdrop-blur-sm">
+                    {locale === 'zh_CN'
+                      ? `中间预览 #${activeImageTask.partialImageIndex || 1}`
+                      : `Partial #${activeImageTask.partialImageIndex || 1}`}
+                  </span>
                 </div>
               ) : (
                 <div className="h-[180px] rounded-xl bg-ag-bg/80 border border-white/[0.07] flex flex-col items-center justify-center gap-2 text-ag-muted">
@@ -516,6 +544,26 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         primaryFolder={workspace.primaryFolder}
         activeSubAgent={activeSubAgent}
       />
+
+      {/* Touch-friendly floating "Extract as Image Prompt" pill on Android */}
+      {isAndroid && touchSelectionText && (
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 animate-ag-fade-up">
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              extractPromptToComposer(touchSelectionText)
+              showToast(t(locale, 'extractedPromptToast'))
+              window.getSelection()?.removeAllRanges()
+              setTouchSelectionText('')
+            }}
+            className="px-4 py-2 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] shadow-panel flex items-center gap-1.5"
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            <span>{t(locale, 'ctxExtractPrompt')}</span>
+          </button>
+        </div>
+      )}
 
       {/* Clean Single-Layer Selection Context Menu (Item #2 + macOS shortcut hints) */}
       {ctxMenu && (
@@ -559,12 +607,12 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       {lightboxPath && (
         <div
           onClick={() => setLightboxPath(null)}
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-8 cursor-zoom-out"
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-8 cursor-zoom-out"
         >
           <button
             type="button"
             onClick={() => setLightboxPath(null)}
-            className="absolute top-12 right-6 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white"
+            className="absolute top-4 right-4 sm:top-12 sm:right-6 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white"
           >
             <X className="w-5 h-5" />
           </button>
@@ -610,17 +658,37 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         }}
       />
 
-      {/* Merge / Export Modal */}
-      <MergeModal
-        open={Boolean(mergeTarget)}
+      {/* Office Document Studio Modal (for docs clicked in conversation history) */}
+      <DocumentStudioModal
+        open={Boolean(officeTargetAttachment)}
+        attachment={officeTargetAttachment}
         workspaceId={workspace.id}
         sessionId={session.id}
-        primaryFolder={workspace.primaryFolder}
-        item={mergeTarget?.item ?? null}
-        image={mergeTarget?.image ?? null}
-        defaultPsdPath={session.primaryPsdPath}
-        onClose={() => setMergeTarget(null)}
+        onClose={() => setOfficeTargetAttachment(null)}
+        onAttachScreenshot={async (imgPath) => {
+          try {
+            const inspected = await window.aritsia.art.inspectFile(imgPath)
+            addAttachments([inspected])
+            setOfficeTargetAttachment(null)
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : String(err))
+          }
+        }}
       />
+
+      {/* Merge / Export Modal (Desktop only — Android saves directly via SAF) */}
+      {!isAndroid && (
+        <MergeModal
+          open={Boolean(mergeTarget)}
+          workspaceId={workspace.id}
+          sessionId={session.id}
+          primaryFolder={workspace.primaryFolder}
+          item={mergeTarget?.item ?? null}
+          image={mergeTarget?.image ?? null}
+          defaultPsdPath={session.primaryPsdPath}
+          onClose={() => setMergeTarget(null)}
+        />
+      )}
     </div>
   )
 }

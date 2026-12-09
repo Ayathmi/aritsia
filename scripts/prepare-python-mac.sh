@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Prepares an offline, relocatable Python 3.12 runtime for macOS (arm64 or x86_64)
-# with Pillow, psd-tools, numpy, scipy, and aggdraw pre-installed into resources/python-runtime-mac.tar.gz.
+# with Pillow, psd-tools, numpy, scipy, aggdraw, and Office document libs pre-installed into resources/python-runtime-mac.tar.gz.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -32,9 +32,9 @@ tar -xzf "${WORK_DIR}/${ARCHIVE_NAME}" -C "$WORK_DIR"
 PY_BIN="${WORK_DIR}/python/bin/python3"
 chmod +x "$PY_BIN"
 
-echo "[Aritsia] Installing Pillow, psd-tools, numpy, scipy, aggdraw..."
+echo "[Aritsia] Installing Pillow, psd-tools, numpy, scipy, aggdraw & Office libs..."
 "$PY_BIN" -m pip install --no-cache-dir --upgrade pip
-"$PY_BIN" -m pip install --no-cache-dir pillow psd-tools numpy scipy aggdraw
+"$PY_BIN" -m pip install --no-cache-dir pillow psd-tools numpy scipy aggdraw python-docx openpyxl python-pptx xlrd olefile
 
 echo "[Aritsia] Packing ${OUT_ARCHIVE}..."
 rm -rf "${PROJECT_ROOT}/python-runtime"

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="aritsia_files" path="." />
+    <cache-path name="aritsia_cache" path="." />
+    <external-files-path name="aritsia_ext_files" path="." />
+</paths>
