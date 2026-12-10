@@ -2,7 +2,7 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
-## Unreleased (Security Hardening & Production Art Pipeline Upgrade)
+## v1.0.9 (Security Hardening & Production Art Pipeline Upgrade)
 
 ### Security & Privacy (`S01–S16`)
 - **OS Keystore Secret Protection (`S01`)**: Encrypted API key storage via Electron `safeStorage` (DPAPI / Keychain / libsecret) on desktop and Android Keystore AES-256-GCM on mobile, with automatic migration from legacy plaintext configs and zero-secret config export/import.

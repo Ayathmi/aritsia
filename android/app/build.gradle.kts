@@ -13,12 +13,12 @@ val localPsdToolsWheel = rootProject.file("../tmp/android-wheels/psd_tools-1.27.
 // Automatically sync versionName & versionCode from root package.json
 val rootPkgFile = rootProject.file("../package.json")
 val pkgVersion = if (rootPkgFile.exists()) {
-    Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(rootPkgFile.readText())?.groupValues?.get(1) ?: "1.0.8"
+    Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(rootPkgFile.readText())?.groupValues?.get(1) ?: "1.0.9"
 } else {
-    "1.0.8"
+    "1.0.9"
 }
 val pkgParts = pkgVersion.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
-val computedVersionCode = (pkgParts.getOrElse(0) { 1 } * 10000) + (pkgParts.getOrElse(1) { 0 } * 100) + pkgParts.getOrElse(2) { 8 }
+val computedVersionCode = (pkgParts.getOrElse(0) { 1 } * 10000) + (pkgParts.getOrElse(1) { 0 } * 100) + pkgParts.getOrElse(2) { 9 }
 
 val releaseKeystorePath = System.getenv("ARITSIA_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 val hasReleaseSigning = releaseKeystorePath != null && file(releaseKeystorePath).exists()
