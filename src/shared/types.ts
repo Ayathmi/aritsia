@@ -277,6 +277,47 @@ export interface PromptTemplateItem {
   defaultBackground?: ImageGenerationParams['background']
 }
 
+export type WorkflowLogicGate = 'AND' | 'OR' | 'NOT' | 'XOR'
+
+export type WorkflowConditionKind = 'output_success' | 'has_image' | 'image_count_enough'
+
+export interface WorkflowConditionItem {
+  id: string
+  kind: WorkflowConditionKind
+  minImageCount?: number
+}
+
+export type WorkflowNodeType = 'start' | 'step' | 'logic' | 'loop' | 'jump' | 'end'
+
+export interface WorkflowNode {
+  id: string
+  type: WorkflowNodeType
+  title: string
+  x: number
+  y: number
+  /** For 'step': role label & per-step injected prompt */
+  role?: string
+  promptTemplate?: string
+  /** For 'logic': Boolean gate & condition predicates */
+  gate?: WorkflowLogicGate
+  conditions?: WorkflowConditionItem[]
+  trueTargetId?: string
+  falseTargetId?: string
+  /** For 'loop': max loop count & loop body/exit targets */
+  maxIterations?: number
+  loopBodyTargetId?: string
+  loopExitTargetId?: string
+  /** For 'jump' or linear 'start'/'step': next target node */
+  nextNodeId?: string
+}
+
+export interface WorkflowEdge {
+  id: string
+  from: string
+  to: string
+  label?: string
+}
+
 export interface WorkflowTemplate {
   id: string
   name: string
@@ -291,6 +332,9 @@ export interface WorkflowTemplate {
     promptTemplate: string
     acceptanceCriteria?: string
   }>
+  /** Item 7: Visual node graph supporting linear steps, logic gates, count loops, and jumps */
+  nodes?: WorkflowNode[]
+  edges?: WorkflowEdge[]
   createdAt: number
   updatedAt: number
 }
@@ -328,6 +372,7 @@ export interface StagingEntry {
 export interface ProviderHealthResult {
   providerId: string
   ok: boolean
+  httpStatus?: number
   status: 'ok' | 'invalid_format' | 'invalid_key' | 'insufficient_quota' | 'model_mismatch' | 'network_error'
   latencyMs: number
   message: string
@@ -358,6 +403,9 @@ export interface TaskRoutingConfig {
   docSummary?: TaskRouteTarget
   failoverText?: TaskRouteTarget
   failoverImage?: TaskRouteTarget
+  /** Item 37: User-ordered custom failover lists for text & image models */
+  failoverTextList?: TaskRouteTarget[]
+  failoverImageList?: TaskRouteTarget[]
   fallbackTextProviderId?: string
   fallbackTextModel?: string
   fallbackImageProviderId?: string
@@ -519,6 +567,7 @@ export interface AppSettings {
   compactionStrategy?: CompactionStrategy
   taskRouting?: TaskRoutingConfig
   promptTemplates?: PromptTemplateItem[]
+  workflowTemplates?: WorkflowTemplate[]
   embedAiProvenanceMetadata?: boolean
   watermarkExportedImages?: boolean
   redactPathsInLogs?: boolean

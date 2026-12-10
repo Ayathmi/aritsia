@@ -17,7 +17,8 @@ import {
   Lock,
   FileText,
   FileSpreadsheet,
-  Presentation
+  Presentation,
+  Workflow
 } from 'lucide-react'
 import type {
   AttachmentItem,
@@ -26,10 +27,14 @@ import type {
   SubAgentSession
 } from '@shared/types'
 import { isSupportedArtFile } from '@shared/models'
+import { compileWorkflowToPrompt } from '@shared/workflow-engine'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { PsdLayerPopover } from './PsdLayerPopover'
 import { GifFrameModal } from './GifFrameModal'
+import { BatchArtModal } from './BatchArtModal'
+import { WorkflowTemplatesModal } from './WorkflowTemplatesModal'
 import { SelectionEditorModal } from '../Selection/SelectionEditorModal'
 import { DocumentStudioModal } from '../Document/DocumentStudioModal'
 import { WorkspaceFilePicker } from '../Workspace/WorkspaceFilePicker'
@@ -177,11 +182,20 @@ export const Composer: React.FC<ComposerProps> = ({
   const [customW, setCustomW] = useState(1024)
   const [customH, setCustomH] = useState(1024)
   const [showAdvancedImgOpts, setShowAdvancedImgOpts] = useState(false)
+  const [batchModalOpen, setBatchModalOpen] = useState(false)
+  const [workflowModalOpen, setWorkflowModalOpen] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [importing, setImporting] = useState(false)
 
   const hoverCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const negTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  useAndroidBackHandler(customSizeOpen, () => setCustomSizeOpen(false))
+  useAndroidBackHandler(attachMenuOpen, () => setAttachMenuOpen(false))
+  useAndroidBackHandler(wsFilePickerOpen, () => setWsFilePickerOpen(false))
+  useAndroidBackHandler(Boolean(gifModalAttachment), () => setGifModalAttachment(null))
+  useAndroidBackHandler(Boolean(officeAttachment), () => setOfficeAttachment(null))
 
   // Compact auto-expanding textarea height with smooth vertical scroll above max height
   useEffect(() => {
@@ -193,6 +207,17 @@ export const Composer: React.FC<ComposerProps> = ({
     el.style.height = `${Math.max(24, nextH)}px`
     el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden'
   }, [composerPrompt, composerMode])
+
+  // Auto-expanding Negative Prompt textarea matching the positive prompt box (Item #38)
+  useEffect(() => {
+    const el = negTextareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const maxH = 120
+    const nextH = Math.min(el.scrollHeight, maxH)
+    el.style.height = `${Math.max(24, nextH)}px`
+    el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden'
+  }, [imageNegativePrompt, showAdvancedImgOpts, composerMode])
 
   const isInstantSubAgent = activeSubAgent?.mode === 'instant'
   const effectiveAgentTaskKey = activeSubAgent ? activeSubAgent.id : session?.id || ''
@@ -651,22 +676,25 @@ export const Composer: React.FC<ComposerProps> = ({
             className="w-full resize-none bg-transparent text-[13.5px] leading-[1.55] text-white placeholder:text-ag-muted focus:outline-none min-h-[24px] max-h-[152px]"
           />
 
-          {/* F05: Optional Negative Prompt & Deterministic Seed Row in Image Mode */}
+          {/* Item #38: "更多设置" — Negative Prompt styled identically to Positive Prompt, plus Random Seed on its own line */}
           {composerMode === 'image' && (showAdvancedImgOpts || imageNegativePrompt || imageSeed !== undefined) && (
-            <div className="mt-1.5 pt-1.5 border-t border-white/[0.06] flex flex-wrap items-center gap-2">
-              <input
-                type="text"
+            <div className="mt-2 pt-2 border-t border-white/[0.06] space-y-2">
+              <textarea
+                ref={negTextareaRef}
+                rows={1}
                 value={imageNegativePrompt}
                 onChange={(e) => setImageOptions({ negativePrompt: e.target.value })}
                 placeholder={
                   locale === 'zh_CN'
-                    ? '负向提示词（如：低质量、多余手指、模糊、水印）'
-                    : 'Negative prompt (e.g. blurry, extra fingers, watermark)'
+                    ? '负向提示词（例如：低质量、多余手指、模糊、水印...）'
+                    : 'Negative prompt (e.g. blurry, extra fingers, watermark...)'
                 }
-                className="flex-1 min-w-[180px] px-2.5 py-1 rounded-lg bg-ag-bg border border-white/[0.07] text-[11.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent/50"
+                className="w-full resize-none bg-transparent text-[13.5px] leading-[1.55] text-white placeholder:text-ag-muted focus:outline-none min-h-[24px] max-h-[120px]"
               />
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-[11px] text-ag-muted">Seed</span>
+              <div className="pt-1.5 border-t border-white/[0.05] flex items-center gap-2.5">
+                <span className="text-[12px] text-ag-secondary shrink-0">
+                  {locale === 'zh_CN' ? '随机种子' : 'Random Seed'}
+                </span>
                 <input
                   type="number"
                   value={imageSeed ?? ''}
@@ -674,8 +702,8 @@ export const Composer: React.FC<ComposerProps> = ({
                     const raw = e.target.value.trim()
                     setImageOptions({ seed: raw === '' ? undefined : Number(raw) })
                   }}
-                  placeholder="Random"
-                  className="w-24 px-2 py-1 rounded-lg bg-ag-bg border border-white/[0.07] text-[11.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent/50"
+                  placeholder={locale === 'zh_CN' ? '留空为随机' : 'Leave blank for random'}
+                  className="w-44 px-2.5 py-1 rounded-lg bg-ag-bg border border-white/[0.08] text-[12px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent/50"
                 />
               </div>
             </div>
@@ -725,6 +753,17 @@ export const Composer: React.FC<ComposerProps> = ({
                 options={countOptions}
                 onChange={(val) => setImageOptions({ n: Number(val) })}
               />
+              <button
+                type="button"
+                onClick={() => setShowAdvancedImgOpts((v) => !v)}
+                className={`h-7 px-2 rounded-lg text-[11px] transition whitespace-nowrap ${
+                  showAdvancedImgOpts || imageNegativePrompt || imageSeed !== undefined
+                    ? 'bg-ag-accent/15 text-ag-accent'
+                    : 'text-ag-muted hover:text-white hover:bg-white/[0.07]'
+                }`}
+              >
+                {locale === 'zh_CN' ? '更多设置' : 'More Settings'}
+              </button>
             </div>
           </div>
         )}
@@ -789,6 +828,31 @@ export const Composer: React.FC<ComposerProps> = ({
                       <FolderOpen className="w-3.5 h-3.5 text-ag-secondary" />
                       <span>{t(locale, 'browseWorkspaceFiles')}</span>
                     </button>
+                    {/* Item #3: Batch Art & Workflow tucked cleanly into the + menu */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuOpen(false)
+                        setWorkflowModalOpen(true)
+                      }}
+                      className="w-full px-3 py-2 text-left text-[12.5px] text-ag-text hover:bg-white/[0.06] flex items-center gap-2 border-t border-white/[0.06] mt-1 pt-2"
+                    >
+                      <Workflow className="w-3.5 h-3.5 text-ag-accent" />
+                      <span>{locale === 'zh_CN' ? '工作流' : 'Workflows'}</span>
+                    </button>
+                    {!isAndroid && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachMenuOpen(false)
+                          setBatchModalOpen(true)
+                        }}
+                        className="w-full px-3 py-2 text-left text-[12.5px] text-ag-text hover:bg-white/[0.06] flex items-center gap-2"
+                      >
+                        <Layers className="w-3.5 h-3.5 text-ag-secondary" />
+                        <span>{locale === 'zh_CN' ? '批处理' : 'Batch Art'}</span>
+                      </button>
+                    )}
                     {session && (
                       <button
                         type="button"
@@ -895,9 +959,9 @@ export const Composer: React.FC<ComposerProps> = ({
                       ? 'bg-ag-accent/15 text-ag-accent'
                       : 'text-ag-muted hover:text-white hover:bg-white/[0.07]'
                   }`}
-                  title={locale === 'zh_CN' ? '负向提示词与随机种子' : 'Negative Prompt & Seed'}
+                  title={locale === 'zh_CN' ? '更多设置（负向提示词、随机种子）' : 'More settings (negative prompt, seed)'}
                 >
-                  {locale === 'zh_CN' ? '负向/Seed' : 'Neg/Seed'}
+                  {locale === 'zh_CN' ? '更多设置' : 'More Settings'}
                 </button>
               </div>
             )}
@@ -1062,6 +1126,36 @@ export const Composer: React.FC<ComposerProps> = ({
         onAttachScreenshot={async (imgPath) => {
           await importFilePaths([imgPath])
           setOfficeAttachment(null)
+        }}
+      />
+
+      {/* Item #3: Batch Art Pipeline & Workflow Modals launched from the + menu */}
+      <BatchArtModal
+        open={batchModalOpen}
+        workspaceId={workspaceId}
+        sessionId={session?.id || 'draft'}
+        imageProviderId={session?.selectedImageProviderId || settings.defaultImageProviderId}
+        imageModel={session?.selectedImageModel || settings.defaultImageModel}
+        imageSize={imageSize}
+        imageQuality={imageQuality}
+        imageBackground={imageBackground}
+        onClose={() => setBatchModalOpen(false)}
+      />
+
+      <WorkflowTemplatesModal
+        open={workflowModalOpen}
+        onClose={() => setWorkflowModalOpen(false)}
+        onLaunchWorkflow={(tpl) => {
+          setComposerMode('text')
+          setComposerPrompt(compileWorkflowToPrompt(tpl))
+          if (tpl.controlMode !== 'unrestricted') {
+            void setControlMode(tpl.controlMode)
+          }
+          showToast(
+            locale === 'zh_CN'
+              ? `已加载工作流：${tpl.name}`
+              : `Loaded workflow: ${tpl.name}`
+          )
         }}
       />
     </div>

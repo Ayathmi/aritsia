@@ -21,7 +21,10 @@ import {
   FileText,
   FileSpreadsheet,
   Presentation,
-  Pin
+  Pin,
+  Copy,
+  Check,
+  GitFork
 } from 'lucide-react'
 import type {
   AskQuestionState,
@@ -42,6 +45,7 @@ interface MessageItemProps {
   onOpenImageLightbox: (path: string) => void
   onOpenOfficeDoc?: (attachment: AttachmentItem) => void
   onTogglePin?: (itemId: string) => void
+  onForkMessage?: (itemId: string) => void
 }
 
 /** Item #2: Flat expandable reasoning block directly on the canvas (NO rounded rectangle wrapper) */
@@ -474,9 +478,31 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   onContextMenuText,
   onOpenImageLightbox,
   onOpenOfficeDoc,
-  onTogglePin
+  onTogglePin,
+  onForkMessage
 }) => {
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
+  const showToast = useAppStore((s) => s.showToast)
+  const [copied, setCopied] = useState(false)
+
+  const handleQuickCopy = async () => {
+    const blocksText =
+      item.blocks
+        ?.filter((b): b is Extract<AssistantContentBlock, { type: 'text' }> => b.type === 'text')
+        .map((b) => b.text)
+        .filter(Boolean)
+        .join('\n\n') || ''
+    const payload = (item.content || blocksText || '').trim()
+    if (!payload) return
+    try {
+      await navigator.clipboard.writeText(payload)
+      setCopied(true)
+      showToast(locale === 'zh_CN' ? '已复制消息内容' : 'Message copied')
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      // ignore clipboard errors
+    }
+  }
 
   // Synthesize chronological blocks (uses item.blocks when present; falls back gracefully for legacy saved chats)
   const renderBlocks: AssistantContentBlock[] = useMemo(() => {
@@ -613,8 +639,28 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             </div>
           )}
 
-          {onTogglePin && (
-            <div className="flex justify-end pt-0.5">
+          <div className="flex items-center justify-end gap-1 pt-0.5">
+            {item.content && (
+              <button
+                type="button"
+                onClick={() => void handleQuickCopy()}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-ag-muted hover:text-white opacity-60 hover:opacity-100 transition"
+                title={locale === 'zh_CN' ? '快速复制消息' : 'Copy message'}
+              >
+                {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+              </button>
+            )}
+            {onForkMessage && (
+              <button
+                type="button"
+                onClick={() => onForkMessage(item.id)}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-ag-muted hover:text-white opacity-60 hover:opacity-100 transition"
+                title={locale === 'zh_CN' ? '从此处 Fork 新对话' : 'Fork conversation from here'}
+              >
+                <GitFork className="w-3 h-3" />
+              </button>
+            )}
+            {onTogglePin && (
               <button
                 type="button"
                 onClick={() => onTogglePin(item.id)}
@@ -632,8 +678,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 <Pin className="w-3 h-3" />
                 {item.pinned && <span>{locale === 'zh_CN' ? '已置顶' : 'Pinned'}</span>}
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
     )
@@ -667,25 +713,47 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             </span>
           ) : null}
 
-          {onTogglePin && (
-            <button
-              type="button"
-              onClick={() => onTogglePin(item.id)}
-              className={`ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] transition ${
-                item.pinned
-                  ? 'bg-amber-500/20 text-amber-200'
-                  : 'text-ag-muted hover:text-white opacity-55 hover:opacity-100'
-              }`}
-              title={
-                locale === 'zh_CN'
-                  ? '置顶此条回复（上下文压缩时始终保留）'
-                  : 'Pin message to preserve during compaction'
-              }
-            >
-              <Pin className="w-3 h-3" />
-              {item.pinned && <span>{locale === 'zh_CN' ? '已置顶' : 'Pinned'}</span>}
-            </button>
-          )}
+          <div className="ml-auto flex items-center gap-1">
+            {!item.isStreaming && (
+              <button
+                type="button"
+                onClick={() => void handleQuickCopy()}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-ag-muted hover:text-white opacity-55 hover:opacity-100 transition"
+                title={locale === 'zh_CN' ? '快速复制消息' : 'Copy message'}
+              >
+                {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+              </button>
+            )}
+            {onForkMessage && !item.isStreaming && (
+              <button
+                type="button"
+                onClick={() => onForkMessage(item.id)}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-ag-muted hover:text-white opacity-55 hover:opacity-100 transition"
+                title={locale === 'zh_CN' ? '从此处 Fork 新对话' : 'Fork conversation from here'}
+              >
+                <GitFork className="w-3 h-3" />
+              </button>
+            )}
+            {onTogglePin && (
+              <button
+                type="button"
+                onClick={() => onTogglePin(item.id)}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] transition ${
+                  item.pinned
+                    ? 'bg-amber-500/20 text-amber-200'
+                    : 'text-ag-muted hover:text-white opacity-55 hover:opacity-100'
+                }`}
+                title={
+                  locale === 'zh_CN'
+                    ? '置顶此条回复（上下文压缩时始终保留）'
+                    : 'Pin message to preserve during compaction'
+                }
+              >
+                <Pin className="w-3 h-3" />
+                {item.pinned && <span>{locale === 'zh_CN' ? '已置顶' : 'Pinned'}</span>}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Chronologically Interleaved Blocks: Multiple Flat Reasoning Sections, Tools, Ask Prompts, & Output */}

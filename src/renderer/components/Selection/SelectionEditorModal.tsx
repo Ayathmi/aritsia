@@ -16,13 +16,102 @@ import {
   Activity,
   Maximize2,
   Eye,
-  EyeOff
+  EyeOff,
+  SlidersHorizontal,
+  Check
 } from 'lucide-react'
 import type { AttachmentItem, SelectionExtractInfo } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
 import { RangeSlider } from '../ui/RangeSlider'
+
+/** Crisp Photoshop/Procreate-style 18×18 boolean selection mode icons (no borders or text) */
+const SelectionModeIcon: React.FC<{ mode: SelectionOpMode; className?: string }> = ({
+  mode,
+  className = 'w-[18px] h-[18px]'
+}) => {
+  if (mode === 'new') {
+    return (
+      <svg viewBox="0 0 20 20" fill="none" className={className}>
+        <rect x="4" y="4" width="12" height="12" rx="2" stroke="currentColor" strokeWidth="1.7" fill="currentColor" fillOpacity="0.22" />
+      </svg>
+    )
+  }
+  if (mode === 'add') {
+    return (
+      <svg viewBox="0 0 20 20" fill="none" className={className}>
+        <rect x="3" y="3" width="9" height="9" rx="1.6" stroke="currentColor" strokeWidth="1.6" fill="currentColor" fillOpacity="0.28" />
+        <rect x="8" y="8" width="9" height="9" rx="1.6" stroke="currentColor" strokeWidth="1.6" fill="currentColor" fillOpacity="0.28" />
+      </svg>
+    )
+  }
+  if (mode === 'subtract') {
+    return (
+      <svg viewBox="0 0 20 20" fill="none" className={className}>
+        <rect x="3" y="3" width="9" height="9" rx="1.6" stroke="currentColor" strokeWidth="1.6" fill="currentColor" fillOpacity="0.3" />
+        <rect x="8" y="8" width="9" height="9" rx="1.6" stroke="currentColor" strokeWidth="1.6" strokeDasharray="2.2 1.6" />
+      </svg>
+    )
+  }
+  return (
+    <svg viewBox="0 0 20 20" fill="none" className={className}>
+      <rect x="3" y="3" width="9" height="9" rx="1.6" stroke="currentColor" strokeWidth="1.5" strokeOpacity="0.55" />
+      <rect x="8" y="8" width="9" height="9" rx="1.6" stroke="currentColor" strokeWidth="1.5" strokeOpacity="0.55" />
+      <rect x="8" y="8" width="4" height="4" rx="0.6" fill="currentColor" />
+    </svg>
+  )
+}
+
+/** Procreate-style smooth vertical brush size rail slider */
+const VerticalBrushSlider: React.FC<{
+  min: number
+  max: number
+  value: number
+  onChange: (v: number) => void
+  onTip?: (v: number) => void
+}> = ({ min, max, value, onChange, onTip }) => {
+  const trackRef = useRef<HTMLDivElement | null>(null)
+  const updateFromClientY = (clientY: number) => {
+    const el = trackRef.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    const ratio = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / Math.max(1, rect.height)))
+    const next = Math.round(min + ratio * (max - min))
+    onChange(next)
+    onTip?.(next)
+  }
+  const pct = Math.max(0, Math.min(100, ((value - min) / Math.max(1, max - min)) * 100))
+
+  return (
+    <div
+      ref={trackRef}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId)
+        updateFromClientY(e.clientY)
+      }}
+      onPointerMove={(e) => {
+        if (e.buttons > 0 || e.pressure > 0) updateFromClientY(e.clientY)
+      }}
+      style={{ touchAction: 'none' }}
+      className="relative w-9 h-[168px] flex items-center justify-center cursor-ns-resize select-none"
+    >
+      {/* Background pill rail */}
+      <div className="w-2.5 h-full rounded-full bg-white/[0.12] overflow-hidden relative">
+        <div
+          style={{ height: `${pct}%` }}
+          className="absolute bottom-0 left-0 right-0 rounded-full bg-sky-400/85 transition-[height] duration-75"
+        />
+      </div>
+      {/* Thumb indicator */}
+      <div
+        style={{ bottom: `calc(${pct}% - 9px)` }}
+        className="absolute left-1/2 -translate-x-1/2 w-[18px] h-[18px] rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.65)] pointer-events-none"
+      />
+    </div>
+  )
+}
 
 type SelectionTool = 'rect' | 'ellipse' | 'lasso' | 'hard_brush' | 'soft_brush'
 type SelectionOpMode = 'new' | 'add' | 'subtract' | 'intersect'
@@ -100,6 +189,33 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
   const [applying, setApplying] = useState(false)
   const [canUndo, setCanUndo] = useState(false)
   const [canRedo, setCanRedo] = useState(false)
+  const [viewport, setViewport] = useState(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    h: typeof window !== 'undefined' ? window.innerHeight : 768
+  }))
+  const [floatingTip, setFloatingTip] = useState<string | null>(null)
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false)
+  const tipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const isAndroid = window.aritsia.platform === 'android'
+  // Oppo Pad Mini (~600dp+ short edge) vs Android Phones (~360-430dp short edge)
+  const isAndroidPad = isAndroid && Math.min(viewport.w, viewport.h) >= 540
+  const isAndroidPhone = isAndroid && !isAndroidPad
+
+  const triggerFloatingTip = useCallback((label: string) => {
+    setFloatingTip(label)
+    if (tipTimerRef.current) clearTimeout(tipTimerRef.current)
+    tipTimerRef.current = setTimeout(() => setFloatingTip(null), 1350)
+  }, [])
+
+  useEffect(() => {
+    const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight })
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      if (tipTimerRef.current) clearTimeout(tipTimerRef.current)
+    }
+  }, [])
 
   // Canvases:
   // displayCanvasRef -> visible viewport
@@ -262,7 +378,9 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
       const h = img.naturalHeight || 512
       setImgSize({ w, h })
 
-      const fitZoom = Math.min(1, 680 / w, 480 / h)
+      const maxW = isAndroid ? Math.max(260, window.innerWidth - (isAndroidPad ? 110 : 32)) : 680
+      const maxH = isAndroid ? Math.max(260, window.innerHeight - (isAndroidPad ? 130 : 210)) : 480
+      const fitZoom = Math.min(1, maxW / w, maxH / h)
       setZoom(Number(Math.max(0.2, fitZoom).toFixed(2)))
 
       const display = displayCanvasRef.current
@@ -344,6 +462,24 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, redrawDisplay])
+
+  // Item #36: Closing the editor preserves the current selection mask draft!
+  // Kept strictly above early return so React Hooks order is always stable.
+  const handleClosePreserveDraft = useCallback(() => {
+    const maskCanvas = maskCanvasRef.current
+    if (maskCanvas && attachment) {
+      const hasPixels = maskHasSelectedPixels(maskCanvas)
+      onSaveMaskDraft(
+        attachment.id,
+        hasPixels ? maskCanvas.toDataURL('image/png') : undefined,
+        { submissionMode, cropToSelection }
+      )
+    }
+    onClose()
+  }, [attachment, cropToSelection, onClose, onSaveMaskDraft, submissionMode])
+
+  useAndroidBackHandler(open && Boolean(attachment), handleClosePreserveDraft)
+  useAndroidBackHandler(open && mobileSheetOpen, () => setMobileSheetOpen(false))
 
   if (!open || !attachment) return null
 
@@ -594,20 +730,6 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
     redrawDisplay()
   }
 
-  // Item #36: Closing the editor preserves the current selection mask draft!
-  const handleClosePreserveDraft = () => {
-    const maskCanvas = maskCanvasRef.current
-    if (maskCanvas) {
-      const hasPixels = maskHasSelectedPixels(maskCanvas)
-      onSaveMaskDraft(
-        attachment.id,
-        hasPixels ? maskCanvas.toDataURL('image/png') : undefined,
-        { submissionMode, cropToSelection }
-      )
-    }
-    onClose()
-  }
-
   const handleApply = async () => {
     if (editorMode === 'outpaint') {
       if (padLeft + padTop + padRight + padBottom <= 0) {
@@ -711,6 +833,678 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
     { id: 'subtract', label: t(locale, 'selModeSubtract') },
     { id: 'intersect', label: t(locale, 'selModeIntersect') }
   ]
+
+  const renderParamsControls = () => (
+    <div className="space-y-3.5">
+      {editorMode === 'outpaint' ? (
+        <div className="space-y-3">
+          <div className="text-[12px] font-medium text-white">
+            {locale === 'zh_CN' ? '四边扩展像素 (Outpaint)' : 'Canvas Padding (px)'}
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-[11.5px]">
+            <label className="space-y-1">
+              <span className="text-ag-muted">{locale === 'zh_CN' ? '左侧' : 'Left'}</span>
+              <input
+                type="number"
+                min={0}
+                max={2048}
+                step={32}
+                value={padLeft}
+                onChange={(e) => setPadLeft(Math.max(0, Number(e.target.value) || 0))}
+                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-ag-muted">{locale === 'zh_CN' ? '右侧' : 'Right'}</span>
+              <input
+                type="number"
+                min={0}
+                max={2048}
+                step={32}
+                value={padRight}
+                onChange={(e) => setPadRight(Math.max(0, Number(e.target.value) || 0))}
+                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-ag-muted">{locale === 'zh_CN' ? '顶部' : 'Top'}</span>
+              <input
+                type="number"
+                min={0}
+                max={2048}
+                step={32}
+                value={padTop}
+                onChange={(e) => setPadTop(Math.max(0, Number(e.target.value) || 0))}
+                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-ag-muted">{locale === 'zh_CN' ? '底部' : 'Bottom'}</span>
+              <input
+                type="number"
+                min={0}
+                max={2048}
+                step={32}
+                value={padBottom}
+                onChange={(e) => setPadBottom(Math.max(0, Number(e.target.value) || 0))}
+                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setPadLeft(256); setPadRight(256); setPadTop(0); setPadBottom(0)
+              }}
+              className="px-2 py-1 rounded bg-white/[0.06] text-[11px] text-ag-secondary"
+            >
+              {locale === 'zh_CN' ? '左右 +256' : 'H +256'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPadLeft(0); setPadRight(0); setPadTop(256); setPadBottom(256)
+              }}
+              className="px-2 py-1 rounded bg-white/[0.06] text-[11px] text-ag-secondary"
+            >
+              {locale === 'zh_CN' ? '上下 +256' : 'V +256'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPadLeft(192); setPadRight(192); setPadTop(192); setPadBottom(192)
+              }}
+              className="px-2 py-1 rounded bg-white/[0.06] text-[11px] text-ag-secondary"
+            >
+              {locale === 'zh_CN' ? '四周 +192' : 'All +192'}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {isBrushTool && (
+            <div className="space-y-3">
+              <div>
+                <div className="flex justify-between text-[12px] mb-1">
+                  <span className="text-ag-secondary">{t(locale, 'selBrushSize')}</span>
+                  <span className="text-white">{brushSize}px</span>
+                </div>
+                <RangeSlider min={4} max={240} value={brushSize} onChange={setBrushSize} />
+              </div>
+              {tool === 'soft_brush' && (
+                <div>
+                  <div className="flex justify-between text-[12px] mb-1">
+                    <span className="text-ag-secondary">{t(locale, 'selBrushHardness')}</span>
+                    <span className="text-white">{softHardness}%</span>
+                  </div>
+                  <RangeSlider min={0} max={95} value={softHardness} onChange={setSoftHardness} />
+                </div>
+              )}
+              <div className="flex items-center justify-between text-[12px] text-ag-text">
+                <span className="flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5 text-ag-secondary" />
+                  {t(locale, 'selStabilizer')}
+                </span>
+                <ToggleSwitch size="sm" checked={stabilizerEnabled} onChange={setStabilizerEnabled} />
+              </div>
+              {stabilizerEnabled && (
+                <div>
+                  <div className="flex justify-between text-[11.5px] mb-1">
+                    <span className="text-ag-muted">{t(locale, 'selStabilizerStrength')}</span>
+                    <span className="text-ag-text">{stabilizerStrength}%</span>
+                  </div>
+                  <RangeSlider min={5} max={95} value={stabilizerStrength} onChange={setStabilizerStrength} />
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-2 pt-2 border-t border-white/[0.08]">
+            <div className="text-[11.5px] font-medium text-ag-secondary">{t(locale, 'selSubmissionMode')}</div>
+            <label className="flex items-start gap-2 text-[12px] text-ag-text cursor-pointer">
+              <input
+                type="radio"
+                checked={submissionMode === 'extract'}
+                onChange={() => setSubmissionMode('extract')}
+                className="mt-0.5 accent-white"
+              />
+              <span>{t(locale, 'selModeExtract')}</span>
+            </label>
+            <label className="flex items-start gap-2 text-[12px] text-ag-secondary cursor-pointer">
+              <input
+                type="radio"
+                checked={submissionMode === 'inpaint_mask'}
+                onChange={() => setSubmissionMode('inpaint_mask')}
+                className="mt-0.5 accent-white"
+              />
+              <span>{t(locale, 'selModeInpaint')}</span>
+            </label>
+            {submissionMode === 'extract' && (
+              <div className="flex items-center justify-between text-[11.5px] text-ag-secondary pt-1">
+                <span>{t(locale, 'selCropTight')}</span>
+                <ToggleSwitch size="sm" checked={cropToSelection} onChange={setCropToSelection} />
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2.5 pt-2 border-t border-white/[0.08]">
+            <div>
+              <div className="flex justify-between text-[11.5px] mb-1">
+                <span className="text-ag-secondary">{locale === 'zh_CN' ? '边缘羽化' : 'Feather'}</span>
+                <span className="text-white">{featherPx}px</span>
+              </div>
+              <RangeSlider min={0} max={48} value={featherPx} onChange={setFeatherPx} />
+            </div>
+            <div>
+              <div className="flex justify-between text-[11.5px] mb-1">
+                <span className="text-ag-secondary">{locale === 'zh_CN' ? '选区扩展 / 收缩' : 'Expand / Contract'}</span>
+                <span className="text-white">{expandPx > 0 ? `+${expandPx}` : expandPx}px</span>
+              </div>
+              <RangeSlider min={-32} max={32} value={expandPx} onChange={setExpandPx} />
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  )
+
+  const interactiveCanvas = (
+    <div
+      className="relative bg-checkerboard rounded-lg shadow-[0_0_0_1px_rgba(255,255,255,0.12)] overflow-hidden"
+      style={{
+        width: `${imgSize.w * zoom}px`,
+        height: `${imgSize.h * zoom}px`
+      }}
+    >
+      <canvas
+        ref={displayCanvasRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerLeave={() => {
+          if (!drawingRef.current) {
+            currentPtRef.current = null
+            redrawDisplay()
+          }
+        }}
+        style={{
+          width: `${imgSize.w * zoom}px`,
+          height: `${imgSize.h * zoom}px`,
+          touchAction: 'none'
+        }}
+        className="block cursor-crosshair"
+      />
+    </div>
+  )
+
+  // Item #32a: Android Pad — Procreate-inspired distraction-free canvas studio
+  // Top-left borderless icon tools, Top-right borderless icon selection modes (temporary toast pill on tap),
+  // Left-side vertical brush size slider + Undo/Redo/Invert/Clear stack.
+  if (isAndroidPad) {
+    return (
+      <div className="fixed inset-0 z-50 bg-[#0b0c10] flex flex-col overflow-hidden select-none">
+        {/* Top Floating Procreate Header: Left = Borderless Tools | Right = Borderless Modes & Apply */}
+        <div
+          style={{
+            paddingTop: 'max(0.6rem, var(--aritsia-inset-top, 0px))',
+            paddingLeft: 'max(0.9rem, var(--aritsia-inset-left, 0px))',
+            paddingRight: 'max(0.9rem, var(--aritsia-inset-right, 0px))'
+          }}
+          className="relative z-20 flex items-center justify-between gap-3 pb-2 bg-[#0b0c10]/85 backdrop-blur-md"
+        >
+          {/* Top-Left: Close + Borderless, textless Tool icons */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleClosePreserveDraft}
+              className="p-2 text-white/70 hover:text-white active:scale-95 transition"
+              aria-label="Close"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <div className="w-px h-4 bg-white/15 mx-1" />
+            {toolButtons.map((tb) => {
+              const active = editorMode === 'selection' && tool === tb.id
+              return (
+                <button
+                  key={tb.id}
+                  type="button"
+                  onClick={() => {
+                    setEditorMode('selection')
+                    setTool(tb.id)
+                    triggerFloatingTip(tb.label)
+                  }}
+                  className={`p-2.5 transition active:scale-90 ${
+                    active ? 'text-sky-400 drop-shadow-[0_0_8px_rgba(56,189,248,0.55)]' : 'text-white/65 hover:text-white'
+                  }`}
+                  aria-label={tb.label}
+                >
+                  {tb.icon}
+                </button>
+              )
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                const next = editorMode === 'outpaint' ? 'selection' : 'outpaint'
+                setEditorMode(next)
+                triggerFloatingTip(
+                  next === 'outpaint'
+                    ? locale === 'zh_CN'
+                      ? '画布扩图'
+                      : 'Outpaint'
+                    : locale === 'zh_CN'
+                      ? '选区蒙版'
+                      : 'Selection'
+                )
+              }}
+              className={`p-2.5 transition active:scale-90 ${
+                editorMode === 'outpaint'
+                  ? 'text-sky-400 drop-shadow-[0_0_8px_rgba(56,189,248,0.55)]'
+                  : 'text-white/65 hover:text-white'
+              }`}
+              aria-label="Outpaint"
+            >
+              <Maximize2 className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Top-Right: Borderless, textless Mode icons + Overlay + Params + Apply */}
+          <div className="flex items-center gap-1">
+            {opModeButtons.map((m) => {
+              const active = opMode === m.id
+              const activeColor =
+                m.id === 'subtract'
+                  ? 'text-rose-400 drop-shadow-[0_0_8px_rgba(248,113,113,0.55)]'
+                  : m.id === 'intersect'
+                    ? 'text-amber-300 drop-shadow-[0_0_8px_rgba(251,191,36,0.55)]'
+                    : 'text-sky-400 drop-shadow-[0_0_8px_rgba(56,189,248,0.55)]'
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setEditorMode('selection')
+                    setOpMode(m.id)
+                    triggerFloatingTip(m.label)
+                  }}
+                  className={`p-2.5 transition active:scale-90 ${
+                    active ? activeColor : 'text-white/65 hover:text-white'
+                  }`}
+                  aria-label={m.label}
+                >
+                  <SelectionModeIcon mode={m.id} className="w-[19px] h-[19px]" />
+                </button>
+              )
+            })}
+
+            <div className="w-px h-4 bg-white/15 mx-1" />
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowMaskOverlay((v) => {
+                  const next = !v
+                  triggerFloatingTip(
+                    next
+                      ? locale === 'zh_CN'
+                        ? '显示蒙版覆盖'
+                        : 'Mask overlay on'
+                      : locale === 'zh_CN'
+                        ? '隐藏蒙版覆盖'
+                        : 'Mask overlay off'
+                  )
+                  return next
+                })
+              }}
+              className={`p-2 transition ${showMaskOverlay ? 'text-white' : 'text-white/40'}`}
+              aria-label="Overlay"
+            >
+              {showMaskOverlay ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileSheetOpen((v) => !v)}
+              className={`p-2 transition ${mobileSheetOpen ? 'text-sky-400' : 'text-white/70 hover:text-white'}`}
+              aria-label="Parameters"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              disabled={applying}
+              onClick={handleApply}
+              className="ml-1.5 h-8 px-4 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {applying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+              <span>{t(locale, 'selApply')}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Temporary Floating Pill Notification on Tool / Mode / Slider tap */}
+        {floatingTip && (
+          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-4 py-1.5 rounded-full bg-black/80 backdrop-blur-md text-white text-[12.5px] font-medium shadow-panel animate-ag-fade-up">
+            {floatingTip}
+          </div>
+        )}
+
+        {/* Fullscreen Canvas + Procreate Left Floating Brush Size Rail */}
+        <div className="flex-1 relative flex items-center justify-center overflow-auto p-6">
+          {interactiveCanvas}
+
+          {/* Procreate Left-Side Vertical Brush Size Slider + Undo/Redo/Invert/Clear Rail */}
+          <div
+            style={{ left: 'max(0.75rem, var(--aritsia-inset-left, 0px))' }}
+            className="fixed top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 py-3 px-1.5 rounded-2xl bg-[#14151c]/82 backdrop-blur-md shadow-panel"
+          >
+            <VerticalBrushSlider
+              min={4}
+              max={240}
+              value={brushSize}
+              onChange={setBrushSize}
+              onTip={(v) => triggerFloatingTip(`${t(locale, 'selBrushSize')}: ${v}px`)}
+            />
+            <div className="w-5 h-px bg-white/12 my-0.5" />
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={!canUndo}
+              className="p-2 text-white/80 hover:text-white disabled:opacity-25 active:scale-90 transition"
+              aria-label={t(locale, 'selUndo')}
+            >
+              <Undo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={!canRedo}
+              className="p-2 text-white/80 hover:text-white disabled:opacity-25 active:scale-90 transition"
+              aria-label={t(locale, 'selRedo')}
+            >
+              <Redo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleInvert()
+                triggerFloatingTip(t(locale, 'selInvert'))
+              }}
+              className="p-2 text-white/75 hover:text-white active:scale-90 transition"
+              aria-label={t(locale, 'selInvert')}
+            >
+              <Contrast className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleClear()
+                triggerFloatingTip(t(locale, 'selClear'))
+              }}
+              className="p-2 text-white/75 hover:text-rose-400 active:scale-90 transition"
+              aria-label={t(locale, 'selClear')}
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Bottom-Right Subtle Zoom Pill */}
+          <div className="fixed bottom-5 right-5 z-30 flex items-center gap-1 px-2 py-1 rounded-full bg-[#14151c]/82 backdrop-blur-md text-white/80">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.15).toFixed(2))))}
+              className="p-1 hover:text-white"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <span className="text-[11px] tabular-nums min-w-[38px] text-center">{Math.round(zoom * 100)}%</span>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(3, Number((z + 0.15).toFixed(2))))}
+              className="p-1 hover:text-white"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Procreate Floating Params Popover (Hardness / Feather / Expand / Outpaint) */}
+        {mobileSheetOpen && (
+          <>
+            <div className="fixed inset-0 z-30" onClick={() => setMobileSheetOpen(false)} />
+            <div className="fixed top-16 right-5 z-40 w-[300px] max-h-[72vh] overflow-y-auto rounded-2xl bg-[#16171e]/95 backdrop-blur-md border border-white/[0.12] p-4 shadow-panel animate-ag-fade-up">
+              {renderParamsControls()}
+            </div>
+          </>
+        )}
+      </div>
+    )
+  }
+
+  // Item #32b: Android Phone — Huashijie (画世界)-inspired mobile drawing layout
+  // Slim top action strip, maximized touch canvas, inline brush size quick-slider, bottom tool dock & slide-up sheet.
+  if (isAndroidPhone) {
+    return (
+      <div className="fixed inset-0 z-50 bg-[#0b0c10] flex flex-col overflow-hidden select-none">
+        {/* Slim Huashijie Top Header */}
+        <div
+          style={{ paddingTop: 'max(0.5rem, var(--aritsia-inset-top, 0px))' }}
+          className="px-2.5 pb-2 bg-[#121319]/95 border-b border-white/[0.07] grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 shrink-0"
+        >
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={handleClosePreserveDraft}
+              className="p-2 rounded-lg text-white/80 hover:text-white"
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={!canUndo}
+              className="p-2 rounded-lg text-white/80 disabled:opacity-25"
+              aria-label={t(locale, 'selUndo')}
+            >
+              <Undo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={!canRedo}
+              className="p-2 rounded-lg text-white/80 disabled:opacity-25"
+              aria-label={t(locale, 'selRedo')}
+            >
+              <Redo2 className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.15).toFixed(2))))}
+              className="p-1.5 text-ag-secondary"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <span className="text-[11px] tabular-nums text-ag-secondary min-w-[36px] text-center">
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(3, Number((z + 0.15).toFixed(2))))}
+              className="p-1.5 text-ag-secondary"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={handleInvert}
+              className="p-2 rounded-lg text-ag-secondary"
+              aria-label={t(locale, 'selInvert')}
+            >
+              <Contrast className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleClear}
+              className="p-2 rounded-lg text-ag-secondary hover:text-rose-400"
+              aria-label={t(locale, 'selClear')}
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={applying}
+              onClick={handleApply}
+              className="ml-1 px-3 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12px] flex items-center gap-1 disabled:opacity-50"
+            >
+              {applying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+              <span>{t(locale, 'selApply')}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Floating Toast Tip */}
+        {floatingTip && (
+          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-3.5 py-1 rounded-full bg-black/80 text-white text-[12px] shadow-panel">
+            {floatingTip}
+          </div>
+        )}
+
+        {/* Maximized Full-Bleed Canvas */}
+        <div className="flex-1 bg-[#09090b] overflow-auto flex items-center justify-center p-3">
+          {interactiveCanvas}
+        </div>
+
+        {/* Quick Inline Brush Size & Mode Bar directly above Bottom Dock (画世界 style) */}
+        <div className="px-3 py-1.5 bg-[#111218]/95 border-t border-white/[0.06] flex items-center justify-between gap-2 shrink-0">
+          {editorMode === 'selection' && isBrushTool ? (
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <span className="text-[11px] text-ag-muted shrink-0 tabular-nums w-9">{brushSize}px</span>
+              <div className="flex-1">
+                <RangeSlider min={4} max={240} value={brushSize} onChange={setBrushSize} />
+              </div>
+            </div>
+          ) : (
+            <span className="text-[11px] text-ag-muted truncate">
+              {editorMode === 'outpaint'
+                ? locale === 'zh_CN'
+                  ? '扩图模式 · 点击右下参数调节边距'
+                  : 'Outpaint · Tap sliders for margins'
+                : toolButtons.find((x) => x.id === tool)?.label}
+            </span>
+          )}
+
+          {/* Compact 4 Boolean Mode Toggles */}
+          <div className="flex items-center gap-1 shrink-0">
+            {opModeButtons.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  setEditorMode('selection')
+                  setOpMode(m.id)
+                  triggerFloatingTip(m.label)
+                }}
+                className={`p-1.5 rounded-lg transition ${
+                  opMode === m.id
+                    ? m.id === 'subtract'
+                      ? 'bg-rose-500/20 text-rose-300'
+                      : m.id === 'intersect'
+                        ? 'bg-amber-400/20 text-amber-300'
+                        : 'bg-sky-500/20 text-sky-300'
+                    : 'text-ag-muted'
+                }`}
+                aria-label={m.label}
+              >
+                <SelectionModeIcon mode={m.id} className="w-4 h-4" />
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Bottom Huashijie Tool Dock */}
+        <div
+          style={{ paddingBottom: 'max(0.5rem, var(--aritsia-inset-bottom, 0px))' }}
+          className="px-2 pt-1.5 bg-[#14151c] border-t border-white/[0.08] flex items-center justify-around gap-1 shrink-0"
+        >
+          {toolButtons.map((tb) => {
+            const active = editorMode === 'selection' && tool === tb.id
+            return (
+              <button
+                key={tb.id}
+                type="button"
+                onClick={() => {
+                  setEditorMode('selection')
+                  setTool(tb.id)
+                  triggerFloatingTip(tb.label)
+                }}
+                className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
+                  active ? 'text-sky-400 bg-sky-500/12' : 'text-ag-secondary'
+                }`}
+              >
+                {tb.icon}
+              </button>
+            )
+          })}
+          <button
+            type="button"
+            onClick={() => {
+              const next = editorMode === 'outpaint' ? 'selection' : 'outpaint'
+              setEditorMode(next)
+              if (next === 'outpaint') setMobileSheetOpen(true)
+              triggerFloatingTip(next === 'outpaint' ? (locale === 'zh_CN' ? '画布扩图' : 'Outpaint') : (locale === 'zh_CN' ? '选区蒙版' : 'Selection'))
+            }}
+            className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
+              editorMode === 'outpaint' ? 'text-sky-400 bg-sky-500/12' : 'text-ag-secondary'
+            }`}
+          >
+            <Maximize2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowMaskOverlay((v) => !v)}
+            className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
+              showMaskOverlay ? 'text-white' : 'text-ag-muted'
+            }`}
+          >
+            {showMaskOverlay ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileSheetOpen((v) => !v)}
+            className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
+              mobileSheetOpen ? 'text-sky-400 bg-sky-500/12' : 'text-ag-secondary'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Slide-up Bottom Parameter Sheet */}
+        {mobileSheetOpen && (
+          <>
+            <div className="fixed inset-0 z-30 bg-black/45" onClick={() => setMobileSheetOpen(false)} />
+            <div
+              style={{ paddingBottom: 'max(1rem, var(--aritsia-inset-bottom, 0px))' }}
+              className="fixed bottom-0 left-0 right-0 z-40 max-h-[65vh] overflow-y-auto rounded-t-2xl bg-[#16171e] border-t border-white/[0.12] px-4 pt-3.5 shadow-panel animate-ag-fade-up"
+            >
+              <div className="w-10 h-1 rounded-full bg-white/20 mx-auto mb-3" />
+              {renderParamsControls()}
+            </div>
+          </>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div

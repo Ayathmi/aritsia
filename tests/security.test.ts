@@ -23,6 +23,12 @@ import {
   buildSelectiveDocumentSlice,
   exportDocumentStructured
 } from '@shared/document-extract'
+import {
+  BUILTIN_WORKFLOW_TEMPLATES,
+  compileWorkflowToPrompt,
+  evaluateWorkflowLogicGate,
+  simulateWorkflowGraph
+} from '@shared/workflow-engine'
 import { AuditLogManager } from '../src/main/audit-log'
 import { TaskQueueManager, executeWithFailover } from '../src/main/task-queue'
 import { pruneHistoryForPrompt } from '../src/main/compaction'
@@ -355,5 +361,91 @@ describe('Core Functional Enhancements (F08, F09, F10, F14, F15, F18)', () => {
     expect(slice.markdown).toContain('Aria')
     expect(slice.markdown).not.toContain('Kael')
     expect(slice.estimatedTokens).toBeGreaterThan(0)
+  })
+
+  it('v1.0.10: evaluates workflow logic gates (AND/OR/NOT/XOR), count loops, jumps, and compiles graph prompts', () => {
+    const conds = [
+      { id: 'c1', kind: 'output_success' as const },
+      { id: 'c2', kind: 'has_image' as const },
+      { id: 'c3', kind: 'image_count_enough' as const, minImageCount: 2 }
+    ]
+
+    expect(
+      evaluateWorkflowLogicGate('AND', conds, { outputSuccess: true, hasImage: true, imageCount: 2 })
+    ).toBe(true)
+    expect(
+      evaluateWorkflowLogicGate('AND', conds, { outputSuccess: true, hasImage: true, imageCount: 1 })
+    ).toBe(false)
+    expect(
+      evaluateWorkflowLogicGate('OR', conds, { outputSuccess: false, hasImage: false, imageCount: 2 })
+    ).toBe(true)
+    expect(
+      evaluateWorkflowLogicGate('NOT', [{ id: 'c1', kind: 'has_image' }], {
+        outputSuccess: true,
+        hasImage: false,
+        imageCount: 0
+      })
+    ).toBe(true)
+    expect(
+      evaluateWorkflowLogicGate(
+        'XOR',
+        [
+          { id: 'c1', kind: 'output_success' },
+          { id: 'c2', kind: 'has_image' }
+        ],
+        { outputSuccess: true, hasImage: false, imageCount: 0 }
+      )
+    ).toBe(true)
+    expect(
+      evaluateWorkflowLogicGate(
+        'XOR',
+        [
+          { id: 'c1', kind: 'output_success' },
+          { id: 'c2', kind: 'has_image' }
+        ],
+        { outputSuccess: true, hasImage: true, imageCount: 1 }
+      )
+    ).toBe(false)
+
+    // Simulate a graph with loop (maxIterations=2) + logic gate + jump
+    const trace = simulateWorkflowGraph(
+      [
+        { id: 'start', type: 'start', title: 'Start', x: 0, y: 0, nextNodeId: 'step1' },
+        { id: 'step1', type: 'step', title: 'Gen', promptTemplate: 'draw hero', x: 100, y: 0, nextNodeId: 'loop1' },
+        {
+          id: 'loop1',
+          type: 'loop',
+          title: 'Loop 2x',
+          maxIterations: 2,
+          loopBodyTargetId: 'step1',
+          loopExitTargetId: 'logic1',
+          x: 200,
+          y: 0
+        },
+        {
+          id: 'logic1',
+          type: 'logic',
+          title: 'Check',
+          gate: 'AND',
+          conditions: [
+            { id: 'c1', kind: 'output_success' },
+            { id: 'c2', kind: 'image_count_enough', minImageCount: 2 }
+          ],
+          trueTargetId: 'end',
+          falseTargetId: 'jump1',
+          x: 300,
+          y: 0
+        },
+        { id: 'jump1', type: 'jump', title: 'Retry Jump', nextNodeId: 'end', x: 300, y: 120 },
+        { id: 'end', type: 'end', title: 'End', x: 400, y: 0 }
+      ],
+      { outputSuccess: true, hasImage: true, imageCount: 2 }
+    )
+    expect(trace.filter((s) => s.nodeId === 'step1').length).toBe(3) // 1 initial + 2 loop iterations
+    expect(trace[trace.length - 1]?.nodeId).toBe('end')
+
+    const compiled = compileWorkflowToPrompt(BUILTIN_WORKFLOW_TEMPLATES[0])
+    expect(compiled).toContain(BUILTIN_WORKFLOW_TEMPLATES[0].name)
+    expect(compiled).toContain('AND')
   })
 })

@@ -14,6 +14,8 @@ import { ConversationView } from './components/Chat/ConversationView'
 import { StatsView } from './components/Stats/StatsView'
 import { SettingsView } from './components/Settings/SettingsView'
 import { TraceViewer } from './components/Trace/TraceViewer'
+import { WorkflowEditorView } from './components/Workflow/WorkflowEditorView'
+import { dispatchAndroidBack, registerBackHandler } from './utils/back-navigation'
 
 type OnboardingStep = 'splash' | 'wizard' | 'welcome'
 
@@ -32,6 +34,10 @@ export const App: React.FC = () => {
   const handleTextEvent = useAppStore((s) => s.handleTextEvent)
   const handleImageEvent = useAppStore((s) => s.handleImageEvent)
   const openSettingsView = useAppStore((s) => s.openSettingsView)
+  const closeSettingsView = useAppStore((s) => s.closeSettingsView)
+  const closeTraceView = useAppStore((s) => s.closeTraceView)
+  const closeWorkflowEditor = useAppStore((s) => s.closeWorkflowEditor)
+  const openWorkspaceHome = useAppStore((s) => s.openWorkspaceHome)
   const selectSession = useAppStore((s) => s.selectSession)
   const setActiveSubAgent = useAppStore((s) => s.setActiveSubAgent)
   const setMainView = useAppStore((s) => s.setMainView)
@@ -155,7 +161,55 @@ export const App: React.FC = () => {
   const showMobileMenuButton =
     Boolean(initialized && settings?.onboardingCompleted) &&
     mainView !== 'settings' &&
-    mainView !== 'trace'
+    mainView !== 'trace' &&
+    mainView !== 'workflow_editor'
+
+  // Expose JS back-navigation dispatcher for Android hardware/gesture back button (Item #36)
+  useEffect(() => {
+    const win = window as unknown as { __aritsiaHandleAndroidBack?: () => boolean }
+    win.__aritsiaHandleAndroidBack = dispatchAndroidBack
+    return () => {
+      if (win.__aritsiaHandleAndroidBack === dispatchAndroidBack) {
+        delete win.__aritsiaHandleAndroidBack
+      }
+    }
+  }, [])
+
+  // Root-level fallback back handler (lowest priority — modals & subviews register above this)
+  useEffect(() => {
+    return registerBackHandler(() => {
+      if (mobileSidebarOpen) {
+        setMobileSidebarOpen(false)
+        return true
+      }
+      const st = useAppStore.getState()
+      if (st.workspaceModalOpen) {
+        st.closeWorkspaceModal()
+        return true
+      }
+      if (st.mainView === 'workflow_editor') {
+        closeWorkflowEditor()
+        return true
+      }
+      if (st.mainView === 'trace') {
+        closeTraceView()
+        return true
+      }
+      if (st.mainView === 'settings') {
+        closeSettingsView()
+        return true
+      }
+      if (st.mainView === 'stats') {
+        setMainView('workspace')
+        return true
+      }
+      if (st.activeSessionId && st.activeWorkspaceId) {
+        openWorkspaceHome(st.activeWorkspaceId)
+        return true
+      }
+      return false
+    })
+  }, [mobileSidebarOpen, closeWorkflowEditor, closeTraceView, closeSettingsView, setMainView, openWorkspaceHome])
 
   // Swipe right anywhere in main content body (excluding TitleBar & Composer/inputs/scrollable elements) to open Sidebar
   const handleWorkspaceTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
@@ -256,6 +310,11 @@ export const App: React.FC = () => {
               />
             )}
           </div>
+        </div>
+      ) : mainView === 'workflow_editor' ? (
+        /* Full-Screen Visual Workflow Node Editor (Items #6 & #7) */
+        <div className="flex-1 flex min-w-0 min-h-0 w-full overflow-hidden bg-ag-bg">
+          <WorkflowEditorView />
         </div>
       ) : mainView === 'settings' ? (
         /* Full-Screen Settings View with Top-Left Back Button */

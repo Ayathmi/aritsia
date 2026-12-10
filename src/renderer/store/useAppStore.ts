@@ -24,7 +24,7 @@ import {
   type TimelineQueueState
 } from '@shared/timelineQueue'
 
-export type MainViewMode = 'workspace' | 'stats' | 'settings' | 'trace'
+export type MainViewMode = 'workspace' | 'stats' | 'settings' | 'trace' | 'workflow_editor'
 
 export interface ActiveImageTask {
   requestId: string
@@ -61,6 +61,7 @@ interface AppState {
   activeAgentBySession: Record<string, string | null>
   mainView: MainViewMode
   previousMainView: 'workspace' | 'stats'
+  editingWorkflowId: string | null
   compactingSessions: Record<string, boolean>
 
   // Composer state (per active session UX)
@@ -112,6 +113,7 @@ interface AppState {
   createSession: (kind?: 'flow' | 'chat', workspaceId?: string) => Promise<Session | null>
   selectSession: (sessionId: string) => void
   renameSession: (sessionId: string, newTitle: string) => Promise<void>
+  forkSessionAtItem: (sessionId: string, itemId: string) => Promise<Session | null>
   deleteSession: (sessionId: string) => Promise<void>
   switchSessionWorkspaceIfUnstarted: (sessionId: string, newWorkspaceId: string) => Promise<void>
   setSessionModels: (
@@ -137,6 +139,8 @@ interface AppState {
   closeSettingsView: () => void
   openTraceView: () => void
   closeTraceView: () => void
+  openWorkflowEditor: (workflowId?: string | null) => void
+  closeWorkflowEditor: () => void
   setSettingsModalOpen: (open: boolean) => void
   showToast: (msg: string) => void
 
@@ -381,6 +385,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeAgentBySession: {},
   mainView: 'workspace',
   previousMainView: 'workspace',
+  editingWorkflowId: null,
   compactingSessions: {},
 
   composerMode: 'text',
@@ -684,7 +689,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       mainView: view,
       settingsModalOpen: view === 'settings',
       previousMainView:
-        view === 'settings' || view === 'trace'
+        view === 'settings' || view === 'trace' || view === 'workflow_editor'
           ? st.mainView === 'stats'
             ? 'stats'
             : 'workspace'
@@ -715,6 +720,57 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((st) => ({
       mainView: st.previousMainView || 'workspace'
     })),
+
+  openWorkflowEditor: (workflowId = null) =>
+    set({
+      mainView: 'workflow_editor',
+      editingWorkflowId: workflowId
+    }),
+
+  closeWorkflowEditor: () =>
+    set({
+      mainView: 'settings',
+      editingWorkflowId: null
+    }),
+
+  forkSessionAtItem: async (sessionId, itemId) => {
+    const st = get()
+    const source = st.sessions.find((s) => s.id === sessionId)
+    if (!source) return null
+    const cutIdx = source.items.findIndex((it) => it.id === itemId)
+    const slicedItems = cutIdx >= 0 ? structuredClone(source.items.slice(0, cutIdx + 1)) : structuredClone(source.items)
+    const locale = st.settings?.locale ?? 'zh_CN'
+    const forkTitle = `${source.title} (Fork)`
+    const created = await window.aritsia.session.create({
+      workspaceId: source.workspaceId,
+      kind: source.kind,
+      title: forkTitle
+    })
+    const forked: Session = {
+      ...created,
+      started: slicedItems.length > 0,
+      selectedTextProviderId: source.selectedTextProviderId,
+      selectedTextModel: source.selectedTextModel,
+      selectedImageProviderId: source.selectedImageProviderId,
+      selectedImageModel: source.selectedImageModel,
+      selectedReasoningEffort: source.selectedReasoningEffort,
+      controlMode: source.controlMode,
+      primaryPsdPath: source.primaryPsdPath,
+      originalSourceAttachments: source.originalSourceAttachments
+        ? structuredClone(source.originalSourceAttachments)
+        : undefined,
+      items: slicedItems,
+      updatedAt: Date.now()
+    }
+    const saved = await window.aritsia.session.save(forked)
+    set((prev) => ({
+      sessions: [saved, ...prev.sessions.filter((s) => s.id !== saved.id)],
+      activeSessionId: saved.id,
+      mainView: 'workspace'
+    }))
+    st.showToast(locale === 'zh_CN' ? `已从此处分支出新对话：${forkTitle}` : `Forked conversation: ${forkTitle}`)
+    return saved
+  },
 
   setSettingsModalOpen: (open) => {
     if (open) get().openSettingsView()

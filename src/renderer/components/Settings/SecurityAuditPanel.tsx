@@ -4,10 +4,7 @@ import {
   ShieldAlert,
   Download,
   Upload,
-  Trash2,
   RefreshCw,
-  HardDrive,
-  FolderOpen,
   FileSearch,
   Globe,
   CheckCircle2,
@@ -22,13 +19,15 @@ import { useAppStore } from '../../store/useAppStore'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
 import { NumberInput } from '../ui/NumberInput'
 
-function fmtMb(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
+type ExecutionWriteMode = 'dry_run' | 'staging' | 'unleash'
 
 /**
- * Unified Security, Audit, Provenance, Compaction Strategy & Cache Lifecycle Panel
- * covering S01, S03, S13, S15, F12, F14, F15, and F18.
+ * Agent Settings Panel ("智能体设置"):
+ * - Secret Keystore & Config Export/Import (Items #18, #19)
+ * - Security Settings / Agent Guardrails + 3-way Write Mode + PNG Provenance/Watermark (Items #20-#26)
+ * - Agent Behavior Settings: Compaction Strategy + Unrestricted External Allowlist (Items #27, #28)
+ * - Network Privacy Audit & Tamper-Evident Audit Log (Item #30)
+ * (Cache & Backup Quota moved to Storage & Paths tab per Item #29)
  */
 export const SecurityAuditPanel: React.FC = () => {
   const settings = useAppStore((s) => s.settings)!
@@ -45,17 +44,6 @@ export const SecurityAuditPanel: React.FC = () => {
     brokenAtId?: string
   } | null>(null)
   const [netLogs, setNetLogs] = useState<NetworkAuditEntry[]>([])
-  const [cacheStats, setCacheStats] = useState<{
-    cacheDir: string
-    totalBytes: number
-    fileCount: number
-    breakdown: {
-      psdLayersBytes: number
-      psdBackupsBytes: number
-      officeRendersBytes: number
-      otherBytes: number
-    }
-  } | null>(null)
   const [allowedDirsText, setAllowedDirsText] = useState(
     (settings.unrestrictedAllowedDirs || []).join('\n')
   )
@@ -64,16 +52,14 @@ export const SecurityAuditPanel: React.FC = () => {
   const refreshAll = async () => {
     setBusy(true)
     try {
-      const [sec, logs, net, cache] = await Promise.all([
+      const [sec, logs, net] = await Promise.all([
         window.aritsia.security?.getSecretStatus().catch(() => null),
         window.aritsia.security?.listAuditLogs(80).catch(() => []),
-        window.aritsia.security?.listNetworkAudit(50).catch(() => []),
-        window.aritsia.cache?.getStats().catch(() => null)
+        window.aritsia.security?.listNetworkAudit(50).catch(() => [])
       ])
       if (sec) setSecretStatus(sec)
       if (Array.isArray(logs)) setAuditLogs(logs)
       if (Array.isArray(net)) setNetLogs(net)
-      if (cache) setCacheStats(cache)
     } finally {
       setBusy(false)
     }
@@ -90,6 +76,53 @@ export const SecurityAuditPanel: React.FC = () => {
     preservePinned: true
   }
 
+  // Items #22, #23, #24: 3-way horizontal segmented switch (Dry Run / Staging / Unleash)
+  const activeWriteMode: ExecutionWriteMode = settings.dryRunHighRiskTools
+    ? 'dry_run'
+    : settings.twoPhaseWorkspaceWrites
+      ? 'staging'
+      : 'unleash'
+
+  const handleSelectWriteMode = (mode: ExecutionWriteMode) => {
+    if (mode === 'dry_run') {
+      void updateSettings({ dryRunHighRiskTools: true, twoPhaseWorkspaceWrites: false })
+    } else if (mode === 'staging') {
+      void updateSettings({ dryRunHighRiskTools: false, twoPhaseWorkspaceWrites: true })
+    } else {
+      void updateSettings({ dryRunHighRiskTools: false, twoPhaseWorkspaceWrites: false })
+    }
+  }
+
+  const writeModeOptions: Array<{ id: ExecutionWriteMode; label: string; desc: string }> = [
+    {
+      id: 'dry_run',
+      label: locale === 'zh_CN' ? '预演模式' : 'Dry Run',
+      desc:
+        locale === 'zh_CN'
+          ? '只输出不保存模式，用于验一下模型成色'
+          : 'Output preview only without saving files'
+    },
+    {
+      id: 'staging',
+      label: locale === 'zh_CN' ? '暂存区模式' : 'Staging',
+      desc:
+        locale === 'zh_CN'
+          ? 'AI改完文件，先过目再决定要不要留下'
+          : 'Review AI file edits in staging before committing'
+    },
+    {
+      id: 'unleash',
+      label: locale === 'zh_CN' ? '解限模式' : 'Unleash',
+      desc:
+        locale === 'zh_CN'
+          ? 'AI会直接把结果输出到工作区'
+          : 'AI writes results directly into the workspace'
+    }
+  ]
+
+  const currentWriteModeMeta =
+    writeModeOptions.find((o) => o.id === activeWriteMode) || writeModeOptions[1]
+
   const handleSaveAllowedDirs = async () => {
     const dirs = allowedDirsText
       .split(/\r?\n/)
@@ -98,8 +131,8 @@ export const SecurityAuditPanel: React.FC = () => {
     await updateSettings({ unrestrictedAllowedDirs: dirs })
     showToast(
       locale === 'zh_CN'
-        ? `已保存解除限制目录白名单 (${dirs.length} 项)`
-        : `Saved external directory allowlist (${dirs.length})`
+        ? `已保存外部路径白名单 (${dirs.length} 项)`
+        : `Saved external path allowlist (${dirs.length})`
     )
   }
 
@@ -124,8 +157,8 @@ export const SecurityAuditPanel: React.FC = () => {
     if (res && !res.canceled && res.outputPath) {
       showToast(
         locale === 'zh_CN'
-          ? `已导出脱敏审计报告：${res.outputPath}`
-          : `Exported redacted audit report: ${res.outputPath}`
+          ? `已导出审计报告：${res.outputPath}`
+          : `Exported audit report: ${res.outputPath}`
       )
     }
   }
@@ -135,8 +168,8 @@ export const SecurityAuditPanel: React.FC = () => {
     if (res && !res.canceled && res.outputPath) {
       showToast(
         locale === 'zh_CN'
-          ? `已导出脱敏配置（不含任何 API Key）：${res.outputPath}`
-          : `Exported non-sensitive config: ${res.outputPath}`
+          ? `已导出配置：${res.outputPath}`
+          : `Exported config: ${res.outputPath}`
       )
     }
   }
@@ -152,26 +185,14 @@ export const SecurityAuditPanel: React.FC = () => {
     }
   }
 
-  const handleClearCache = async (includeBackups: boolean) => {
-    const res = await window.aritsia.cache?.clear(includeBackups)
-    if (res) {
-      showToast(
-        locale === 'zh_CN'
-          ? `已清理 ${res.removedFiles} 个缓存文件，释放 ${fmtMb(res.freedBytes)}`
-          : `Cleared ${res.removedFiles} files (${fmtMb(res.freedBytes)})`
-      )
-      await refreshAll()
-    }
-  }
-
   return (
     <div className="space-y-9">
-      {/* 1. OS Secret Keystore Status & Safe Config Export/Import (S01 & F12) */}
+      {/* 1. OS Secret Keystore Status & Config Export/Import (Items #18 & #19) */}
       <section className="space-y-4">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span>{locale === 'zh_CN' ? '密钥保护与无敏配置迁移' : 'Secret Keystore & Safe Config'}</span>
+            <span>{locale === 'zh_CN' ? '密钥保护与配置迁移' : 'Secret Keystore & Config'}</span>
           </h2>
           {!isAndroid && (
             <div className="flex items-center gap-2">
@@ -180,15 +201,15 @@ export const SecurityAuditPanel: React.FC = () => {
                 onClick={() => void handleExportSafeConfig()}
                 className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[12px] text-white flex items-center gap-1.5"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>{locale === 'zh_CN' ? '导出脱敏配置' : 'Export Safe Config'}</span>
+                <Upload className="w-3.5 h-3.5" />
+                <span>{locale === 'zh_CN' ? '导出配置' : 'Export Config'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => void handleImportSafeConfig()}
                 className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[12px] text-white flex items-center gap-1.5"
               >
-                <Upload className="w-3.5 h-3.5" />
+                <Download className="w-3.5 h-3.5" />
                 <span>{locale === 'zh_CN' ? '导入配置模板' : 'Import Config'}</span>
               </button>
             </div>
@@ -196,16 +217,16 @@ export const SecurityAuditPanel: React.FC = () => {
         </div>
 
         <div
-          className={`p-3.5 rounded-xl border text-[12.5px] flex items-start gap-2.5 ${
+          className={`p-3.5 rounded-xl border text-[12.5px] flex items-center gap-2.5 ${
             secretStatus?.available
               ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
               : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
           }`}
         >
           {secretStatus?.available ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
           ) : (
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300" />
           )}
           <div>
             <div className="font-medium">
@@ -217,30 +238,29 @@ export const SecurityAuditPanel: React.FC = () => {
                   ? '系统密钥库不可用（当前处于降级保护模式）'
                   : 'OS Keystore Unavailable (Fallback Mode)'}
             </div>
-            <div className="text-[11.5px] opacity-80 mt-0.5">
-              {secretStatus?.warning ||
-                (locale === 'zh_CN'
-                  ? '所有 API Key 均经操作系统加密后独立存储，config.json 与导出配置绝不包含明文密钥。'
-                  : 'API keys are encrypted via OS keystore and never stored in plaintext in config exports.')}
-            </div>
+            {secretStatus?.warning && (
+              <div className="text-[11.5px] opacity-80 mt-0.5">{secretStatus.warning}</div>
+            )}
           </div>
         </div>
       </section>
 
-      {/* 2. Agent Execution Safety, Compaction Strategy & AI Provenance (S03, F14, F15, S15) */}
+      {/* 2. Security Settings — Agent Guardrails ONLY (Items #20 - #26) */}
       <section className="space-y-4">
         <h2 className="text-[14px] font-medium text-white">
-          {locale === 'zh_CN' ? 'Agent 护栏 · 压缩策略 · 合规溯源' : 'Agent Guardrails, Compaction & Provenance'}
+          {locale === 'zh_CN' ? '安全设置' : 'Security Settings'}
         </h2>
 
-        <div className="space-y-3">
+        <div className="space-y-4">
           <div className="flex items-center justify-between gap-4">
             <div>
               <div className="text-[13px] text-white">
-                {locale === 'zh_CN' ? '重启后自动将「解除限制」降回只读' : 'Reset Unrestricted Mode on Restart'}
+                {locale === 'zh_CN' ? '重启后恢复只读' : 'Restore Read-Only on Restart'}
               </div>
               <div className="text-[11.5px] text-ag-muted">
-                {locale === 'zh_CN' ? '避免高权限模式长期遗留，降低意外访问风险' : 'Prevents lingering unrestricted access across restarts'}
+                {locale === 'zh_CN'
+                  ? '降低高权限意外删除文件的风险'
+                  : 'Reduces the risk of accidental file deletion under elevated permissions'}
               </div>
             </div>
             <ToggleSwitch
@@ -250,46 +270,39 @@ export const SecurityAuditPanel: React.FC = () => {
             />
           </div>
 
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="text-[13px] text-white">
-                {locale === 'zh_CN' ? '预演模式 (Dry Run)' : 'Dry Run Mode'}
-              </div>
-              <div className="text-[11.5px] text-ag-muted">
-                {locale === 'zh_CN' ? '写操作工具仅输出变更预览，不实际修改磁盘文件' : 'Preview write actions without modifying files'}
-              </div>
+          {/* Items #22, #23, #24: 3-Way Horizontal Switch (预演模式 / 暂存区模式 / 解限模式) */}
+          <div className="space-y-2">
+            <div className="text-[13px] text-white">
+              {locale === 'zh_CN' ? '文件写入策略' : 'Workspace Write Mode'}
             </div>
-            <ToggleSwitch
-              size="sm"
-              checked={Boolean(settings.dryRunHighRiskTools)}
-              onChange={(val) => void updateSettings({ dryRunHighRiskTools: val })}
-            />
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#13141a] border border-white/[0.08]">
+              {writeModeOptions.map((opt) => {
+                const active = opt.id === activeWriteMode
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSelectWriteMode(opt.id)}
+                    className={`py-2 px-2.5 rounded-lg text-[12.5px] transition text-center ${
+                      active
+                        ? opt.id === 'unleash'
+                          ? 'bg-rose-500/20 text-rose-200 font-medium'
+                          : 'bg-white/[0.14] text-white font-medium'
+                        : 'text-ag-secondary hover:text-white hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="text-[11.5px] text-ag-muted">{currentWriteModeMeta.desc}</div>
           </div>
 
+          {/* Item #25: Renamed, description removed */}
           <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="text-[13px] text-white">
-                {locale === 'zh_CN' ? '两阶段暂存区写入 (Staging)' : 'Two-Phase Staged Writes'}
-              </div>
-              <div className="text-[11.5px] text-ag-muted">
-                {locale === 'zh_CN' ? 'Agent 写文件前先写入暂存区，确认 Diff 后原子提交' : 'Stage writes first and commit atomically after review'}
-              </div>
-            </div>
-            <ToggleSwitch
-              size="sm"
-              checked={Boolean(settings.twoPhaseWorkspaceWrites)}
-              onChange={(val) => void updateSettings({ twoPhaseWorkspaceWrites: val })}
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="text-[13px] text-white">
-                {locale === 'zh_CN' ? '导出 PNG 时写入 AI 溯源元数据 (tEXt)' : 'Embed AI Provenance Metadata in Exported PNG'}
-              </div>
-              <div className="text-[11.5px] text-ag-muted">
-                {locale === 'zh_CN' ? '遵循透明披露规范，写入 Software/Model/AI-Generated 标签' : 'Embeds non-intrusive PNG tEXt provenance fields'}
-              </div>
+            <div className="text-[13px] text-white">
+              {locale === 'zh_CN' ? '为PNG标注为AI生成' : 'Mark PNG as AI-Generated'}
             </div>
             <ToggleSwitch
               size="sm"
@@ -298,11 +311,10 @@ export const SecurityAuditPanel: React.FC = () => {
             />
           </div>
 
+          {/* Item #26: Renamed */}
           <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="text-[13px] text-white">
-                {locale === 'zh_CN' ? '导出 PNG 时附加角落 AI 水印' : 'Add Corner AI Watermark on Export'}
-              </div>
+            <div className="text-[13px] text-white">
+              {locale === 'zh_CN' ? 'PNG导出附带AI生成水印' : 'Attach AI Watermark on PNG Export'}
             </div>
             <ToggleSwitch
               size="sm"
@@ -310,191 +322,117 @@ export const SecurityAuditPanel: React.FC = () => {
               onChange={(val) => void updateSettings({ watermarkExportedImages: val })}
             />
           </div>
-
-          {/* F14: Compaction Strategy */}
-          <div className="pt-3 border-t border-white/[0.06] space-y-2.5">
-            <div className="text-[12.5px] font-medium text-ag-text">
-              {locale === 'zh_CN' ? '上下文压缩保留策略' : 'Context Compaction Retention'}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="flex items-center justify-between">
-                <span className="text-[12px] text-ag-secondary">
-                  {locale === 'zh_CN' ? '保留最近消息条数' : 'Keep recent messages'}
-                </span>
-                <NumberInput
-                  min={2}
-                  max={30}
-                  step={1}
-                  size="sm"
-                  value={compaction.keepRecentTurns}
-                  onChange={(v) =>
-                    void updateSettings({
-                      compactionStrategy: { ...compaction, keepRecentTurns: v ?? 6 }
-                    })
-                  }
-                  className="w-[88px]"
-                />
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[12px] text-ag-secondary">
-                  {locale === 'zh_CN' ? '始终保留置顶消息 (Pinned)' : 'Always preserve Pinned messages'}
-                </span>
-                <ToggleSwitch
-                  size="sm"
-                  checked={compaction.preservePinned}
-                  onChange={(val) =>
-                    void updateSettings({
-                      compactionStrategy: { ...compaction, preservePinned: val }
-                    })
-                  }
-                />
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[12px] text-ag-secondary">
-                  {locale === 'zh_CN' ? '压缩时保留代码块' : 'Preserve fenced code blocks'}
-                </span>
-                <ToggleSwitch
-                  size="sm"
-                  checked={compaction.preserveCodeBlocks}
-                  onChange={(val) =>
-                    void updateSettings({
-                      compactionStrategy: { ...compaction, preserveCodeBlocks: val }
-                    })
-                  }
-                />
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[12px] text-ag-secondary">
-                  {locale === 'zh_CN' ? '保留历史图像附件' : 'Preserve older image attachments'}
-                </span>
-                <ToggleSwitch
-                  size="sm"
-                  checked={compaction.preserveImages}
-                  onChange={(val) =>
-                    void updateSettings({
-                      compactionStrategy: { ...compaction, preserveImages: val }
-                    })
-                  }
-                />
-              </div>
-            </div>
-          </div>
-
-          {!isAndroid && (
-            <div className="pt-3 border-t border-white/[0.06] space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[12.5px] text-white">
-                  {locale === 'zh_CN'
-                    ? '解除限制模式：允许访问的额外目录白名单（每行一个路径，留空则允许所有非系统敏感路径）'
-                    : 'Unrestricted Mode External Directory Allowlist (one path per line)'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleSaveAllowedDirs()}
-                  className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[11.5px] text-white"
-                >
-                  {locale === 'zh_CN' ? '保存白名单' : 'Save List'}
-                </button>
-              </div>
-              <textarea
-                rows={2}
-                value={allowedDirsText}
-                onChange={(e) => setAllowedDirsText(e.target.value)}
-                placeholder="D:\ArtAssets\Shared"
-                className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12px] font-mono text-white"
-              />
-            </div>
-          )}
         </div>
       </section>
 
-      {/* 3. Local Cache Lifecycle Manager (F18) */}
-      {!isAndroid && cacheStats && (
-        <section className="space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
-              <HardDrive className="w-4 h-4 text-ag-accent" />
-              <span>{locale === 'zh_CN' ? '本地缓存与备份配额' : 'Local Cache & Backup Quota'}</span>
-            </h2>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => window.aritsia.shell.revealPath(cacheStats.cacheDir)}
-                className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1"
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-                <span>{locale === 'zh_CN' ? '打开缓存目录' : 'Open Folder'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleClearCache(false)}
-                className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-[11.5px] text-amber-200 flex items-center gap-1"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{locale === 'zh_CN' ? '清理缓存（保留 PSD 备份）' : 'Clear Cache'}</span>
-              </button>
-            </div>
-          </div>
+      {/* 3. Agent Behavior Settings (Items #27 & #28) */}
+      <section className="space-y-5">
+        <h2 className="text-[14px] font-medium text-white">
+          {locale === 'zh_CN' ? '智能体行为设置' : 'Agent Behavior Settings'}
+        </h2>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
-            <div className="p-2.5 rounded-lg bg-[#13141a] border border-white/[0.06]">
-              <div className="text-ag-muted">{locale === 'zh_CN' ? '总计占用' : 'Total'}</div>
-              <div className="text-white font-medium mt-0.5">
-                {fmtMb(cacheStats.totalBytes)} ({cacheStats.fileCount})
-              </div>
-            </div>
-            <div className="p-2.5 rounded-lg bg-[#13141a] border border-white/[0.06]">
-              <div className="text-ag-muted">{locale === 'zh_CN' ? 'PSD 提取图层' : 'PSD Layers'}</div>
-              <div className="text-white font-medium mt-0.5">
-                {fmtMb(cacheStats.breakdown.psdLayersBytes)}
-              </div>
-            </div>
-            <div className="p-2.5 rounded-lg bg-[#13141a] border border-white/[0.06]">
-              <div className="text-ag-muted">{locale === 'zh_CN' ? 'PSD 自动备份' : 'PSD Backups'}</div>
-              <div className="text-white font-medium mt-0.5">
-                {fmtMb(cacheStats.breakdown.psdBackupsBytes)}
-              </div>
-            </div>
-            <div className="p-2.5 rounded-lg bg-[#13141a] border border-white/[0.06]">
-              <div className="text-ag-muted">{locale === 'zh_CN' ? '办公文档渲染' : 'Office Renders'}</div>
-              <div className="text-white font-medium mt-0.5">
-                {fmtMb(cacheStats.breakdown.officeRendersBytes)}
-              </div>
-            </div>
+        {/* Sub-header A: Context Compaction Strategy */}
+        <div className="space-y-3">
+          <div className="text-[12.5px] font-medium text-ag-text">
+            {locale === 'zh_CN' ? '上下文压缩策略' : 'Context Compaction Strategy'}
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="flex items-center justify-between">
               <span className="text-[12px] text-ag-secondary">
-                {locale === 'zh_CN' ? '缓存 LRU 上限 (MB)' : 'Max Cache Quota (MB)'}
+                {locale === 'zh_CN' ? '保留最近消息条数' : 'Keep recent messages'}
               </span>
               <NumberInput
-                min={100}
-                max={20480}
-                step={128}
-                size="sm"
-                value={settings.maxCacheMb ?? 1024}
-                onChange={(v) => void updateSettings({ maxCacheMb: v ?? 1024 })}
-                className="w-[110px]"
-              />
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] text-ag-secondary">
-                {locale === 'zh_CN' ? '每个 PSD 保留备份份数' : 'PSD Backup Retention Count'}
-              </span>
-              <NumberInput
-                min={1}
-                max={20}
+                min={2}
+                max={30}
                 step={1}
                 size="sm"
-                value={settings.psdBackupRetention ?? 5}
-                onChange={(v) => void updateSettings({ psdBackupRetention: v ?? 5 })}
+                value={compaction.keepRecentTurns}
+                onChange={(v) =>
+                  void updateSettings({
+                    compactionStrategy: { ...compaction, keepRecentTurns: v ?? 6 }
+                  })
+                }
                 className="w-[88px]"
               />
             </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] text-ag-secondary">
+                {locale === 'zh_CN' ? '始终保留置顶消息 (Pinned)' : 'Always preserve Pinned messages'}
+              </span>
+              <ToggleSwitch
+                size="sm"
+                checked={compaction.preservePinned}
+                onChange={(val) =>
+                  void updateSettings({
+                    compactionStrategy: { ...compaction, preservePinned: val }
+                  })
+                }
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] text-ag-secondary">
+                {locale === 'zh_CN' ? '压缩时保留代码块' : 'Preserve fenced code blocks'}
+              </span>
+              <ToggleSwitch
+                size="sm"
+                checked={compaction.preserveCodeBlocks}
+                onChange={(val) =>
+                  void updateSettings({
+                    compactionStrategy: { ...compaction, preserveCodeBlocks: val }
+                  })
+                }
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] text-ag-secondary">
+                {locale === 'zh_CN' ? '保留历史图像附件' : 'Preserve older image attachments'}
+              </span>
+              <ToggleSwitch
+                size="sm"
+                checked={compaction.preserveImages}
+                onChange={(val) =>
+                  void updateSettings({
+                    compactionStrategy: { ...compaction, preserveImages: val }
+                  })
+                }
+              />
+            </div>
           </div>
-        </section>
-      )}
+        </div>
+
+        {/* Sub-header B: Unrestricted Mode Settings (Item #28) */}
+        {!isAndroid && (
+          <div className="space-y-2.5 pt-2">
+            <div className="text-[12.5px] font-medium text-ag-text">
+              {locale === 'zh_CN' ? '解除限制模式设置' : 'Unrestricted Mode Settings'}
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[12.5px] text-white">
+                  {locale === 'zh_CN' ? '外部路径白名单' : 'External Path Allowlist'}
+                </div>
+                <div className="text-[11.5px] text-ag-muted">
+                  {locale === 'zh_CN' ? '用于解除限制模式' : 'Used in Unrestricted Mode'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSaveAllowedDirs()}
+                className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[11.5px] text-white shrink-0"
+              >
+                {locale === 'zh_CN' ? '保存白名单' : 'Save List'}
+              </button>
+            </div>
+            <textarea
+              rows={2}
+              value={allowedDirsText}
+              onChange={(e) => setAllowedDirsText(e.target.value)}
+              placeholder="D:\ArtAssets\Shared"
+              className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12px] font-mono text-white"
+            />
+          </div>
+        )}
+      </section>
 
       {/* 4. Network Request Privacy Audit (S13) */}
       {!isAndroid && (
@@ -540,7 +478,7 @@ export const SecurityAuditPanel: React.FC = () => {
         </section>
       )}
 
-      {/* 5. Tamper-Evident Hash-Chained Audit Log (S13) */}
+      {/* 5. Tamper-Evident Hash-Chained Audit Log (Item #30) */}
       {!isAndroid && (
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -566,8 +504,8 @@ export const SecurityAuditPanel: React.FC = () => {
                 onClick={() => void handleExportAudit()}
                 className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>{locale === 'zh_CN' ? '导出脱敏报告' : 'Export Redacted'}</span>
+                <Upload className="w-3.5 h-3.5" />
+                <span>{locale === 'zh_CN' ? '导出报告' : 'Export Report'}</span>
               </button>
               <button
                 type="button"

@@ -21,6 +21,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -64,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     private var lastInsetBottomDp = 0f
     private var lastInsetLeftDp = 0f
     private var lastInsetRightDp = 0f
+    private var lastRootBackPressMs = 0L
 
     @Volatile
     private var pageReady = false
@@ -241,10 +243,35 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootContainer)
         ViewCompat.requestApplyInsets(rootContainer)
 
-        // Move app to background on Back press instead of killing running AI tasks
+        // Item #36: Delegate Android Back key/gesture to WebView in-app navigation stack first.
+        // Only move app to background on double-back when already at the root screen.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                moveTaskToBack(true)
+                if (!pageReady) {
+                    moveTaskToBack(true)
+                    return
+                }
+                webView.evaluateJavascript(
+                    "(function(){try{return Boolean(window.__aritsiaHandleAndroidBack&&window.__aritsiaHandleAndroidBack());}catch(e){return false;}})();"
+                ) { result ->
+                    if (result == "true") {
+                        lastRootBackPressMs = 0L
+                        return@evaluateJavascript
+                    }
+                    val now = System.currentTimeMillis()
+                    if (now - lastRootBackPressMs <= 2000L) {
+                        lastRootBackPressMs = 0L
+                        moveTaskToBack(true)
+                    } else {
+                        lastRootBackPressMs = now
+                        val isZh = resources.configuration.locales[0]?.language?.startsWith("zh") == true
+                        Toast.makeText(
+                            this@MainActivity,
+                            if (isZh) "再按一次返回桌面" else "Press back again to minimize",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
             }
         })
 

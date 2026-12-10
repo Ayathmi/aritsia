@@ -2,6 +2,17 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.10 (Final Polish Release — Workflow Node Editor, Mobile/Pad UX & Settings Overhaul)
+
+- **Direct Image Generation Trace & Message Actions**: Trajectory trace now records direct user-initiated image generation requests from Composer; added quick Copy Message and Fork Conversation buttons on timeline messages.
+- **Fullscreen Visual Workflow Node Editor & Picker**: Moved workflow creation/editing/JSON import-export into a dedicated **Settings → Workflows** panel with a fullscreen visual node editor supporting linear prompt injection, jump nodes, count loops, and logic gates (`AND` / `OR` / `NOT` / `XOR` evaluating output success, image presence, and minimum image count). Streamlined chat workflow picker into selection-only mode displaying each workflow's Control Mode; tucked Batch Art & Workflows into the Composer `+` menu, enabled removing queued batch assets, and refined `{name}` variable guidance.
+- **Composer "More Settings"**: Renamed `Neg/Seed` to **More Settings** with a full positive-style auto-expanding Negative Prompt textarea and a dedicated Random Seed row.
+- **Settings, Providers, MCP, Agent Settings & Failover Overhaul**:
+  - Single-select Provider dropdown with Provider Name preset picker (`OpenAI`, `Gemini`, `Doubao`, `Bailian`, `SCNet`, `Ollama`, `ComfyUI`, `SD WebUI`) and localized `本地`/`local` badges, localized Connection Health Check template (`测试成功/失败！返回码为...，延迟为... ms：...`), updated custom endpoint notice, and cleaner model list heading.
+  - Refactored MCP Trust Levels (`需要批准` / `允许运行` / `不允许运行`), renamed arguments header (`参数和选项`), updated placeholders (`--dir`/`value`/`VAR_NAME`/`VALUE`), and ensured 1 default blank env var row.
+  - Renamed Security & Audit tab to **智能体设置** (`Agent Settings`), fixed Export/Import button icons and removed `no_keys` from exported filename, introduced the 3-way horizontal write mode switch (**预演模式** / **暂存区模式** / **解限模式**), split **安全设置** and **智能体行为设置**, moved **缓存与备份** and merged **Python 环境** (with `刷新`) into **存储与路径** (`路径设置`), and added customizable ordered **故障转移设置** lists for backup text & image models.
+- **Android Pad / Phone Native UX**: Procreate-inspired Selection Editor on Android Pad (left vertical brush size rail, borderless/textless top-left tools & top-right selection modes with temporary floating tooltip pills), Huashijie-inspired Selection Editor on Android Phone, dedicated Mobile Settings Index → Detail navigation, and full Android hardware/gesture Back navigation stack (`OnBackPressedCallback` → in-app back stack → double-back minimize).
+
 ## v1.0.9 (Security Hardening & Production Art Pipeline Upgrade)
 
 ### Security & Privacy (`S01–S16`)

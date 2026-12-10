@@ -1567,6 +1567,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         if (!urlCheck.ok) {
           return {
             ok: false,
+            httpStatus: 0,
             status: 'invalid_format' as const,
             latencyMs: Date.now() - started,
             modelCount: 0,
@@ -1577,6 +1578,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         if (!config.apiKey.trim() && !urlCheck.isLocalLoopback) {
           return {
             ok: false,
+            httpStatus: 400,
             status: 'invalid_format' as const,
             latencyMs: Date.now() - started,
             modelCount: 0,
@@ -1594,23 +1596,27 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           ) {
             return {
               ok: false,
+              httpStatus: 404,
               status: 'model_mismatch' as const,
               latencyMs,
               modelCount: fetched.all.length,
               isLocalLoopback: urlCheck.isLocalLoopback,
-              message: `Connected (${fetched.all.length} models), "${expectedModel}" not found.`
+              message: `Model "${expectedModel}" not found`
             }
           }
           return {
             ok: true,
+            httpStatus: 200,
             status: 'ok' as const,
             latencyMs,
             modelCount: fetched.all.length,
             isLocalLoopback: urlCheck.isLocalLoopback,
-            message: `Connected (${fetched.all.length} models in ${latencyMs}ms)`
+            message: 'OK'
           }
         } catch (err) {
           const msg = redactSensitiveText(err instanceof Error ? err.message : String(err))
+          const codeMatch = /\bHTTP\s*(\d{3})\b|\b(400|401|402|403|404|422|429|500|502|503|504)\b/i.exec(msg)
+          const parsedCode = codeMatch ? Number(codeMatch[1] || codeMatch[2]) : 0
           const status = /\b401\b|\b403\b|unauthoriz|invalid.*key/i.test(msg)
             ? ('invalid_key' as const)
             : /\b402\b|\b429\b|quota|balance|insufficient/i.test(msg)
@@ -1618,6 +1624,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
               : ('network_error' as const)
           return {
             ok: false,
+            httpStatus: parsedCode || (status === 'invalid_key' ? 401 : status === 'insufficient_quota' ? 429 : 0),
             status,
             latencyMs: Date.now() - started,
             modelCount: 0,
@@ -1881,6 +1888,17 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         )
         const startedAt = Date.now()
 
+        // Item 1: Record direct user-initiated image generation request in trajectory trace
+        await appendTraceEvent(payload.sessionId, {
+          id: `tr_img_usr_${startedAt}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'point',
+          agentId: payload.sessionId,
+          pointType: 'user_input',
+          timestamp: startedAt,
+          label: `Image Prompt (${payload.params.model})`,
+          detail: (payload.params.prompt || '').slice(0, 8000)
+        })
+
         try {
           const normalizedAttachments: AttachmentItem[] = []
           for (const att of payload.params.attachments || []) {
@@ -1944,6 +1962,20 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
             images
           })
 
+          const doneAt = Date.now()
+          await appendTraceEvent(payload.sessionId, {
+            id: `tr_img_span_${doneAt}_${Math.random().toString(36).slice(2, 5)}`,
+            kind: 'span',
+            agentId: payload.sessionId,
+            phase: 'tool',
+            startAt: startedAt,
+            endAt: Math.max(startedAt + 80, doneAt),
+            label: `Image Gen (${payload.params.model})`,
+            detail: `Prompt: ${payload.params.prompt}\nSize: ${payload.params.size} · Count: ${images.length}`,
+            finalResult: `Generated ${images.length} image(s)`,
+            previewImages: images.map((i) => i.path)
+          })
+
           notifyAndroid(
             settings.locale === 'zh_CN' ? 'Aritsia 图像生成完成' : 'Aritsia Image Ready',
             `${images.length} image(s) · ${payload.params.model}`,
@@ -1965,6 +1997,15 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
               imageCount: 0,
               durationMs: Date.now() - startedAt,
               error: errMsg
+            })
+            await appendTraceEvent(payload.sessionId, {
+              id: `tr_img_err_${Date.now()}`,
+              kind: 'point',
+              agentId: payload.sessionId,
+              pointType: 'error',
+              timestamp: Date.now(),
+              label: `Image Gen Failed (${payload.params.model})`,
+              detail: errMsg
             })
             notifyAndroid(
               settings.locale === 'zh_CN' ? 'Aritsia 生图失败' : 'Aritsia Image Failed',

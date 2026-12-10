@@ -327,7 +327,7 @@ export function registerIpcHandlers(
     const stripped = stripSecretsForExport(storage.getSettings())
     const win = getMainWindow()
     const saveRes = await dialog.showSaveDialog(win ?? undefined!, {
-      defaultPath: path.join(storage.getStorageRoot(), `aritsia_config_no_keys_${Date.now()}.json`),
+      defaultPath: path.join(storage.getStorageRoot(), `aritsia_config_${Date.now()}.json`),
       filters: [{ name: 'Aritsia Config (*.json)', extensions: ['json'] }]
     })
     if (saveRes.canceled || !saveRes.filePath) return { canceled: true }
@@ -728,32 +728,64 @@ export function registerIpcHandlers(
       }
 
       try {
-        const outcome = await runTextStreamWithRetry({
-          requestId: payload.requestId,
-          sessionId: payload.sessionId,
-          agentId: activeAgentId,
-          itemId: payload.itemId,
-          settings,
-          providerId: payload.providerId,
-          model: payload.model,
-          reasoningEffort: payload.reasoningEffort,
-          controlMode,
-          allowSubAgents: true,
-          systemPromptOverride: wsSystemPrompt
-            ? `${wsSystemPrompt}\n\n(You are Aritsia, a professional digital art & game art AI assistant.)`
-            : undefined,
-          activeGoal: payload.activeGoal ?? null,
-          mcpTools,
-          history: effectiveHistory,
-          generatedDir,
-          signal: controller.signal,
-          emit,
-          onTrace,
-          executeTool:
-            controlMode === 'read_only'
-              ? undefined
-              : (callId, name, rawArgs) => executeSafeAgentTool(callId, name, rawArgs, toolCtx)
-        })
+        const executeTextAttempt = (provId: string | undefined, mdl: string) =>
+          runTextStreamWithRetry({
+            requestId: payload.requestId,
+            sessionId: payload.sessionId,
+            agentId: activeAgentId,
+            itemId: payload.itemId,
+            settings,
+            providerId: provId,
+            model: mdl,
+            reasoningEffort: payload.reasoningEffort,
+            controlMode,
+            allowSubAgents: true,
+            systemPromptOverride: wsSystemPrompt
+              ? `${wsSystemPrompt}\n\n(You are Aritsia, a professional digital art & game art AI assistant.)`
+              : undefined,
+            activeGoal: payload.activeGoal ?? null,
+            mcpTools,
+            history: effectiveHistory,
+            generatedDir,
+            signal: controller.signal,
+            emit,
+            onTrace,
+            executeTool:
+              controlMode === 'read_only'
+                ? undefined
+                : (callId, name, rawArgs) => executeSafeAgentTool(callId, name, rawArgs, toolCtx)
+          })
+
+        let outcome: Awaited<ReturnType<typeof runTextStreamWithRetry>>
+        try {
+          outcome = await executeTextAttempt(payload.providerId, payload.model)
+        } catch (primaryErr) {
+          if (isAbortError(primaryErr)) throw primaryErr
+          // Item 37: Walk ordered custom failover backup text model list sequentially
+          const backups: Array<{ providerId?: string; model?: string }> = []
+          if (Array.isArray(settings.taskRouting?.failoverTextList)) {
+            backups.push(...settings.taskRouting!.failoverTextList!)
+          }
+          if (settings.taskRouting?.failoverText?.model) {
+            backups.push(settings.taskRouting.failoverText)
+          }
+          let recovered: Awaited<ReturnType<typeof runTextStreamWithRetry>> | null = null
+          let lastErr: unknown = primaryErr
+          for (const b of backups) {
+            const bm = (b.model || '').trim()
+            if (!bm) continue
+            if (b.providerId === payload.providerId && bm === payload.model) continue
+            try {
+              recovered = await executeTextAttempt(b.providerId, bm)
+              break
+            } catch (e) {
+              if (isAbortError(e)) throw e
+              lastErr = e
+            }
+          }
+          if (!recovered) throw lastErr
+          outcome = recovered
+        }
 
         audit.recordNetwork({
           kind: 'text',
@@ -916,6 +948,23 @@ export function registerIpcHandlers(
       subAgentManager.markAgentRunning(payload.sessionId)
       const startedAt = Date.now()
       const emit = (ev: ImageGenEvent) => sendToRenderer('openai:imageEvent', ev)
+      const onImageTrace = (tr: import('@shared/types').TraceEvent) =>
+        subAgentManager.appendTraceEvent(payload.sessionId, tr)
+
+      // Item 1: Record direct user-initiated image generation prompt in trajectory trace
+      const attSummary =
+        payload.params.attachments && payload.params.attachments.length > 0
+          ? `\n[Attachments: ${payload.params.attachments.map((a) => a.name).join(', ')}]`
+          : ''
+      onImageTrace({
+        id: `tr_img_usr_${startedAt}_${Math.random().toString(36).slice(2, 5)}`,
+        kind: 'point',
+        agentId: payload.sessionId,
+        pointType: 'user_input',
+        timestamp: startedAt,
+        label: `Image Prompt (${payload.params.model})`,
+        detail: `${(payload.params.prompt || '').slice(0, 8000)}${attSummary}`.trim()
+      })
 
       try {
         const normalizedAttachments: AttachmentItem[] = []
@@ -1040,6 +1089,21 @@ export function registerIpcHandlers(
           images
         })
 
+        // Item 1: Record image generation execution span with preview thumbnails in trajectory trace
+        const doneAt = Date.now()
+        onImageTrace({
+          id: `tr_img_span_${doneAt}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'span',
+          agentId: payload.sessionId,
+          phase: 'tool',
+          startAt: startedAt,
+          endAt: Math.max(startedAt + 80, doneAt),
+          label: `Image Gen (${payload.params.model})`,
+          detail: `Prompt: ${payload.params.prompt}\nSize: ${payload.params.size} · Quality: ${payload.params.quality} · Background: ${payload.params.background} · Count: ${images.length}`,
+          finalResult: `Generated ${images.length} image(s)`,
+          previewImages: images.map((i) => i.path)
+        })
+
         notifyUser(
           settings.locale === 'zh_CN' ? 'Aritsia 图像生成完成' : 'Aritsia Image Ready',
           `${images.length} image(s) · ${payload.params.model}`,
@@ -1060,6 +1124,15 @@ export function registerIpcHandlers(
             imageCount: 0,
             durationMs: Date.now() - startedAt,
             error: errMsg
+          })
+          onImageTrace({
+            id: `tr_img_err_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            kind: 'point',
+            agentId: payload.sessionId,
+            pointType: 'error',
+            timestamp: Date.now(),
+            label: `Image Gen Failed (${payload.params.model})`,
+            detail: errMsg
           })
           notifyUser(
             settings.locale === 'zh_CN' ? 'Aritsia 生图失败' : 'Aritsia Image Generation Failed',

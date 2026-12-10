@@ -169,6 +169,7 @@ export interface AritsiaBridge {
       expectedModel?: string
     ) => Promise<{
       ok: boolean
+      httpStatus?: number
       status:
         | 'ok'
         | 'invalid_format'

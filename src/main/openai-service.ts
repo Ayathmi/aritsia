@@ -121,6 +121,7 @@ export interface FetchModelsResult {
 
 export interface ProviderHealthCheckResult {
   ok: boolean
+  httpStatus: number
   status:
     | 'ok'
     | 'invalid_format'
@@ -134,9 +135,16 @@ export interface ProviderHealthCheckResult {
   message: string
 }
 
+function extractHttpStatusCode(msg: string, fallback = 0): number {
+  const m = /\bHTTP\s*(\d{3})\b|\bstatus[:\s]+(\d{3})\b|\b(400|401|402|403|404|408|422|429|500|502|503|504)\b/i.exec(msg)
+  if (!m) return fallback
+  const num = Number(m[1] || m[2] || m[3])
+  return Number.isFinite(num) ? num : fallback
+}
+
 /**
- * F12: Lightweight provider & API key health check distinguishing format error,
- * invalid key, insufficient quota, model mismatch, and network errors.
+ * F12 & Item 12: Lightweight provider & API key health check returning exact HTTP status code,
+ * latency, and diagnostic detail.
  */
 export async function checkProviderHealth(
   config: ApiEndpointConfig & { imageApiType?: string },
@@ -149,6 +157,7 @@ export async function checkProviderHealth(
   if (!urlCheck.ok) {
     return {
       ok: false,
+      httpStatus: 0,
       status: 'invalid_format',
       latencyMs: Date.now() - started,
       modelCount: 0,
@@ -164,6 +173,7 @@ export async function checkProviderHealth(
   if (!key && !isLocalEngine) {
     return {
       ok: false,
+      httpStatus: 400,
       status: 'invalid_format',
       latencyMs: Date.now() - started,
       modelCount: 0,
@@ -174,6 +184,7 @@ export async function checkProviderHealth(
   if (key && !isLocalEngine && /\s/.test(key)) {
     return {
       ok: false,
+      httpStatus: 400,
       status: 'invalid_format',
       latencyMs: Date.now() - started,
       modelCount: 0,
@@ -192,46 +203,52 @@ export async function checkProviderHealth(
     ) {
       return {
         ok: false,
+        httpStatus: 404,
         status: 'model_mismatch',
         latencyMs,
         modelCount: fetched.all.length,
         isLocalLoopback: urlCheck.isLocalLoopback,
-        message: `Connected (${fetched.all.length} models), but "${expectedModel}" was not found in model list.`
+        message: `Model "${expectedModel}" not found`
       }
     }
     return {
       ok: true,
+      httpStatus: 200,
       status: 'ok',
       latencyMs,
       modelCount: fetched.all.length,
       isLocalLoopback: urlCheck.isLocalLoopback,
-      message: `Connected cleanly (${fetched.all.length} models detected in ${latencyMs}ms)`
+      message: 'OK'
     }
   } catch (err) {
     const latencyMs = Date.now() - started
     const msg = redactSensitiveText(err instanceof Error ? err.message : String(err))
-    if (/\b401\b|\b403\b|invalid.*key|unauthoriz|authentication/i.test(msg)) {
+    const httpStatus = extractHttpStatusCode(msg, 0)
+    if (httpStatus === 401 || httpStatus === 403 || /\b401\b|\b403\b|invalid.*key|unauthoriz|authentication/i.test(msg)) {
       return {
         ok: false,
+        httpStatus: httpStatus || 401,
         status: 'invalid_key',
         latencyMs,
         modelCount: 0,
         isLocalLoopback: urlCheck.isLocalLoopback,
-        message: `Authentication failed: ${msg}`
+        message: msg
       }
     }
-    if (/\b402\b|\b429\b|quota|balance|insufficient|billing|credit/i.test(msg)) {
+    if (httpStatus === 402 || httpStatus === 429 || /\b402\b|\b429\b|quota|balance|insufficient|billing|credit/i.test(msg)) {
       return {
         ok: false,
+        httpStatus: httpStatus || 429,
         status: 'insufficient_quota',
         latencyMs,
         modelCount: 0,
         isLocalLoopback: urlCheck.isLocalLoopback,
-        message: `Quota or rate limit issue: ${msg}`
+        message: msg
       }
     }
     return {
       ok: false,
+      httpStatus,
       status: 'network_error',
       latencyMs,
       modelCount: 0,
@@ -1574,19 +1591,34 @@ export async function runImageGenerationWithRetry(
   try {
     return await executeSingleProvider(req.providerId, req.params.model)
   } catch (primaryErr) {
-    // F10: Automatic failover to configured backup image model/provider on non-abort failure
+    // F10 & Item 37: Walk ordered custom failover backup image list on non-abort failure
     const isAbort =
       primaryErr instanceof Error &&
       (primaryErr.name === 'AbortError' || /abort/i.test(primaryErr.message))
-    const failover = req.settings.taskRouting?.failoverImage
-    if (
-      !isAbort &&
-      failover?.model &&
-      (failover.providerId !== req.providerId || failover.model !== req.params.model)
-    ) {
-      return await executeSingleProvider(failover.providerId, failover.model)
+    if (isAbort) throw primaryErr
+
+    const candidates: Array<{ providerId?: string; model?: string }> = []
+    if (Array.isArray(req.settings.taskRouting?.failoverImageList)) {
+      candidates.push(...req.settings.taskRouting!.failoverImageList!)
     }
-    throw primaryErr
+    if (req.settings.taskRouting?.failoverImage?.model) {
+      candidates.push(req.settings.taskRouting.failoverImage)
+    }
+
+    let lastErr: unknown = primaryErr
+    for (const cand of candidates) {
+      const m = (cand.model || '').trim()
+      if (!m) continue
+      if (cand.providerId === req.providerId && m === req.params.model) continue
+      try {
+        return await executeSingleProvider(cand.providerId, m)
+      } catch (e) {
+        const subAbort = e instanceof Error && (e.name === 'AbortError' || /abort/i.test(e.message))
+        if (subAbort) throw e
+        lastErr = e
+      }
+    }
+    throw lastErr
   }
 }
 

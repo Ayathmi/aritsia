@@ -19,8 +19,6 @@ import {
   Loader2,
   Unlock,
   History,
-  Layers,
-  Workflow,
   FileDiff,
   Check
 } from 'lucide-react'
@@ -28,14 +26,13 @@ import type { AttachmentItem, GeneratedImageItem, Session, TimelineItem, Workspa
 import { getModelContextLimit } from '@shared/models'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { MessageItem } from './MessageItem'
 import { GeneratedImageCard } from './GeneratedImageCard'
 import { Composer } from './Composer'
 import { SubAgentTreePopover } from './SubAgentTreePopover'
 import { ImageAnnotateModal } from './ImageAnnotateModal'
 import { GenerationHistoryModal } from './GenerationHistoryModal'
-import { BatchArtModal } from './BatchArtModal'
-import { WorkflowTemplatesModal } from './WorkflowTemplatesModal'
 import { MergeModal } from '../Merge/MergeModal'
 import { SelectionEditorModal } from '../Selection/SelectionEditorModal'
 import { DocumentStudioModal } from '../Document/DocumentStudioModal'
@@ -66,9 +63,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const setComposerPrompt = useAppStore((s) => s.setComposerPrompt)
   const setImageOptions = useAppStore((s) => s.setImageOptions)
   const togglePinMessage = useAppStore((s) => s.togglePinMessage)
-  const imageSize = useAppStore((s) => s.imageSize)
-  const imageQuality = useAppStore((s) => s.imageQuality)
-  const imageBackground = useAppStore((s) => s.imageBackground)
+  const forkSessionAtItem = useAppStore((s) => s.forkSessionAtItem)
   const showToast = useAppStore((s) => s.showToast)
 
   const locale = settings.locale
@@ -97,8 +92,12 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const [officeTargetAttachment, setOfficeTargetAttachment] = useState<AttachmentItem | null>(null)
   const [annotateTarget, setAnnotateTarget] = useState<GeneratedImageItem | null>(null)
   const [historyModalOpen, setHistoryModalOpen] = useState(false)
-  const [batchModalOpen, setBatchModalOpen] = useState(false)
-  const [workflowModalOpen, setWorkflowModalOpen] = useState(false)
+
+  useAndroidBackHandler(Boolean(lightboxPath), () => setLightboxPath(null))
+  useAndroidBackHandler(historyModalOpen, () => setHistoryModalOpen(false))
+  useAndroidBackHandler(Boolean(annotateTarget), () => setAnnotateTarget(null))
+  useAndroidBackHandler(Boolean(officeTargetAttachment), () => setOfficeTargetAttachment(null))
+  useAndroidBackHandler(Boolean(mergeTarget), () => setMergeTarget(null))
   const [stagedItems, setStagedItems] = useState<
     Array<{
       id: string
@@ -319,30 +318,6 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
           >
             <History className="w-3.5 h-3.5" />
             <span className="hidden md:inline">{locale === 'zh_CN' ? '历史' : 'History'}</span>
-          </button>
-
-          {/* F06: Batch Art Pipeline */}
-          {!isAndroid && (
-            <button
-              type="button"
-              onClick={() => setBatchModalOpen(true)}
-              className="h-7 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1 transition shrink-0"
-              title={locale === 'zh_CN' ? '批处理出图与归档' : 'Batch Art Pipeline'}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">{locale === 'zh_CN' ? '批处理' : 'Batch'}</span>
-            </button>
-          )}
-
-          {/* F17: Workflow & SubAgent Templates */}
-          <button
-            type="button"
-            onClick={() => setWorkflowModalOpen(true)}
-            className="h-7 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1 transition shrink-0"
-            title={locale === 'zh_CN' ? '工作流模板' : 'Workflow Templates'}
-          >
-            <Workflow className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">{locale === 'zh_CN' ? '工作流' : 'Workflows'}</span>
           </button>
 
           {/* S03: Persistent top-bar warning badge whenever Unrestricted mode is active */}
@@ -628,6 +603,11 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                 onOpenImageLightbox={setLightboxPath}
                 onOpenOfficeDoc={setOfficeTargetAttachment}
                 onTogglePin={(itemId) => void togglePinMessage(session.id, itemId)}
+                onForkMessage={
+                  !activeSubAgent
+                    ? (itemId) => void forkSessionAtItem(session.id, itemId)
+                    : undefined
+                }
               />
             )
           )}
@@ -878,40 +858,6 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             seed: p.seed
           })
           showToast(locale === 'zh_CN' ? '已复现历史生图参数' : 'Generation parameters restored')
-        }}
-      />
-
-      {/* F06: Batch Art Pipeline & Structured Archiver */}
-      <BatchArtModal
-        open={batchModalOpen}
-        workspaceId={workspace.id}
-        sessionId={session.id}
-        imageProviderId={session.selectedImageProviderId || settings.defaultImageProviderId}
-        imageModel={session.selectedImageModel || settings.defaultImageModel}
-        imageSize={imageSize}
-        imageQuality={imageQuality}
-        imageBackground={imageBackground}
-        onClose={() => setBatchModalOpen(false)}
-      />
-
-      {/* F17: Workflow & SubAgent Recipe Templates Modal */}
-      <WorkflowTemplatesModal
-        open={workflowModalOpen}
-        onClose={() => setWorkflowModalOpen(false)}
-        onLaunchWorkflow={(tpl) => {
-          setComposerMode('text')
-          const stepsText = tpl.steps
-            .map((s, idx) => `${idx + 1}. [${s.role}] ${s.title}: ${s.promptTemplate}`)
-            .join('\n')
-          setComposerPrompt(`[Workflow: ${tpl.name}]\n${tpl.systemPrompt}\n\nSteps:\n${stepsText}`)
-          if (tpl.controlMode !== 'unrestricted') {
-            void setControlMode(tpl.controlMode)
-          }
-          showToast(
-            locale === 'zh_CN'
-              ? `已加载工作流模板：${tpl.name}`
-              : `Loaded workflow template: ${tpl.name}`
-          )
         }}
       />
 

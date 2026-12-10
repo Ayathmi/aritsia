@@ -1,11 +1,10 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Sparkles,
   Server,
   HardDrive,
   Sliders,
-  Terminal,
   RefreshCw,
   FolderOpen,
   CheckCircle2,
@@ -23,7 +22,15 @@ import {
   Save,
   ShieldCheck,
   Activity,
-  AlertTriangle
+  AlertTriangle,
+  Workflow,
+  ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  Upload,
+  Download,
+  Pencil,
+  GitBranch
 } from 'lucide-react'
 import type {
   ImageApiType,
@@ -36,7 +43,8 @@ import type {
   ProviderConfig,
   ProviderModelEntry,
   TaskRoutingConfig,
-  TextApiType
+  TextApiType,
+  WorkflowTemplate
 } from '@shared/types'
 import {
   autoPopulateModelProfiles,
@@ -57,19 +65,26 @@ import {
 import { validateEndpointBaseUrl } from '@shared/security'
 import { buildShellPreviewCommand, getDefaultMcpShell } from '@shared/mcp-utils'
 import { ADOBE_READ_TOOLS, ADOBE_WRITE_TOOLS } from '@shared/agent-tools'
-import { t } from '@shared/i18n'
+import { BUILTIN_WORKFLOW_TEMPLATES } from '@shared/workflow-engine'
+import { t, type TranslationKey } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
 import { RangeSlider } from '../ui/RangeSlider'
 import { VendorIcon } from '../ui/VendorIcon'
 import { NumberInput } from '../ui/NumberInput'
 import { SecurityAuditPanel } from './SecurityAuditPanel'
 
-type SettingsTab = 'defaults' | 'providers' | 'mcp' | 'security' | 'storage' | 'editor' | 'runtime'
+type SettingsTab = 'defaults' | 'providers' | 'workflows' | 'mcp' | 'security' | 'storage' | 'editor'
 
+function fmtMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+// Item #9: Exact 8 presets in exact order: OpenAI, Gemini, Doubao, Bailian, SCNet, Ollama, ComfyUI, SD WebUI
 const PROVIDER_PRESETS: Array<{
-  label: string
   name: string
+  isLocal?: boolean
   textApiType: TextApiType
   imageApiType: ImageApiType
   useCustomBaseUrl: boolean
@@ -77,7 +92,6 @@ const PROVIDER_PRESETS: Array<{
   defaultModels?: ProviderModelEntry[]
 }> = [
   {
-    label: 'OpenAI',
     name: 'OpenAI',
     textApiType: 'responses',
     imageApiType: 'images',
@@ -85,8 +99,7 @@ const PROVIDER_PRESETS: Array<{
     customBaseUrl: OFFICIAL_OPENAI_BASE_URL
   },
   {
-    label: 'Gemini / Nano Banana',
-    name: 'Google Gemini (Nano Banana)',
+    name: 'Gemini',
     textApiType: 'chat_completions',
     imageApiType: 'gemini',
     useCustomBaseUrl: true,
@@ -98,32 +111,29 @@ const PROVIDER_PRESETS: Array<{
     ]
   },
   {
-    label: 'Volcengine',
-    name: '火山引擎方舟',
+    name: 'Doubao',
     textApiType: 'chat_completions',
     imageApiType: 'volcengine',
     useCustomBaseUrl: true,
     customBaseUrl: OFFICIAL_VOLCENGINE_BASE_URL
   },
   {
-    label: 'Bailian',
-    name: '阿里云百炼',
+    name: 'Bailian',
     textApiType: 'chat_completions',
     imageApiType: 'bailian',
     useCustomBaseUrl: true,
     customBaseUrl: OFFICIAL_BAILIAN_BASE_URL
   },
   {
-    label: 'SCNet',
-    name: '国家超算互联网 SCNet',
+    name: 'SCNet',
     textApiType: 'chat_completions',
     imageApiType: 'scnet',
     useCustomBaseUrl: true,
     customBaseUrl: OFFICIAL_SCNET_BASE_URL
   },
   {
-    label: 'Ollama (Local)',
-    name: 'Local Ollama',
+    name: 'Ollama',
+    isLocal: true,
     textApiType: 'chat_completions',
     imageApiType: 'images',
     useCustomBaseUrl: true,
@@ -134,8 +144,8 @@ const PROVIDER_PRESETS: Array<{
     ]
   },
   {
-    label: 'ComfyUI (Local)',
-    name: 'Local ComfyUI',
+    name: 'ComfyUI',
+    isLocal: true,
     textApiType: 'chat_completions',
     imageApiType: 'comfyui',
     useCustomBaseUrl: true,
@@ -143,8 +153,8 @@ const PROVIDER_PRESETS: Array<{
     defaultModels: [{ id: 'comfyui-default-checkpoint', enabled: true, kind: 'image' }]
   },
   {
-    label: 'SD WebUI (Local)',
-    name: 'Local SD WebUI / Forge',
+    name: 'SD WebUI',
+    isLocal: true,
     textApiType: 'chat_completions',
     imageApiType: 'sd_webui',
     useCustomBaseUrl: true,
@@ -157,12 +167,32 @@ export const SettingsView: React.FC = () => {
   const settings = useAppStore((s) => s.settings)
   const pythonStatus = useAppStore((s) => s.pythonStatus)
   const closeSettingsView = useAppStore((s) => s.closeSettingsView)
+  const openWorkflowEditor = useAppStore((s) => s.openWorkflowEditor)
   const updateSettings = useAppStore((s) => s.updateSettings)
   const migrateStorage = useAppStore((s) => s.migrateStorage)
   const refreshPythonStatus = useAppStore((s) => s.refreshPythonStatus)
   const showToast = useAppStore((s) => s.showToast)
 
   const [tab, setTab] = useState<SettingsTab>('defaults')
+  // Item #35: Dedicated mobile index -> detail navigation on phone (<768px)
+  const [isMobileViewport, setIsMobileViewport] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 768
+  )
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false)
+  // Item #9: Provider name preset dropdown toggle
+  const [providerNameMenuOpen, setProviderNameMenuOpen] = useState(false)
+  // Item #29: Cache stats (moved from SecurityAuditPanel into Storage & Paths tab)
+  const [cacheStats, setCacheStats] = useState<{
+    cacheDir: string
+    totalBytes: number
+    fileCount: number
+    breakdown: {
+      psdLayersBytes: number
+      psdBackupsBytes: number
+      officeRendersBytes: number
+      otherBytes: number
+    }
+  } | null>(null)
 
   // Multi-provider & Default Models state
   const [providers, setProviders] = useState<ProviderConfig[]>([])
@@ -224,6 +254,7 @@ export const SettingsView: React.FC = () => {
   const [migrating, setMigrating] = useState(false)
   const [migrateMsg, setMigrateMsg] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const backAndSaveRef = useRef<() => Promise<void>>(async () => {})
 
   useEffect(() => {
     if (!settings) return
@@ -245,16 +276,50 @@ export const SettingsView: React.FC = () => {
     setAutoCompactionEnabled(settings.autoCompactionEnabled ?? true)
     setCompactionThresholdPercent(settings.compactionThresholdPercent ?? 90)
     setEnableAdobeTools(settings.enableAdobeTools ?? true)
-    setMcpServers(structuredClone(settings.mcpServers || []))
+    // Item #17: Always ensure every MCP server has at least 1 blank env var row ready to fill
+    setMcpServers(
+      structuredClone(settings.mcpServers || []).map((srv) => ({
+        ...srv,
+        env:
+          srv.env && srv.env.length > 0
+            ? srv.env
+            : [{ id: `env_init_${srv.id}`, key: '', value: '' }]
+      }))
+    )
     setLocaleDraft(settings.locale)
     setStabEnabled(settings.stabilizer.enabled)
     setStabStrength(settings.stabilizer.strength)
     setApplyStylesDefault(settings.applyPsdStylesByDefault)
     setMinimizeToTray(settings.minimizeToTray ?? true)
     setEnableSystemNotifications(settings.enableSystemNotifications ?? true)
-    setTaskRouting(structuredClone(settings.taskRouting || {}))
+    // Item #37: Normalize ordered failover lists (migrating legacy single-slot failover if present)
+    const rawRouting = structuredClone(settings.taskRouting || {})
+    const normTextList =
+      rawRouting.failoverTextList && rawRouting.failoverTextList.length > 0
+        ? rawRouting.failoverTextList
+        : rawRouting.failoverText?.model
+          ? [rawRouting.failoverText]
+          : []
+    const normImgList =
+      rawRouting.failoverImageList && rawRouting.failoverImageList.length > 0
+        ? rawRouting.failoverImageList
+        : rawRouting.failoverImage?.model
+          ? [rawRouting.failoverImage]
+          : []
+    setTaskRouting({
+      ...rawRouting,
+      failoverTextList: normTextList,
+      failoverImageList: normImgList
+    })
     setFetchInfo(null)
     setMigrateMsg(null)
+
+    void window.aritsia.cache
+      ?.getStats()
+      .then((c) => {
+        if (c) setCacheStats(c)
+      })
+      .catch(() => {})
 
     void window.aritsia.mcp
       .listStates()
@@ -272,6 +337,25 @@ export const SettingsView: React.FC = () => {
       })
       .catch(() => {})
   }, [settings])
+
+  useEffect(() => {
+    const onResize = () => setIsMobileViewport(window.innerWidth < 768)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  // Items #35 & #36: Android Back navigates Mobile Detail -> Settings Index -> Auto-Save & Close Settings
+  useAndroidBackHandler(true, () => {
+    if (pendingMcpbInspect) {
+      setPendingMcpbInspect(null)
+      return
+    }
+    if (isMobileViewport && mobileDetailOpen) {
+      setMobileDetailOpen(false)
+      return
+    }
+    void backAndSaveRef.current()
+  })
 
   if (!settings) return null
   const locale = localeDraft || settings.locale
@@ -304,29 +388,51 @@ export const SettingsView: React.FC = () => {
     setProviders((prev) => prev.map((p) => (p.id === selectedProviderId ? updater(p) : p)))
   }
 
-  const handleAddProvider = (preset?: (typeof PROVIDER_PRESETS)[number]) => {
+  const handleAddProvider = () => {
     const id = `prov_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`
     const next: ProviderConfig = {
       id,
-      name: preset ? preset.name : `Provider ${providers.length + 1}`,
-      apiKey: preset?.label.includes('(Local)') ? 'local' : '',
-      useCustomBaseUrl: preset ? preset.useCustomBaseUrl : false,
-      customBaseUrl: preset ? preset.customBaseUrl : '',
-      textApiType: preset ? preset.textApiType : 'responses',
-      imageApiType: preset ? preset.imageApiType : 'images',
-      enableTextModels:
-        preset?.imageApiType === 'gemini' ||
-        preset?.imageApiType === 'comfyui' ||
-        preset?.imageApiType === 'sd_webui'
-          ? false
-          : true,
-      enableImageModels: preset?.label === 'Ollama (Local)' ? false : true,
-      models: preset?.defaultModels ? structuredClone(preset.defaultModels) : []
+      name: '',
+      apiKey: '',
+      useCustomBaseUrl: false,
+      customBaseUrl: '',
+      textApiType: 'responses',
+      imageApiType: 'images',
+      enableTextModels: true,
+      enableImageModels: true,
+      models: []
     }
     setProviders((prev) => [...prev, next])
     setSelectedProviderId(id)
+    setExpandedModelId('')
+    setFetchInfo(null)
+    setProviderNameMenuOpen(true)
     if (!defaultTextProviderId) setDefaultTextProviderId(id)
     if (!defaultImageProviderId) setDefaultImageProviderId(id)
+  }
+
+  const handleApplyProviderPreset = (preset: (typeof PROVIDER_PRESETS)[number]) => {
+    updateSelectedProvider((cur) => ({
+      ...cur,
+      name: preset.name,
+      apiKey: preset.isLocal ? cur.apiKey || 'local' : cur.apiKey,
+      useCustomBaseUrl: preset.useCustomBaseUrl,
+      customBaseUrl: preset.customBaseUrl,
+      textApiType: preset.textApiType,
+      imageApiType: preset.imageApiType,
+      enableTextModels:
+        preset.imageApiType === 'gemini' ||
+        preset.imageApiType === 'comfyui' ||
+        preset.imageApiType === 'sd_webui'
+          ? false
+          : true,
+      enableImageModels: preset.name === 'Ollama' ? false : true,
+      models:
+        cur.models.length === 0 && preset.defaultModels
+          ? structuredClone(preset.defaultModels)
+          : cur.models
+    }))
+    setProviderNameMenuOpen(false)
   }
 
   const handleDeleteProvider = (id: string) => {
@@ -464,12 +570,27 @@ export const SettingsView: React.FC = () => {
         },
         fallbackUrl
       )
+      // Item #12: Localized health check template: "测试xxx！返回码为yyy，延迟为zzz ms：www"
+      const statusCode = res.httpStatus ?? (res.ok ? 200 : 0)
+      const latency = res.latencyMs ?? 0
+      const infoText = res.ok ? 'OK' : res.message || res.status || 'ERROR'
+      const formatted =
+        locale === 'zh_CN'
+          ? `测试${res.ok ? '成功' : '失败'}！返回码为${statusCode}，延迟为${latency} ms：${infoText}`
+          : `Test ${res.ok ? 'succeeded' : 'failed'}! Return code ${statusCode}, latency ${latency} ms: ${infoText}`
       setFetchInfo({
         kind: res.ok ? 'ok' : 'err',
-        text: `[${res.status.toUpperCase()}] ${res.message}`
+        text: formatted
       })
     } catch (err) {
-      setFetchInfo({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+      const errMsg = err instanceof Error ? err.message : String(err)
+      setFetchInfo({
+        kind: 'err',
+        text:
+          locale === 'zh_CN'
+            ? `测试失败！返回码为0，延迟为0 ms：${errMsg}`
+            : `Test failed! Return code 0, latency 0 ms: ${errMsg}`
+      })
     } finally {
       setCheckingHealth(false)
     }
@@ -524,7 +645,7 @@ export const SettingsView: React.FC = () => {
       command: 'npx',
       terminalShell: defaultPlatformShell,
       args: [{ id: `arg_${Date.now()}`, option: '-y', value: '' }],
-      env: []
+      env: [{ id: `env_${Date.now()}`, key: '', value: '' }]
     }
     setMcpServers((prev) => [...prev, next])
     setExpandedMcpId(id)
@@ -604,9 +725,26 @@ export const SettingsView: React.FC = () => {
         imageEligibleProviders[0] ||
         providers[0]
 
+      const normalizedFailoverText = (taskRouting.failoverTextList || []).filter((x) =>
+        (x.model || '').trim()
+      )
+      const normalizedFailoverImage = (taskRouting.failoverImageList || []).filter((x) =>
+        (x.model || '').trim()
+      )
+      const nextTaskRouting: TaskRoutingConfig = {
+        ...taskRouting,
+        failoverTextList: normalizedFailoverText,
+        failoverImageList: normalizedFailoverImage,
+        failoverText: normalizedFailoverText[0],
+        failoverImage: normalizedFailoverImage[0]
+      }
+
       await updateSettings({
         locale: localeDraft,
-        providers,
+        providers: providers.map((p, idx) => ({
+          ...p,
+          name: p.name.trim() || `Provider ${idx + 1}`
+        })),
         defaultTextProviderId: defTextP?.id || '',
         defaultImageProviderId: defImgP?.id || '',
         defaultTextModel: defaultTextModel.trim(),
@@ -623,37 +761,215 @@ export const SettingsView: React.FC = () => {
         applyPsdStylesByDefault: applyStylesDefault,
         minimizeToTray,
         enableSystemNotifications,
-        taskRouting
+        taskRouting: nextTaskRouting
       })
     } finally {
       setSaving(false)
       closeSettingsView()
     }
   }
+  backAndSaveRef.current = handleBackAndAutoSave
+
+  const handleClearCache = async (includeBackups: boolean) => {
+    const res = await window.aritsia.cache?.clear(includeBackups)
+    if (res) {
+      showToast(
+        locale === 'zh_CN'
+          ? `已清理 ${res.removedFiles} 个缓存文件，释放 ${fmtMb(res.freedBytes)}`
+          : `Cleared ${res.removedFiles} files (${fmtMb(res.freedBytes)})`
+      )
+      const next = await window.aritsia.cache?.getStats().catch(() => null)
+      if (next) setCacheStats(next)
+    }
+  }
+
+  // Workflows tab helpers (Item #6)
+  const customWorkflows = settings.workflowTemplates || []
+  const allWorkflows: WorkflowTemplate[] = [
+    ...customWorkflows,
+    ...BUILTIN_WORKFLOW_TEMPLATES.filter((b) => !customWorkflows.some((c) => c.id === b.id))
+  ]
+
+  const handleDeleteWorkflow = async (id: string) => {
+    const next = customWorkflows.filter((w) => w.id !== id)
+    await updateSettings({ workflowTemplates: next })
+    showToast(locale === 'zh_CN' ? '已删除工作流' : 'Workflow deleted')
+  }
+
+  const handleExportAllWorkflows = () => {
+    const blob = new Blob([JSON.stringify(allWorkflows, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `aritsia_workflows_${Date.now()}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    showToast(locale === 'zh_CN' ? '已导出工作流 JSON' : 'Exported workflows JSON')
+  }
+
+  const handleImportWorkflowsJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = async () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || ''))
+        const arr = Array.isArray(parsed) ? parsed : [parsed]
+        const valid = arr.filter(
+          (item) => item && typeof item.name === 'string' && (Array.isArray(item.nodes) || Array.isArray(item.steps))
+        ) as WorkflowTemplate[]
+        if (valid.length === 0) throw new Error('Invalid workflow JSON')
+        const imported = valid.map((item) => ({
+          ...item,
+          id: `wf_imp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          updatedAt: Date.now()
+        }))
+        await updateSettings({ workflowTemplates: [...imported, ...customWorkflows] })
+        showToast(
+          locale === 'zh_CN'
+            ? `已导入 ${imported.length} 个工作流`
+            : `Imported ${imported.length} workflow(s)`
+        )
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err))
+      }
+    }
+    reader.readAsText(file)
+    e.target.value = ''
+  }
+
+  // Failover list helpers (Item #37)
+  const addFailoverEntry = (kind: 'text' | 'image') => {
+    const fallbackProvId =
+      kind === 'text'
+        ? defaultTextProvider?.id || providers[0]?.id || ''
+        : defaultImageProvider?.id || providers[0]?.id || ''
+    setTaskRouting((prev) => {
+      const key = kind === 'text' ? 'failoverTextList' : 'failoverImageList'
+      const cur = prev[key] || []
+      return { ...prev, [key]: [...cur, { providerId: fallbackProvId, model: '' }] }
+    })
+  }
+
+  const updateFailoverEntry = (
+    kind: 'text' | 'image',
+    idx: number,
+    patch: { providerId?: string; model?: string }
+  ) => {
+    setTaskRouting((prev) => {
+      const key = kind === 'text' ? 'failoverTextList' : 'failoverImageList'
+      const cur = [...(prev[key] || [])]
+      if (!cur[idx]) return prev
+      cur[idx] = { ...cur[idx], ...patch }
+      return { ...prev, [key]: cur }
+    })
+  }
+
+  const moveFailoverEntry = (kind: 'text' | 'image', idx: number, dir: -1 | 1) => {
+    setTaskRouting((prev) => {
+      const key = kind === 'text' ? 'failoverTextList' : 'failoverImageList'
+      const cur = [...(prev[key] || [])]
+      const target = idx + dir
+      if (target < 0 || target >= cur.length) return prev
+      const [moved] = cur.splice(idx, 1)
+      cur.splice(target, 0, moved)
+      return { ...prev, [key]: cur }
+    })
+  }
+
+  const removeFailoverEntry = (kind: 'text' | 'image', idx: number) => {
+    setTaskRouting((prev) => {
+      const key = kind === 'text' ? 'failoverTextList' : 'failoverImageList'
+      return { ...prev, [key]: (prev[key] || []).filter((_, i) => i !== idx) }
+    })
+  }
 
   const allTabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'defaults', label: t(locale, 'settingsTabApi'), icon: <Sparkles className="w-4 h-4" /> },
     { id: 'providers', label: t(locale, 'settingsTabModels'), icon: <Server className="w-4 h-4" /> },
+    {
+      id: 'workflows',
+      label: locale === 'zh_CN' ? '工作流' : 'Workflows',
+      icon: <Workflow className="w-4 h-4" />
+    },
     { id: 'mcp', label: t(locale, 'settingsTabMcp'), icon: <Plug className="w-4 h-4" /> },
     {
       id: 'security',
-      label: locale === 'zh_CN' ? '安全与审计' : 'Security & Audit',
+      label: locale === 'zh_CN' ? '智能体设置' : 'Agent Settings',
       icon: <ShieldCheck className="w-4 h-4" />
     },
     { id: 'storage', label: t(locale, 'settingsTabStorage'), icon: <HardDrive className="w-4 h-4" /> },
-    { id: 'editor', label: t(locale, 'settingsTabEditor'), icon: <Sliders className="w-4 h-4" /> },
-    { id: 'runtime', label: t(locale, 'settingsTabRuntime'), icon: <Terminal className="w-4 h-4" /> }
+    { id: 'editor', label: t(locale, 'settingsTabEditor'), icon: <Sliders className="w-4 h-4" /> }
   ]
   const tabs = isAndroid
     ? allTabs.filter((tb) => tb.id !== 'mcp' && tb.id !== 'storage')
     : allTabs
 
+  const activeTabMeta = tabs.find((tb) => tb.id === tab) || tabs[0]
+
+  // Item #35: On Mobile Phone (<768px), render a dedicated Settings Index page -> tap to open Detail page
+  if (isMobileViewport && !mobileDetailOpen) {
+    return (
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-ag-bg animate-ag-fade-up">
+        <div className="px-3 py-2.5 border-b border-white/[0.07] bg-ag-sidebar flex items-center gap-2 shrink-0 select-none">
+          <button
+            type="button"
+            onClick={handleBackAndAutoSave}
+            disabled={saving}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.07] transition"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>{t(locale, 'settingsBack')}</span>
+          </button>
+          <span className="text-[15px] font-medium text-white">{t(locale, 'settingsTitle')}</span>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-3 py-3 divide-y divide-white/[0.06]">
+          {tabs.map((tb) => (
+            <button
+              key={tb.id}
+              type="button"
+              onClick={() => {
+                setTab(tb.id)
+                setMobileDetailOpen(true)
+              }}
+              className="w-full py-3.5 px-2 flex items-center justify-between gap-3 text-left active:bg-white/[0.05] transition"
+            >
+              <div className="flex items-center gap-3 text-white text-[14.5px]">
+                <span className="text-ag-secondary">{tb.icon}</span>
+                <span>{tb.label}</span>
+              </div>
+              <ChevronRight className="w-4 h-4 text-ag-muted shrink-0" />
+            </button>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
   return (
-    /* Flat shell matching main interface: responsive top bar on phone, left sidebar on tablet/desktop */
+    /* Flat shell matching main interface: left sidebar on tablet/desktop, dedicated detail header on mobile */
     <div className="flex-1 flex flex-col md:flex-row min-w-0 min-h-0 overflow-hidden bg-ag-sidebar animate-ag-fade-up">
-      {/* Left Flat Navigation Sidebar (Desktop/Tablet) / Top Bar (Mobile) */}
-      <aside className="w-full md:w-[232px] shrink-0 flex flex-col bg-ag-sidebar px-3 pt-2 pb-2 md:pb-3 select-none">
-        <div className="flex items-center gap-2 px-1 pb-2 md:pb-4">
+      {/* Mobile Detail Top Header (Item #35) */}
+      {isMobileViewport && (
+        <div className="px-3 py-2.5 border-b border-white/[0.07] bg-ag-sidebar flex items-center gap-2 shrink-0 select-none">
+          <button
+            type="button"
+            onClick={() => setMobileDetailOpen(false)}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.07] transition"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>{t(locale, 'settingsTitle')}</span>
+          </button>
+          <span className="text-[14.5px] font-medium text-white truncate">
+            {activeTabMeta?.label}
+          </span>
+        </div>
+      )}
+
+      {/* Left Flat Navigation Sidebar (Desktop & Tablet >= 768px) */}
+      <aside className="hidden md:flex w-[232px] shrink-0 flex-col bg-ag-sidebar px-3 pt-2 pb-3 select-none">
+        <div className="flex items-center gap-2 px-1 pb-4">
           <button
             type="button"
             onClick={handleBackAndAutoSave}
@@ -668,13 +984,13 @@ export const SettingsView: React.FC = () => {
           </span>
         </div>
 
-        <nav className="flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto no-scrollbar md:flex-1 pb-1 md:pb-0">
+        <nav className="flex flex-col gap-1 overflow-y-auto no-scrollbar flex-1">
           {tabs.map((tb) => (
             <button
               key={tb.id}
               type="button"
               onClick={() => setTab(tb.id)}
-              className={`shrink-0 md:w-full flex items-center gap-2 md:gap-2.5 px-3 py-1.5 md:py-2 rounded-[10px] text-[12.5px] md:text-[13px] transition whitespace-nowrap ${
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13px] transition whitespace-nowrap ${
                 tab === tb.id
                   ? 'bg-white/[0.1] text-white font-medium'
                   : 'text-ag-secondary hover:text-white hover:bg-white/[0.05]'
@@ -865,62 +1181,129 @@ export const SettingsView: React.FC = () => {
                   </div>
                 </section>
 
-                {/* F09 & F10: Failover & Task Routing */}
-                <section className="space-y-4">
+                {/* Item #37: Failover Settings — customizable ordered backup text & image model lists */}
+                <section className="space-y-5">
                   <h2 className="text-[14px] font-medium text-white">
-                    {locale === 'zh_CN' ? '任务路由与故障自动切换 (Failover)' : 'Task Routing & Failover'}
+                    {locale === 'zh_CN' ? '故障转移设置' : 'Failover Settings'}
                   </h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-[12px] text-ag-secondary mb-1.5">
-                        {locale === 'zh_CN' ? '备用生图模型（主模型失败时自动切换）' : 'Failover Backup Image Model'}
-                      </label>
-                      <input
-                        type="text"
-                        value={taskRouting.failoverImage?.model || ''}
-                        onChange={(e) =>
-                          setTaskRouting((prev) => ({
-                            ...prev,
-                            failoverImage: e.target.value.trim()
-                              ? {
-                                  providerId: defaultImageProviderId,
-                                  model: e.target.value.trim()
-                                }
-                              : undefined
-                          }))
-                        }
-                        placeholder="e.g. gpt-image-1 / doubao-seedream-3-0"
-                        className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[12px] text-ag-secondary mb-1.5">
-                        {locale === 'zh_CN' ? '备用文本模型（主模型限流/故障切换）' : 'Failover Backup Text Model'}
-                      </label>
-                      <input
-                        type="text"
-                        value={taskRouting.failoverText?.model || ''}
-                        onChange={(e) =>
-                          setTaskRouting((prev) => ({
-                            ...prev,
-                            failoverText: e.target.value.trim()
-                              ? {
-                                  providerId: defaultTextProviderId,
-                                  model: e.target.value.trim()
-                                }
-                              : undefined
-                          }))
-                        }
-                        placeholder="e.g. gpt-4.1 / deepseek-chat"
-                        className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
-                      />
-                    </div>
-                  </div>
+
+                  {(['text', 'image'] as const).map((kind) => {
+                    const list =
+                      kind === 'text'
+                        ? taskRouting.failoverTextList || []
+                        : taskRouting.failoverImageList || []
+                    const eligibleProvs =
+                      kind === 'text' ? textEligibleProviders : imageEligibleProviders
+                    return (
+                      <div key={kind} className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[12.5px] font-medium text-ag-text">
+                            {kind === 'text'
+                              ? locale === 'zh_CN'
+                                ? '备用文本模型'
+                                : 'Backup Text Models'
+                              : locale === 'zh_CN'
+                                ? '备用图像模型'
+                                : 'Backup Image Models'}
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => addFailoverEntry(kind)}
+                            className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[12px] text-white flex items-center gap-1 transition"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{locale === 'zh_CN' ? '添加' : 'Add'}</span>
+                          </button>
+                        </div>
+
+                        {list.length > 0 && (
+                          <div className="space-y-2">
+                            {list.map((entry, idx) => {
+                              const rowProv =
+                                eligibleProvs.find((p) => p.id === entry.providerId) ||
+                                providers.find((p) => p.id === entry.providerId)
+                              const suggestedModels = (rowProv?.models || []).filter(
+                                (m) =>
+                                  m.enabled &&
+                                  (m.kind === kind || m.kind === 'both')
+                              )
+                              const datalistId = `failover_${kind}_${idx}`
+                              return (
+                                <div
+                                  key={`${kind}_${idx}`}
+                                  className="flex items-center gap-2 flex-wrap sm:flex-nowrap"
+                                >
+                                  <span className="text-[11.5px] text-ag-muted font-mono w-5 text-center shrink-0">
+                                    {idx + 1}
+                                  </span>
+                                  <select
+                                    value={entry.providerId}
+                                    onChange={(e) =>
+                                      updateFailoverEntry(kind, idx, { providerId: e.target.value })
+                                    }
+                                    className="w-full sm:w-[180px] shrink-0 px-2.5 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                                  >
+                                    {eligibleProvs.map((p) => (
+                                      <option key={p.id} value={p.id}>
+                                        {p.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <input
+                                    type="text"
+                                    list={datalistId}
+                                    value={entry.model}
+                                    onChange={(e) =>
+                                      updateFailoverEntry(kind, idx, { model: e.target.value })
+                                    }
+                                    className="flex-1 min-w-[140px] px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                                  />
+                                  <datalist id={datalistId}>
+                                    {suggestedModels.map((m) => (
+                                      <option key={m.id} value={m.id} />
+                                    ))}
+                                  </datalist>
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={idx === 0}
+                                      onClick={() => moveFailoverEntry(kind, idx, -1)}
+                                      className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06] disabled:opacity-25 transition"
+                                      title={locale === 'zh_CN' ? '上移顺位' : 'Move up'}
+                                    >
+                                      <ChevronUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={idx === list.length - 1}
+                                      onClick={() => moveFailoverEntry(kind, idx, 1)}
+                                      className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06] disabled:opacity-25 transition"
+                                      title={locale === 'zh_CN' ? '下移顺位' : 'Move down'}
+                                    >
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeFailoverEntry(kind, idx)}
+                                      className="p-1.5 rounded-lg text-ag-muted hover:text-red-400 hover:bg-red-500/10 transition"
+                                      title={t(locale, 'delete')}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
                 </section>
               </>
             )}
 
-            {/* TAB 2: 供应商与模型管理 */}
+            {/* TAB 2: 供应商与模型管理 (Item #9: Single-select list + Preset dropdown on Provider Name) */}
             {tab === 'providers' && (
               <>
                 <section className="space-y-4">
@@ -928,67 +1311,47 @@ export const SettingsView: React.FC = () => {
                     <h2 className="text-[14px] font-medium text-white">
                       {t(locale, 'providersTitle')}
                     </h2>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {PROVIDER_PRESETS.map((pr) => (
-                        <button
-                          key={pr.label}
-                          type="button"
-                          onClick={() => handleAddProvider(pr)}
-                          className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-[11.5px] text-ag-text transition"
-                        >
-                          + {pr.label}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => handleAddProvider()}
-                        className="px-3 py-1 rounded-lg bg-white text-[#09090b] font-medium text-[11.5px] hover:bg-white/90 flex items-center gap-1 transition"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>{t(locale, 'addProviderBtn')}</span>
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleAddProvider()}
+                      className="px-3 py-1.5 rounded-lg bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1 transition"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{t(locale, 'addProviderBtn')}</span>
+                    </button>
                   </div>
 
-                  {/* Flat Provider Tabs Strip */}
-                  <div className="flex flex-wrap gap-2">
-                    {providers.map((p) => {
-                      const selected = p.id === selectedProviderId
-                      const enabledCount = p.models.filter((m) => m.enabled).length
-                      return (
-                        <div
-                          key={p.id}
-                          onClick={() => {
-                            setSelectedProviderId(p.id)
-                            setExpandedModelId('')
-                            setFetchInfo(null)
-                          }}
-                          className={`px-3 py-1.5 rounded-[10px] border cursor-pointer flex items-center gap-2 transition ${
-                            selected
-                              ? 'bg-white/[0.1] border-white/25 text-white'
-                              : 'bg-transparent border-white/[0.08] text-ag-secondary hover:bg-white/[0.05]'
-                          }`}
-                        >
-                          <span className="text-[12.5px] font-medium">{p.name}</span>
-                          <span className="text-[11px] text-ag-muted">
-                            {enabledCount}/{p.models.length}
-                          </span>
-                          {providers.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                handleDeleteProvider(p.id)
-                              }}
-                              className="p-0.5 text-ag-muted hover:text-red-400 transition"
-                              title={t(locale, 'providerDeleteConfirm')}
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          )}
-                        </div>
-                      )
-                    })}
+                  {/* Single-select Provider Dropdown List */}
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={selectedProviderId}
+                      onChange={(e) => {
+                        setSelectedProviderId(e.target.value)
+                        setExpandedModelId('')
+                        setFetchInfo(null)
+                        setProviderNameMenuOpen(false)
+                      }}
+                      className="flex-1 min-w-0 px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
+                    >
+                      {providers.map((p, idx) => {
+                        const enabledCount = p.models.filter((m) => m.enabled).length
+                        return (
+                          <option key={p.id} value={p.id}>
+                            {(p.name || (locale === 'zh_CN' ? `未命名供应商 ${idx + 1}` : `Provider ${idx + 1}`))} ({enabledCount}/{p.models.length})
+                          </option>
+                        )
+                      })}
+                    </select>
+                    {selectedProvider && providers.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteProvider(selectedProvider.id)}
+                        className="px-2.5 py-2 rounded-[10px] bg-white/[0.05] hover:bg-red-500/20 border border-white/[0.08] text-ag-muted hover:text-red-300 transition shrink-0"
+                        title={t(locale, 'providerDeleteConfirm')}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </section>
 
@@ -997,18 +1360,61 @@ export const SettingsView: React.FC = () => {
                     {/* Provider Endpoint Config & Text/Image Enablement (Flat, no panel box) */}
                     <section className="space-y-4">
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
+                        <div className="relative">
                           <label className="block text-[12px] text-ag-secondary mb-1.5">
                             {t(locale, 'providerNameLabel')}
                           </label>
-                          <input
-                            type="text"
-                            value={selectedProvider.name}
-                            onChange={(e) =>
-                              updateSelectedProvider((p) => ({ ...p, name: e.target.value }))
-                            }
-                            className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
-                          />
+                          <div className="relative flex items-center">
+                            <input
+                              type="text"
+                              value={selectedProvider.name}
+                              onFocus={() => {
+                                if (!selectedProvider.name.trim()) setProviderNameMenuOpen(true)
+                              }}
+                              onChange={(e) =>
+                                updateSelectedProvider((p) => ({ ...p, name: e.target.value }))
+                              }
+                              placeholder={
+                                locale === 'zh_CN' ? '选择预设或输入自定义名称' : 'Pick preset or enter name'
+                              }
+                              className="w-full pl-3 pr-9 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white placeholder:text-ag-muted"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setProviderNameMenuOpen((v) => !v)}
+                              className="absolute right-1.5 p-1 rounded-md text-ag-muted hover:text-white hover:bg-white/[0.07]"
+                              title={locale === 'zh_CN' ? '选择预设供应商' : 'Select provider preset'}
+                            >
+                              <ChevronDown className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          {/* Item #9: Preset Dropdown directly on Provider Name */}
+                          {providerNameMenuOpen && (
+                            <>
+                              <div
+                                className="fixed inset-0 z-30"
+                                onClick={() => setProviderNameMenuOpen(false)}
+                              />
+                              <div className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-xl bg-[#16171e] border border-white/[0.12] shadow-panel py-1 max-h-[260px] overflow-y-auto animate-ag-fade-up">
+                                {PROVIDER_PRESETS.map((pr) => (
+                                  <button
+                                    key={pr.name}
+                                    type="button"
+                                    onClick={() => handleApplyProviderPreset(pr)}
+                                    className="w-full px-3 py-2 text-left text-[12.5px] text-white hover:bg-white/[0.08] flex items-center justify-between gap-2 transition"
+                                  >
+                                    <span>{pr.name}</span>
+                                    {pr.isLocal && (
+                                      <span className="px-1.5 py-0.5 rounded bg-white/[0.08] text-[10.5px] text-ag-secondary">
+                                        {locale === 'zh_CN' ? '本地' : 'local'}
+                                      </span>
+                                    )}
+                                  </button>
+                                ))}
+                              </div>
+                            </>
+                          )}
                         </div>
                         <div>
                           <label className="block text-[12px] text-ag-secondary mb-1.5">
@@ -1088,8 +1494,12 @@ export const SettingsView: React.FC = () => {
                               <option value="bailian">{t(locale, 'apiTypeBailian')}</option>
                               <option value="scnet">{t(locale, 'apiTypeScnet')}</option>
                               <option value="gemini">{t(locale, 'apiTypeGemini')}</option>
-                              <option value="comfyui">ComfyUI (Local)</option>
-                              <option value="sd_webui">SD WebUI / Forge (Local)</option>
+                              <option value="comfyui">
+                                {locale === 'zh_CN' ? 'ComfyUI (本地)' : 'ComfyUI (local)'}
+                              </option>
+                              <option value="sd_webui">
+                                {locale === 'zh_CN' ? 'SD WebUI (本地)' : 'SD WebUI (local)'}
+                              </option>
                             </select>
                           )}
                         </div>
@@ -1145,8 +1555,8 @@ export const SettingsView: React.FC = () => {
                               return (
                                 <div className="text-[11px] text-amber-200/80">
                                   {locale === 'zh_CN'
-                                    ? '自定义 HTTPS 端点：请仅填写可信服务商或企业内网代理，避免凭证泄露'
-                                    : 'Custom HTTPS endpoint: verify you trust this host before sending API keys'}
+                                    ? '自定义端点不由Aritsia负责，请确保仅填写您信任的服务商链接'
+                                    : 'Custom endpoints are not maintained by Aritsia. Make sure you only enter URLs from providers you trust.'}
                                 </div>
                               )
                             })()}
@@ -1628,6 +2038,110 @@ export const SettingsView: React.FC = () => {
               </>
             )}
 
+            {/* TAB: 工作流管理 (Item #6: Launches fullscreen WorkflowEditorView) */}
+            {tab === 'workflows' && (
+              <section className="space-y-5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
+                      <Workflow className="w-4 h-4 text-ag-accent" />
+                      <span>{locale === 'zh_CN' ? '工作流管理' : 'Workflow Management'}</span>
+                    </h2>
+                    <p className="text-[12px] text-ag-muted mt-1">
+                      {locale === 'zh_CN'
+                        ? '使用全屏节点编辑器编排步骤、提示词注入、次数循环、跳转与逻辑门条件。'
+                        : 'Build linear, looping, branching, and logic-gated workflows in the fullscreen node editor.'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleExportAllWorkflows}
+                      className="px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[12px] text-ag-text flex items-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{locale === 'zh_CN' ? '导出 JSON' : 'Export JSON'}</span>
+                    </button>
+                    <label className="px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[12px] text-ag-text flex items-center gap-1.5 cursor-pointer">
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{locale === 'zh_CN' ? '导入 JSON' : 'Import JSON'}</span>
+                      <input
+                        type="file"
+                        accept=".json"
+                        onChange={handleImportWorkflowsJson}
+                        className="hidden"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => openWorkflowEditor(null)}
+                      className="px-3.5 py-1.5 rounded-lg bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1.5"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{locale === 'zh_CN' ? '新建工作流' : 'New Workflow'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="divide-y divide-white/[0.06]">
+                  {allWorkflows.map((wf) => {
+                    const isCustom = customWorkflows.some((c) => c.id === wf.id)
+                    const modeName = t(locale, `mode_${wf.controlMode}_name` as TranslationKey)
+                    const nodeCount = wf.nodes?.length || wf.steps.length
+                    return (
+                      <div
+                        key={wf.id}
+                        className="py-3.5 flex items-start justify-between gap-3 flex-wrap sm:flex-nowrap"
+                      >
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[13.5px] font-medium text-white">{wf.name}</span>
+                            <span className="px-2 py-0.5 rounded bg-ag-accent/15 text-[11px] text-ag-accent">
+                              {locale === 'zh_CN' ? `模式：${modeName}` : `Mode: ${modeName}`}
+                            </span>
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.06] text-[10.5px] text-ag-secondary">
+                              <GitBranch className="w-3 h-3" />
+                              <span>
+                                {locale === 'zh_CN' ? `${nodeCount} 节点` : `${nodeCount} nodes`}
+                              </span>
+                            </span>
+                            {!isCustom && (
+                              <span className="px-1.5 py-0.5 rounded bg-white/[0.04] text-[10.5px] text-ag-muted">
+                                {locale === 'zh_CN' ? '内置' : 'Built-in'}
+                              </span>
+                            )}
+                          </div>
+                          {wf.description && (
+                            <div className="text-[12px] text-ag-secondary">{wf.description}</div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openWorkflowEditor(wf.id)}
+                            className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[12px] text-white flex items-center gap-1.5 transition"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>{locale === 'zh_CN' ? '节点编辑' : 'Edit Nodes'}</span>
+                          </button>
+                          {isCustom && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteWorkflow(wf.id)}
+                              className="p-1.5 rounded-lg text-ag-muted hover:text-red-400 hover:bg-red-500/10 transition"
+                              title={t(locale, 'delete')}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* TAB 3: MCP工具 (Item #3: Identical inline expandable row + drawer style as Model rows) */}
             {tab === 'mcp' && (
               <>
@@ -1834,11 +2348,11 @@ export const SettingsView: React.FC = () => {
                                   </div>
                                 </div>
 
-                                {/* S07: MCP Trust Level & Package SHA-256 Fingerprint */}
+                                {/* Items #13 & #14: MCP Trust Level (no S07 tag; options: 需要批准 / 允许运行 / 不允许运行) */}
                                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
                                   <div className="flex items-center gap-2 text-[12px]">
                                     <span className="text-ag-secondary">
-                                      {locale === 'zh_CN' ? '信任等级 (S07)' : 'Trust Level'}
+                                      {locale === 'zh_CN' ? '信任等级' : 'Trust Level'}
                                     </span>
                                     <select
                                       value={srv.trustLevel || 'restricted'}
@@ -1851,13 +2365,13 @@ export const SettingsView: React.FC = () => {
                                       className="px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
                                     >
                                       <option value="restricted">
-                                        {locale === 'zh_CN' ? '受限 (默认，敏感工具需审批)' : 'Restricted (Default)'}
+                                        {locale === 'zh_CN' ? '需要批准' : 'Approval Required'}
                                       </option>
                                       <option value="trusted">
-                                        {locale === 'zh_CN' ? '可信 (常规自动放行)' : 'Trusted'}
+                                        {locale === 'zh_CN' ? '允许运行' : 'Allow Run'}
                                       </option>
                                       <option value="untrusted">
-                                        {locale === 'zh_CN' ? '不可信 (禁用执行)' : 'Untrusted (Blocked)'}
+                                        {locale === 'zh_CN' ? '不允许运行' : 'Do Not Allow'}
                                       </option>
                                     </select>
                                   </div>
@@ -2130,27 +2644,27 @@ export const SettingsView: React.FC = () => {
               </>
             )}
 
-            {/* TAB 4: 存储与路径 (Desktop only) */}
+            {/* TAB 4: 存储与路径 — Path Settings (Item #31) + Cache & Backups (Item #29) + Merged Python Runtime (Item #33) */}
             {tab === 'storage' && !isAndroid && (
-              <section className="space-y-4">
-                <h2 className="text-[14px] font-medium text-white">
-                  {t(locale, 'storageLocationLabel')}
-                </h2>
-                <p className="text-[12.5px] text-ag-secondary leading-relaxed">
-                  {t(locale, 'storageLocationDesc')}
-                </p>
-                <p className="text-[12.5px] text-amber-300/90 leading-relaxed">
-                  {t(locale, 'storageLocationWarning')}
-                </p>
+              <>
+                <section className="space-y-4">
+                  <h2 className="text-[14px] font-medium text-white">
+                    {t(locale, 'storageLocationLabel')}
+                  </h2>
+                  <p className="text-[12.5px] text-ag-secondary leading-relaxed">
+                    {t(locale, 'storageLocationDesc')}
+                  </p>
+                  <p className="text-[12.5px] text-amber-300/90 leading-relaxed">
+                    {t(locale, 'storageLocationWarning')}
+                  </p>
 
-                <div className="flex items-center gap-2 pt-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={settings.storageRoot}
-                    className="flex-1 min-w-0 px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white font-mono"
-                  />
-                  {!isAndroid && (
+                  <div className="flex items-center gap-2 pt-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={settings.storageRoot}
+                      className="flex-1 min-w-0 px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white font-mono"
+                    />
                     <button
                       type="button"
                       disabled={migrating}
@@ -2164,26 +2678,152 @@ export const SettingsView: React.FC = () => {
                       )}
                       <span>{t(locale, 'storageChangeBtn')}</span>
                     </button>
-                  )}
-                </div>
-
-                {migrateMsg && (
-                  <div className="text-[12px] text-ag-accent bg-ag-accent/10 border border-ag-accent/25 rounded-lg px-3 py-2">
-                    {migrateMsg}
                   </div>
+
+                  {migrateMsg && (
+                    <div className="text-[12px] text-ag-accent bg-ag-accent/10 border border-ag-accent/25 rounded-lg px-3 py-2">
+                      {migrateMsg}
+                    </div>
+                  )}
+
+                  <div className="pt-2 text-[11.5px] font-mono text-ag-muted space-y-1">
+                    <div>
+                      {settings.storageRoot}
+                      {pathSep}chat{pathSep}&lt;Workspace&gt;{pathSep}&lt;Session&gt;
+                    </div>
+                    <div>
+                      {settings.storageRoot}
+                      {pathSep}generated{pathSep}&lt;Workspace&gt;
+                    </div>
+                  </div>
+                </section>
+
+                {/* Item #29: Cache & Backups moved from Security tab into Storage & Paths */}
+                {cacheStats && (
+                  <section className="space-y-4">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
+                        <HardDrive className="w-4 h-4 text-ag-accent" />
+                        <span>{locale === 'zh_CN' ? '缓存与备份' : 'Cache & Backups'}</span>
+                      </h2>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => window.aritsia.shell.revealPath(cacheStats.cacheDir)}
+                          className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                          <span>{locale === 'zh_CN' ? '打开缓存目录' : 'Open Folder'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleClearCache(false)}
+                          className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-[11.5px] text-amber-200 flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{locale === 'zh_CN' ? '清理缓存（保留 PSD 备份）' : 'Clear Cache'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
+                      <div className="p-2.5 rounded-lg bg-[#13141a] border border-white/[0.06]">
+                        <div className="text-ag-muted">{locale === 'zh_CN' ? '总计占用' : 'Total'}</div>
+                        <div className="text-white font-medium mt-0.5">
+                          {fmtMb(cacheStats.totalBytes)} ({cacheStats.fileCount})
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-[#13141a] border border-white/[0.06]">
+                        <div className="text-ag-muted">{locale === 'zh_CN' ? 'PSD 提取图层' : 'PSD Layers'}</div>
+                        <div className="text-white font-medium mt-0.5">
+                          {fmtMb(cacheStats.breakdown.psdLayersBytes)}
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-[#13141a] border border-white/[0.06]">
+                        <div className="text-ag-muted">{locale === 'zh_CN' ? 'PSD 自动备份' : 'PSD Backups'}</div>
+                        <div className="text-white font-medium mt-0.5">
+                          {fmtMb(cacheStats.breakdown.psdBackupsBytes)}
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-[#13141a] border border-white/[0.06]">
+                        <div className="text-ag-muted">{locale === 'zh_CN' ? '办公文档渲染' : 'Office Renders'}</div>
+                        <div className="text-white font-medium mt-0.5">
+                          {fmtMb(cacheStats.breakdown.officeRendersBytes)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[12px] text-ag-secondary">
+                          {locale === 'zh_CN' ? '缓存 LRU 上限 (MB)' : 'Max Cache Quota (MB)'}
+                        </span>
+                        <NumberInput
+                          min={100}
+                          max={20480}
+                          step={128}
+                          size="sm"
+                          value={settings.maxCacheMb ?? 1024}
+                          onChange={(v) => void updateSettings({ maxCacheMb: v ?? 1024 })}
+                          className="w-[110px]"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[12px] text-ag-secondary">
+                          {locale === 'zh_CN' ? '每个 PSD 保留备份份数' : 'PSD Backup Retention Count'}
+                        </span>
+                        <NumberInput
+                          min={1}
+                          max={20}
+                          step={1}
+                          size="sm"
+                          value={settings.psdBackupRetention ?? 5}
+                          onChange={(v) => void updateSettings({ psdBackupRetention: v ?? 5 })}
+                          className="w-[88px]"
+                        />
+                      </div>
+                    </div>
+                  </section>
                 )}
 
-                <div className="pt-2 text-[11.5px] font-mono text-ag-muted space-y-1">
-                  <div>
-                    {settings.storageRoot}
-                    {pathSep}chat{pathSep}&lt;Workspace&gt;{pathSep}&lt;Session&gt;
+                {/* Item #33: Python Environment merged into Storage & Paths, "Refresh" -> "刷新" */}
+                <section className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-[14px] font-medium text-white">
+                      {pythonStatus?.ready ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-red-400" />
+                      )}
+                      <span>
+                        {pythonStatus?.ready
+                          ? t(locale, 'pythonStatusReady')
+                          : t(locale, 'pythonStatusError')}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={refreshPythonStatus}
+                      className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-white flex items-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>{locale === 'zh_CN' ? '刷新' : 'Refresh'}</span>
+                    </button>
                   </div>
-                  <div>
-                    {settings.storageRoot}
-                    {pathSep}generated{pathSep}&lt;Workspace&gt;
+
+                  <div className="space-y-1.5 text-[12px] font-mono text-ag-secondary pt-1">
+                    <div>Python: {pythonStatus?.pythonVersion || 'N/A'}</div>
+                    <div>Pillow: {pythonStatus?.pillowVersion || 'N/A'}</div>
+                    <div>psd-tools: {pythonStatus?.psdToolsVersion || 'N/A'}</div>
+                    <div className="break-all text-ag-muted">
+                      Path: {pythonStatus?.pythonPath || 'N/A'}
+                    </div>
+                    {pythonStatus?.error && (
+                      <div className="text-red-300 pt-1">Error: {pythonStatus.error}</div>
+                    )}
                   </div>
-                </div>
-              </section>
+                </section>
+              </>
             )}
 
             {/* TAB 5: 界面与绘制 */}
@@ -2244,48 +2884,8 @@ export const SettingsView: React.FC = () => {
               </>
             )}
 
-            {/* TAB 4: 安全与审计 (S01/S03/S13/S15/F12/F14/F15/F18) */}
+            {/* TAB: 智能体设置 */}
             {tab === 'security' && <SecurityAuditPanel />}
-
-            {/* TAB 6: Python 环境 */}
-            {tab === 'runtime' && (
-              <section className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-[14px] font-medium text-white">
-                    {pythonStatus?.ready ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 text-red-400" />
-                    )}
-                    <span>
-                      {pythonStatus?.ready
-                        ? t(locale, 'pythonStatusReady')
-                        : t(locale, 'pythonStatusError')}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={refreshPythonStatus}
-                    className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-white flex items-center gap-1.5"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Refresh</span>
-                  </button>
-                </div>
-
-                <div className="space-y-1.5 text-[12px] font-mono text-ag-secondary pt-2">
-                  <div>Python: {pythonStatus?.pythonVersion || 'N/A'}</div>
-                  <div>Pillow: {pythonStatus?.pillowVersion || 'N/A'}</div>
-                  <div>psd-tools: {pythonStatus?.psdToolsVersion || 'N/A'}</div>
-                  <div className="break-all text-ag-muted">
-                    Path: {pythonStatus?.pythonPath || 'N/A'}
-                  </div>
-                  {pythonStatus?.error && (
-                    <div className="text-red-300 pt-1">Error: {pythonStatus.error}</div>
-                  )}
-                </div>
-              </section>
-            )}
           </div>
         </main>
       </div>
@@ -2325,8 +2925,8 @@ export const SettingsView: React.FC = () => {
               )}
               <div className="text-[11px] text-amber-200/80">
                 {locale === 'zh_CN'
-                  ? '导入后默认标记为「受限 (restricted)」信任等级，敏感调用将要求审批。'
-                  : 'Imported bundles default to Restricted trust level until explicitly elevated.'}
+                  ? '导入后默认标记为「需要批准」信任等级，敏感调用将要求审批。'
+                  : 'Imported bundles default to Approval Required trust level until elevated.'}
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">

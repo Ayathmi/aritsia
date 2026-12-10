@@ -1,7 +1,8 @@
 import React, { useState } from 'react'
-import { Layers, FolderArchive, Plus, Play, Square, X, CheckCircle2, Loader2, ExternalLink } from 'lucide-react'
+import { Layers, FolderArchive, Plus, Play, Square, X, CheckCircle2, Loader2, ExternalLink, Trash2 } from 'lucide-react'
 import type { AttachmentItem } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
+import { useAndroidBackHandler } from '../../utils/back-navigation'
 
 interface BatchArtModalProps {
   open: boolean
@@ -56,7 +57,14 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
   const [cancelled, setCancelled] = useState(false)
   const [archiveResultRoot, setArchiveResultRoot] = useState<string | null>(null)
 
+  useAndroidBackHandler(open, onClose)
+
   if (!open) return null
+
+  const handleRemoveItem = (id: string) => {
+    if (running) return
+    setItems((prev) => prev.filter((it) => it.id !== id))
+  }
 
   const handlePickFiles = async () => {
     const paths = await window.aritsia.dialog.pickArtFiles()
@@ -188,8 +196,10 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <div className="space-y-1.5">
-            <label className="text-[12px] text-ag-secondary">
-              {locale === 'zh_CN' ? '批处理提示词模板（支持 {name} 变量）' : 'Batch Prompt Template ({name})'}
+            <label className="text-[12px] text-ag-secondary leading-relaxed block">
+              {locale === 'zh_CN'
+                ? '使用{name}指代任一文件，例如"帮我把{name}变高清"的意思是把每一个待处理文件都变高清'
+                : 'Use {name} to refer to any file, e.g. "upscale {name}" means upscaling every queued file'}
             </label>
             <textarea
               rows={2}
@@ -237,9 +247,19 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
                     </div>
                   </div>
                 </div>
-                <div className="shrink-0">
+                <div className="shrink-0 flex items-center gap-1.5">
                   {it.status === 'running' && <Loader2 className="w-4 h-4 animate-spin text-ag-accent" />}
                   {it.status === 'done' && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
+                  {!running && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveItem(it.id)}
+                      title={locale === 'zh_CN' ? '移除此素材' : 'Remove asset'}
+                      className="p-1.5 rounded-lg text-ag-muted hover:text-red-400 hover:bg-red-500/10 transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
