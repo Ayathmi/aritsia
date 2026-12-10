@@ -142,6 +142,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const imageQuality = useAppStore((s) => s.imageQuality)
   const imageBackground = useAppStore((s) => s.imageBackground)
   const imageCount = useAppStore((s) => s.imageCount)
+  const imageNegativePrompt = useAppStore((s) => s.imageNegativePrompt)
+  const imageSeed = useAppStore((s) => s.imageSeed)
   const activeTextTasks = useAppStore((s) => s.activeTextTasks)
   const activeImageTasks = useAppStore((s) => s.activeImageTasks)
 
@@ -174,6 +176,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const [customSizeOpen, setCustomSizeOpen] = useState(false)
   const [customW, setCustomW] = useState(1024)
   const [customH, setCustomH] = useState(1024)
+  const [showAdvancedImgOpts, setShowAdvancedImgOpts] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [importing, setImporting] = useState(false)
 
@@ -647,6 +650,36 @@ export const Composer: React.FC<ComposerProps> = ({
             }
             className="w-full resize-none bg-transparent text-[13.5px] leading-[1.55] text-white placeholder:text-ag-muted focus:outline-none min-h-[24px] max-h-[152px]"
           />
+
+          {/* F05: Optional Negative Prompt & Deterministic Seed Row in Image Mode */}
+          {composerMode === 'image' && (showAdvancedImgOpts || imageNegativePrompt || imageSeed !== undefined) && (
+            <div className="mt-1.5 pt-1.5 border-t border-white/[0.06] flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={imageNegativePrompt}
+                onChange={(e) => setImageOptions({ negativePrompt: e.target.value })}
+                placeholder={
+                  locale === 'zh_CN'
+                    ? '负向提示词（如：低质量、多余手指、模糊、水印）'
+                    : 'Negative prompt (e.g. blurry, extra fingers, watermark)'
+                }
+                className="flex-1 min-w-[180px] px-2.5 py-1 rounded-lg bg-ag-bg border border-white/[0.07] text-[11.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent/50"
+              />
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[11px] text-ag-muted">Seed</span>
+                <input
+                  type="number"
+                  value={imageSeed ?? ''}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim()
+                    setImageOptions({ seed: raw === '' ? undefined : Number(raw) })
+                  }}
+                  placeholder="Random"
+                  className="w-24 px-2 py-1 rounded-lg bg-ag-bg border border-white/[0.07] text-[11.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent/50"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Android Image Mode: Dedicated row for Image Model & Generation Settings (tablet & phone) */}
@@ -853,6 +886,19 @@ export const Composer: React.FC<ComposerProps> = ({
                   options={countOptions}
                   onChange={(val) => setImageOptions({ n: Number(val) })}
                 />
+
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedImgOpts((v) => !v)}
+                  className={`h-7 px-2 rounded-lg text-[11px] transition whitespace-nowrap ${
+                    showAdvancedImgOpts || imageNegativePrompt || imageSeed !== undefined
+                      ? 'bg-ag-accent/15 text-ag-accent'
+                      : 'text-ag-muted hover:text-white hover:bg-white/[0.07]'
+                  }`}
+                  title={locale === 'zh_CN' ? '负向提示词与随机种子' : 'Negative Prompt & Seed'}
+                >
+                  {locale === 'zh_CN' ? '负向/Seed' : 'Neg/Seed'}
+                </button>
               </div>
             )}
           </div>

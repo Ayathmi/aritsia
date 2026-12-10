@@ -1,3 +1,4 @@
+import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import type {
@@ -17,16 +18,21 @@ import type {
   TraceEvent
 } from '@shared/types'
 import { getAllowedToolNames } from '@shared/agent-tools'
+import { attenuateSubAgentMode, evaluateToolAuthorization } from '@shared/capability-policy'
 import { isOfficeDocFile } from '@shared/models'
+import { analyzeJsxRisks, redactSensitiveText, wrapUntrustedContent } from '@shared/security'
 import type { StorageManager } from './storage'
 import type { UsageStore } from './usage-store'
 import type { PythonRuntimeManager } from './python-runtime'
 import type { McpClientManager } from './mcp-manager'
+import type { AuditLogManager } from './audit-log'
 import { canAgentCommunicate, type SubAgentManager } from './subagent-manager'
 import { waitForUserAsk } from './ask-registry'
 import {
   adobePlaceImage,
   adobeScreenshot,
+  backupActiveAdobeDocument,
+  detectAdobeVersion,
   illustratorDrawShapes,
   illustratorInspectDocument,
   photoshopInspectDocument,
@@ -39,33 +45,121 @@ import { runImageGenerationWithRetry, runTextStreamWithRetry } from './openai-se
  * Strictly validates that a candidate file path resides within one of the allowed workspace/session roots.
  * Prevents any directory traversal outside the workspace sandbox on Windows, macOS, and Linux.
  */
-export function isPathInsideAllowedRoots(targetPath: string, allowedRoots: string[]): boolean {
+/**
+ * S06: Resolve canonical real path even when the leaf file does not exist yet
+ * by walking up to the nearest existing ancestor and calling `fs.realpathSync`.
+ */
+function resolveCanonicalRealPath(p: string): string {
+  const abs = path.resolve(p)
+  try {
+    return fs.realpathSync(abs)
+  } catch {
+    const suffixParts: string[] = []
+    let curr = abs
+    for (let i = 0; i < 64; i++) {
+      const parent = path.dirname(curr)
+      if (parent === curr) break
+      suffixParts.unshift(path.basename(curr))
+      curr = parent
+      try {
+        const realParent = fs.realpathSync(curr)
+        return path.join(realParent, ...suffixParts)
+      } catch {
+        // continue walking up
+      }
+    }
+    return abs
+  }
+}
+
+/**
+ * S06: Rejects forbidden raw path forms (null bytes, UNC shares, Windows device namespaces,
+ * unexpanded home tilde traversal) before canonicalization.
+ */
+export function isUnsafeRawPath(rawPath: string): boolean {
+  const s = String(rawPath || '').trim()
+  if (!s) return true
+  if (s.includes('\0')) return true
+  // Reject UNC paths (\\server\share or //server/share) and Windows device paths (\\?\ or \\.\)
+  if (/^(?:\\\\|\/\/)/.test(s)) return true
+  // Reject unexpanded tilde references
+  if (s === '~' || s.startsWith('~/') || s.startsWith('~\\')) return true
+  return false
+}
+
+/**
+ * S06: Strictly validates that a candidate file path resides within one of the allowed workspace/session roots.
+ * Defends against `../` traversal, prefix spoofing, UNC/device paths, null bytes,
+ * and symbolic-link / Windows reparse-point escapes via `realpathSync` + `lstatSync`.
+ */
+export function isPathInsideAllowedRoots(
+  targetPath: string,
+  allowedRoots: string[],
+  options?: { rejectSymlinks?: boolean }
+): boolean {
   if (!targetPath || allowedRoots.length === 0) return false
+  if (isUnsafeRawPath(targetPath)) return false
+
+  const rejectSymlinks = options?.rejectSymlinks !== false
   const normalize = (p: string) =>
     process.platform === 'linux' ? path.resolve(p) : path.resolve(p).toLowerCase()
-  const resolvedTarget = normalize(targetPath)
+
+  const lexicalTarget = normalize(targetPath)
+
+  // Check if target itself is a symbolic link when it exists
+  if (rejectSymlinks) {
+    try {
+      const lst = fs.lstatSync(path.resolve(targetPath))
+      if (lst.isSymbolicLink()) return false
+    } catch {
+      // path may not exist yet — realpath ancestor check below still applies
+    }
+  }
+
+  const realTarget = normalize(resolveCanonicalRealPath(targetPath))
+
   for (const root of allowedRoots) {
     if (!root) continue
-    const resolvedRoot = normalize(root)
-    if (resolvedTarget === resolvedRoot) return true
-    const withSep = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep
-    if (resolvedTarget.startsWith(withSep)) return true
+    const lexicalRoot = normalize(root)
+    const realRoot = normalize(resolveCanonicalRealPath(root))
+
+    const matchPair = (cand: string, base: string) => {
+      if (cand === base) return true
+      const withSep = base.endsWith(path.sep) ? base : base + path.sep
+      return cand.startsWith(withSep)
+    }
+
+    // Both lexical path and symlink-resolved canonical path MUST reside within the allowed root
+    if (matchPair(lexicalTarget, lexicalRoot) && matchPair(realTarget, realRoot)) {
+      return true
+    }
   }
   return false
 }
 
 /**
- * Checks whether a tool may access `targetPath` under the active `controlMode`.
- * In 'unrestricted' mode, external local paths outside the workspace are allowed
- * using standard default OS user-level permissions (no privilege escalation).
+ * S06: Checks whether a tool may access `targetPath` under the active `controlMode`.
+ * - Modes 0..3: strictly bounded inside `allowedRoots` (workspace + session cache).
+ * - Mode 4 ('unrestricted'): permits external local paths under standard user OS permissions,
+ *   still rejecting null bytes / UNC / device namespaces, and honoring optional
+ *   `unrestrictedAllowedDirs` whitelist when configured by the user.
  */
 export function isToolPathAllowed(
   targetPath: string,
   allowedRoots: string[],
-  controlMode: ControlMode
+  controlMode: ControlMode,
+  unrestrictedAllowedDirs?: string[]
 ): boolean {
-  if (!targetPath || !targetPath.trim()) return false
-  if (controlMode === 'unrestricted') return true
+  if (isUnsafeRawPath(targetPath)) return false
+  if (controlMode === 'unrestricted') {
+    const extraDirs = (unrestrictedAllowedDirs || []).filter((d) => Boolean(d && d.trim()))
+    if (extraDirs.length > 0) {
+      return isPathInsideAllowedRoots(targetPath, [...allowedRoots, ...extraDirs], {
+        rejectSymlinks: false
+      })
+    }
+    return true
+  }
   return isPathInsideAllowedRoots(targetPath, allowedRoots)
 }
 
@@ -101,8 +195,13 @@ export interface AgentToolContext {
   notifyUser?: (title: string, body: string) => void
   onTrace?: (ev: TraceEvent) => void
   emitText: (ev: TextStreamEvent) => void
+  auditLog?: AuditLogManager
   /** Counter of image generations executed in this user turn (guards Tier 3 to 1 round per review) */
   generatedCountThisTurn: number
+  /** S04: Counter of tool calls executed in this turn for circuit-breaker enforcement */
+  toolCallsThisTurn?: number
+  /** S05: Set to true once external document/MCP content has been ingested in this turn */
+  taintedByUntrustedData?: boolean
 }
 
 export interface ToolExecutionOutput {
@@ -233,11 +332,40 @@ export async function executeSafeAgentTool(
   })
   const isExternalMcp =
     ctx.controlMode !== 'read_only' && Boolean(ctx.mcpManager?.hasTool(toolName))
+  const mcpMeta = isExternalMcp ? ctx.mcpManager?.resolveToolMeta(toolName) : null
+  const wsForPolicy = ctx.storage.getWorkspace(ctx.workspaceId)
 
-  if (!allowed.includes(toolName) && !isExternalMcp) {
-    const errMsg = `Permission denied: tool "${toolName}" is not permitted in control mode "${ctx.controlMode}".`
+  // S04 / S05 / S07: Deterministic authorization & circuit-breaker check independent of LLM
+  const authDecision = evaluateToolAuthorization({
+    toolName,
+    controlMode: ctx.controlMode,
+    allowedBuiltInTools: allowed,
+    isMcpTool: isExternalMcp,
+    mcpServer: mcpMeta?.server,
+    mcpRawToolName: mcpMeta?.rawName,
+    workspaceAllowedMcpTools: wsForPolicy?.allowedMcpTools,
+    taintedByUntrustedData: ctx.taintedByUntrustedData,
+    dryRunHighRiskTools: ctx.settings.dryRunHighRiskTools,
+    budgetLimits: wsForPolicy?.budgetLimits || ctx.settings.budgetLimits,
+    toolCallsThisTurn: ctx.toolCallsThisTurn || 0,
+    generatedImagesThisTurn: ctx.generatedCountThisTurn
+  })
+
+  if (!authDecision.allowed) {
+    const errMsg = authDecision.reason || `Permission denied: tool "${toolName}" is not permitted in control mode "${ctx.controlMode}".`
+    ctx.auditLog?.append(
+      {
+        category: 'tool_call',
+        action: toolName,
+        summary: errMsg,
+        outcome: 'blocked'
+      },
+      { redactPaths: ctx.settings.redactPathsInLogs }
+    )
     return { ok: false, summary: errMsg, payload: { ok: false, error: errMsg }, exitCode: 1 }
   }
+
+  ctx.toolCallsThisTurn = (ctx.toolCallsThisTurn || 0) + 1
 
   let args: Record<string, unknown> = {}
   try {
@@ -252,8 +380,89 @@ export async function executeSafeAgentTool(
   }
 
   const argsSummary = summarizeArgs(toolName, args)
-  const rawCommand = buildRawCommandDisplay(toolName, args)
+  const rawCommand = redactSensitiveText(buildRawCommandDisplay(toolName, args), {
+    redactPaths: ctx.settings.redactPathsInLogs
+  })
   const startedAt = Date.now()
+
+  // S05 / S09 / F15: Explicit human confirmation gate for custom JSX, tainted sensitive tools, or Dry Run mode
+  if (authDecision.requiresConfirmation && toolName !== 'ask_user') {
+    const isZh = ctx.settings.locale === 'zh_CN'
+    const jsxCheck =
+      toolName === 'adobe_run_jsx' && typeof args.script === 'string'
+        ? analyzeJsxRisks(args.script)
+        : null
+    const riskHeader = jsxCheck
+      ? isZh
+        ? `[Adobe JSX 安全确认 · 风险等级: ${jsxCheck.riskLevel.toUpperCase()}]`
+        : `[Adobe JSX Approval · Risk: ${jsxCheck.riskLevel.toUpperCase()}]`
+      : ctx.taintedByUntrustedData
+        ? isZh
+          ? `[安全确认 · 该调用来源于外部文档/MCP上下文]`
+          : `[Security Confirmation · Triggered after untrusted external data]`
+        : isZh
+          ? `[操作预演 Dry Run · ${toolName}]`
+          : `[Dry Run Confirmation · ${toolName}]`
+
+    const detailLines = [
+      riskHeader,
+      authDecision.reason || '',
+      jsxCheck && jsxCheck.flags.length > 0 ? `风险项: ${jsxCheck.flags.join('; ')}` : '',
+      `参数/脚本预览:\n${rawCommand.slice(0, 800)}`
+    ].filter(Boolean)
+
+    const confirmAskId = `ask_confirm_${ctx.sessionId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+    const approveOpt = isZh ? '允许本次执行' : 'Approve once'
+    const denyOpt = isZh ? '拒绝执行' : 'Deny'
+    const confirmAsk: AskQuestionState = {
+      askId: confirmAskId,
+      question: detailLines.join('\n'),
+      options: [approveOpt, denyOpt],
+      status: 'pending',
+      createdAt: Date.now()
+    }
+    ctx.emitText({
+      requestId: ctx.requestId,
+      sessionId: ctx.sessionId,
+      agentId: activeAgentId,
+      itemId: ctx.itemId,
+      type: 'ask_prompt',
+      ask: confirmAsk
+    })
+    ctx.notifyUser?.(
+      isZh ? 'Aritsia 需要安全操作确认' : 'Aritsia Security Confirmation',
+      `${toolName}: ${argsSummary.slice(0, 80)}`
+    )
+    const reply = await waitForUserAsk(confirmAsk, ctx.signal)
+    ctx.emitText({
+      requestId: ctx.requestId,
+      sessionId: ctx.sessionId,
+      agentId: activeAgentId,
+      itemId: ctx.itemId,
+      type: 'ask_resolved',
+      ask: {
+        ...confirmAsk,
+        status: reply.skipped ? 'skipped' : 'answered',
+        answer: reply.answer,
+        answeredAt: Date.now()
+      }
+    })
+    const approved = !reply.skipped && reply.answer === approveOpt
+    ctx.auditLog?.append(
+      {
+        category: toolName === 'adobe_run_jsx' ? 'jsx_exec' : 'tool_call',
+        action: toolName,
+        summary: approved ? `User approved ${toolName}` : `User denied ${toolName}`,
+        outcome: approved ? 'confirmed' : 'blocked',
+        detail: rawCommand.slice(0, 600)
+      },
+      { redactPaths: ctx.settings.redactPathsInLogs }
+    )
+    if (!approved) {
+      const deniedMsg = `User denied execution of "${toolName}".`
+      return { ok: false, summary: deniedMsg, payload: { ok: false, error: deniedMsg }, exitCode: 1 }
+    }
+  }
 
   ctx.emitText({
     requestId: ctx.requestId,
@@ -280,6 +489,40 @@ export async function executeSafeAgentTool(
       ctx.storage.getPsdLayerCacheDir(ctx.sessionId)
     ]
 
+    const checkPathWithAudit = (candidatePath: string, label: string): void => {
+      const ok = isToolPathAllowed(
+        candidatePath,
+        allowedRoots,
+        ctx.controlMode,
+        ctx.settings.unrestrictedAllowedDirs
+      )
+      if (!ok) {
+        ctx.auditLog?.append(
+          {
+            category: 'out_of_workspace_blocked',
+            action: toolName,
+            target: candidatePath,
+            summary: `Blocked ${label} outside sandbox (${ctx.controlMode})`,
+            outcome: 'blocked'
+          },
+          { redactPaths: ctx.settings.redactPathsInLogs }
+        )
+        throw new Error(`Access denied: ${label} is outside the active workspace sandbox.`)
+      }
+      if (ctx.controlMode === 'unrestricted' && !isPathInsideAllowedRoots(candidatePath, allowedRoots)) {
+        ctx.auditLog?.append(
+          {
+            category: 'unrestricted_access',
+            action: toolName,
+            target: candidatePath,
+            summary: `Accessed external ${label} in Unrestricted mode`,
+            outcome: 'allowed'
+          },
+          { redactPaths: ctx.settings.redactPathsInLogs }
+        )
+      }
+    }
+
     let output: ToolExecutionOutput
 
     if (toolName === 'list_workspace_files') {
@@ -289,9 +532,7 @@ export async function executeSafeAgentTool(
         const candidateDir = path.isAbsolute(requestedDir)
           ? requestedDir
           : path.resolve(ws?.primaryFolder || '', requestedDir)
-        if (!isToolPathAllowed(candidateDir, allowedRoots, ctx.controlMode)) {
-          throw new Error('Access denied: directory is outside the active workspace sandbox.')
-        }
+        checkPathWithAudit(candidateDir, 'directory')
         allFiles = ctx.storage.scanDirectoryFiles(candidateDir, 300)
       } else {
         allFiles = ctx.storage.scanWorkspaceFiles(ctx.workspaceId, 300)
@@ -332,15 +573,13 @@ export async function executeSafeAgentTool(
         ? requested
         : path.resolve(ws?.primaryFolder || '', requested)
 
-      if (!isToolPathAllowed(candidatePath, allowedRoots, ctx.controlMode)) {
-        throw new Error('Access denied: file is outside the active workspace sandbox.')
-      }
+      checkPathWithAudit(candidatePath, 'file')
       if (!fs.existsSync(candidatePath)) {
         throw new Error(`File not found: ${candidatePath}`)
       }
 
       const ext = path.extname(candidatePath).toLowerCase()
-      if (ext === '.psd') {
+      if (ext === '.psd' || ext === '.psb') {
         const psd = await ctx.python.call<PsdInspectResult>('inspect_psd', {
           psd_path: candidatePath,
           thumb_dir: ctx.storage.getCacheDir()
@@ -367,6 +606,7 @@ export async function executeSafeAgentTool(
           }
         }
       } else if (isOfficeDocFile(candidatePath)) {
+        ctx.taintedByUntrustedData = true
         const doc = await ctx.python.call<OfficeDocInfo>('inspect_office_doc', {
           file_path: candidatePath,
           thumb_dir: ctx.storage.getCacheDir(),
@@ -378,7 +618,8 @@ export async function executeSafeAgentTool(
           previewImages: doc.previewPath ? [doc.previewPath] : undefined,
           payload: {
             ok: true,
-            ...doc
+            ...doc,
+            summaryText: wrapUntrustedContent('office_document', doc.name, doc.summaryText || '')
           }
         }
       } else {
@@ -406,12 +647,11 @@ export async function executeSafeAgentTool(
       const candidatePath = path.isAbsolute(requested)
         ? requested
         : path.resolve(ws?.primaryFolder || '', requested)
-      if (!isToolPathAllowed(candidatePath, allowedRoots, ctx.controlMode)) {
-        throw new Error('Access denied: file is outside the active workspace sandbox.')
-      }
+      checkPathWithAudit(candidatePath, 'file')
       if (!fs.existsSync(candidatePath)) {
         throw new Error(`File not found: ${candidatePath}`)
       }
+      ctx.taintedByUntrustedData = true
       const doc = await ctx.python.call<OfficeDocInfo>('inspect_office_doc', {
         file_path: candidatePath,
         thumb_dir: ctx.storage.getCacheDir(),
@@ -421,7 +661,11 @@ export async function executeSafeAgentTool(
         ok: true,
         summary: `${doc.format.toUpperCase()} · ${doc.pageCount} ${doc.category === 'excel' ? 'sheets' : doc.category === 'powerpoint' ? 'slides' : 'pages'}`,
         previewImages: doc.previewPath ? [doc.previewPath] : undefined,
-        payload: { ok: true, ...doc }
+        payload: {
+          ok: true,
+          ...doc,
+          summaryText: wrapUntrustedContent('office_document', doc.name, doc.summaryText || '')
+        }
       }
     } else if (toolName === 'render_office_screenshots') {
       const requested = String(args.file_path || '').trim()
@@ -429,12 +673,11 @@ export async function executeSafeAgentTool(
       const candidatePath = path.isAbsolute(requested)
         ? requested
         : path.resolve(ws?.primaryFolder || '', requested)
-      if (!isToolPathAllowed(candidatePath, allowedRoots, ctx.controlMode)) {
-        throw new Error('Access denied: file is outside the active workspace sandbox.')
-      }
+      checkPathWithAudit(candidatePath, 'file')
       if (!fs.existsSync(candidatePath)) {
         throw new Error(`File not found: ${candidatePath}`)
       }
+      ctx.taintedByUntrustedData = true
       const outDir = path.join(ctx.storage.getCacheDir(), 'office_renders', ctx.sessionId || 'draft')
       const rendered = await ctx.python.call<OfficeRenderResult>('render_office_screenshots', {
         file_path: candidatePath,
@@ -774,12 +1017,44 @@ export async function executeSafeAgentTool(
       const appTarget = args.app === 'illustrator' ? 'illustrator' : 'photoshop'
       const script = String(args.script || '').trim()
       if (!script) throw new Error('script is required')
+
+      // S09: Auto-backup active Adobe document & record SHA-256 hash before custom JSX runs
+      const scriptHash = crypto.createHash('sha256').update(script, 'utf-8').digest('hex').slice(0, 16)
+      const backupDir = path.join(ctx.storage.getCacheDir(), 'adobe_backups')
+      const [verInfo, backupInfo] = await Promise.all([
+        detectAdobeVersion(appTarget).catch(() => ({ ok: false, version: undefined })),
+        backupActiveAdobeDocument(appTarget, backupDir).catch(() => ({ ok: false, backupPath: undefined }))
+      ])
+
       const res = await runAdobeJsx(appTarget, script)
+      ctx.auditLog?.append(
+        {
+          category: 'jsx_exec',
+          action: `adobe_run_jsx:${appTarget}`,
+          target: backupInfo.backupPath || appTarget,
+          summary: `JSX sha256=${scriptHash} (${res.ok ? 'ok' : 'failed'})`,
+          outcome: res.ok ? 'allowed' : 'error',
+          detail: `hostVersion=${verInfo.version || 'unknown'}`
+        },
+        { redactPaths: ctx.settings.redactPathsInLogs }
+      )
       output = {
         ok: res.ok,
         summary: res.ok ? `JSX ok (${appTarget})` : res.error || 'JSX failed',
         exitCode: res.ok ? 0 : 1,
-        payload: { ok: res.ok, app: appTarget, data: res.data, error: res.error }
+        payload: {
+          ok: res.ok,
+          app: appTarget,
+          hostVersion: verInfo.version,
+          scriptSha256: scriptHash,
+          backupPath: backupInfo.backupPath,
+          undoHint:
+            appTarget === 'photoshop'
+              ? 'Use Edit -> Undo (Ctrl+Z / Cmd+Z) or History panel in Photoshop to revert.'
+              : 'Use Edit -> Undo (Ctrl+Z / Cmd+Z) in Illustrator to revert.',
+          data: res.data,
+          error: res.error
+        }
       }
     } else if (toolName === 'adobe_screenshot') {
       const appTarget = args.app === 'illustrator' ? 'illustrator' : 'photoshop'
@@ -850,9 +1125,7 @@ export async function executeSafeAgentTool(
       const candidatePath = path.isAbsolute(requestedPath)
         ? requestedPath
         : path.resolve(ws?.primaryFolder || '', requestedPath)
-      if (!isToolPathAllowed(candidatePath, allowedRoots, ctx.controlMode)) {
-        throw new Error('Access denied: image_path is outside allowed workspace/generated roots.')
-      }
+      checkPathWithAudit(candidatePath, 'image_path')
       const res = await adobePlaceImage(
         appTarget,
         candidatePath,
@@ -1002,15 +1275,25 @@ export async function executeSafeAgentTool(
         items: [userMsg, assistantPlaceholder]
       }))
 
+      // S04: SubAgent permission attenuation (child NEVER exceeds parent; instant capped at fill_prompt)
+      const childControlMode = attenuateSubAgentMode(ctx.controlMode, mode)
+      const wsInherit = ctx.storage.getWorkspace(ctx.workspaceId)
+      const wsInstructionParts = [
+        wsInherit?.systemPrompt?.trim(),
+        wsInherit?.artStyleGuide?.trim() ? `Art Style Guide:\n${wsInherit.artStyleGuide.trim()}` : '',
+        wsInherit?.glossary?.trim() ? `Project Glossary:\n${wsInherit.glossary.trim()}` : ''
+      ].filter(Boolean)
       const childToolCtx: AgentToolContext = {
         ...ctx,
         requestId: `${ctx.requestId}_sub_${sub.id}`,
         agentId: sub.id,
         itemId: assistantItemId,
+        controlMode: childControlMode,
         textModel: childModel,
         history: [userMsg],
         signal: childCtrl.signal,
-        generatedCountThisTurn: 0
+        generatedCountThisTurn: 0,
+        toolCallsThisTurn: 0
       }
 
       try {
@@ -1022,9 +1305,12 @@ export async function executeSafeAgentTool(
           settings: ctx.settings,
           providerId: ctx.textProviderId,
           model: childModel,
-          controlMode: ctx.controlMode,
-          allowSubAgents: true,
-          systemPromptOverride: `You are SubAgent "${title}" (Role: ${role}, Mode: ${mode}) spawned by parent agent "${activeAgentId}". Complete the delegated art/analysis task thoroughly and report concise, actionable findings back to your parent.`,
+          controlMode: childControlMode,
+          allowSubAgents: mode !== 'instant',
+          systemPromptOverride: [
+            `You are SubAgent "${title}" (Role: ${role}, Mode: ${mode}, Effective Control Mode: ${childControlMode}) spawned by parent agent "${activeAgentId}". Complete the delegated art/analysis task thoroughly and report concise, actionable findings back to your parent.`,
+            ...wsInstructionParts
+          ].join('\n\n'),
           mcpTools: ctx.mcpManager?.getAllDiscoveredTools(),
           history: [userMsg],
           generatedDir: ctx.generatedDir,
@@ -1287,6 +1573,20 @@ export async function executeSafeAgentTool(
       }
     } else if (isExternalMcp && ctx.mcpManager) {
       output = await ctx.mcpManager.callTool(toolName, args)
+      // S05: Mark turn as tainted & wrap MCP output in untrusted data boundary
+      ctx.taintedByUntrustedData = true
+      if (typeof output.payload.text === 'string' && output.payload.text) {
+        output.payload.text = wrapUntrustedContent('mcp_tool', toolName, output.payload.text)
+      }
+      ctx.auditLog?.append(
+        {
+          category: 'mcp_event',
+          action: toolName,
+          summary: output.summary,
+          outcome: output.ok ? 'allowed' : 'error'
+        },
+        { redactPaths: ctx.settings.redactPathsInLogs }
+      )
     } else {
       throw new Error(`Unknown tool: ${toolName}`)
     }

@@ -13,7 +13,10 @@ import {
   ZoomOut,
   X,
   Loader2,
-  Activity
+  Activity,
+  Maximize2,
+  Eye,
+  EyeOff
 } from 'lucide-react'
 import type { AttachmentItem, SelectionExtractInfo } from '@shared/types'
 import { t } from '@shared/i18n'
@@ -84,6 +87,14 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
   )
   const [submissionMode, setSubmissionMode] = useState<'extract' | 'inpaint_mask'>('extract')
   const [cropToSelection, setCropToSelection] = useState<boolean>(true)
+  const [featherPx, setFeatherPx] = useState<number>(0)
+  const [expandPx, setExpandPx] = useState<number>(0)
+  const [showMaskOverlay, setShowMaskOverlay] = useState<boolean>(true)
+  const [editorMode, setEditorMode] = useState<'selection' | 'outpaint'>('selection')
+  const [padLeft, setPadLeft] = useState<number>(0)
+  const [padTop, setPadTop] = useState<number>(0)
+  const [padRight, setPadRight] = useState<number>(256)
+  const [padBottom, setPadBottom] = useState<number>(0)
   const [zoom, setZoom] = useState<number>(1)
   const [imgSize, setImgSize] = useState<{ w: number; h: number }>({ w: 512, h: 512 })
   const [applying, setApplying] = useState(false)
@@ -138,16 +149,18 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
     ctx.clearRect(0, 0, display.width, display.height)
     ctx.drawImage(img, 0, 0, display.width, display.height)
 
-    // Compose tinted selection mask
-    const tintCanvas = document.createElement('canvas')
-    tintCanvas.width = maskCanvas.width
-    tintCanvas.height = maskCanvas.height
-    const tctx = tintCanvas.getContext('2d')!
-    tctx.drawImage(maskCanvas, 0, 0)
-    tctx.globalCompositeOperation = 'source-in'
-    tctx.fillStyle = 'rgba(138, 180, 248, 0.48)'
-    tctx.fillRect(0, 0, tintCanvas.width, tintCanvas.height)
-    ctx.drawImage(tintCanvas, 0, 0, display.width, display.height)
+    // Compose tinted selection mask (toggleable via showMaskOverlay)
+    if (showMaskOverlay) {
+      const tintCanvas = document.createElement('canvas')
+      tintCanvas.width = maskCanvas.width
+      tintCanvas.height = maskCanvas.height
+      const tctx = tintCanvas.getContext('2d')!
+      tctx.drawImage(maskCanvas, 0, 0)
+      tctx.globalCompositeOperation = 'source-in'
+      tctx.fillStyle = 'rgba(138, 180, 248, 0.48)'
+      tctx.fillRect(0, 0, tintCanvas.width, tintCanvas.height)
+      ctx.drawImage(tintCanvas, 0, 0, display.width, display.height)
+    }
 
     const s = startPtRef.current
     const c = currentPtRef.current
@@ -227,7 +240,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
       ctx.stroke()
       ctx.restore()
     }
-  }, [brushSize, opMode, stabilizerEnabled, tool, zoom])
+  }, [brushSize, opMode, showMaskOverlay, stabilizerEnabled, tool, zoom])
 
   // Load source image + restore any previously persisted selection mask (Item #36!)
   useEffect(() => {
@@ -299,6 +312,37 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
 
   useEffect(() => {
     if (open) redrawDisplay()
+  }, [open, redrawDisplay])
+
+  // Keyboard shortcuts: Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z for multi-step Undo/Redo
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return
+      const k = e.key.toLowerCase()
+      if (k === 'z' && !e.shiftKey) {
+        e.preventDefault()
+        const maskCanvas = maskCanvasRef.current
+        if (!maskCanvas || undoStackRef.current.length <= 1) return
+        const current = undoStackRef.current.pop()!
+        redoStackRef.current.push(current)
+        const prev = undoStackRef.current[undoStackRef.current.length - 1]
+        maskCanvas.getContext('2d')!.putImageData(prev, 0, 0)
+        syncUndoState()
+        redrawDisplay()
+      } else if (k === 'y' || (k === 'z' && e.shiftKey)) {
+        e.preventDefault()
+        const maskCanvas = maskCanvasRef.current
+        if (!maskCanvas || redoStackRef.current.length === 0) return
+        const next = redoStackRef.current.pop()!
+        undoStackRef.current.push(next)
+        maskCanvas.getContext('2d')!.putImageData(next, 0, 0)
+        syncUndoState()
+        redrawDisplay()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, redrawDisplay])
 
   if (!open || !attachment) return null
@@ -565,6 +609,52 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
   }
 
   const handleApply = async () => {
+    if (editorMode === 'outpaint') {
+      if (padLeft + padTop + padRight + padBottom <= 0) {
+        showToast(locale === 'zh_CN' ? '请设置至少一个方向的扩图像素' : 'Set at least one outpaint margin > 0')
+        return
+      }
+      if (!window.aritsia.art.prepareOutpaint) return
+      setApplying(true)
+      try {
+        const res = await window.aritsia.art.prepareOutpaint({
+          workspaceId,
+          sessionId,
+          sourceImagePath: attachment.path,
+          padLeft,
+          padTop,
+          padRight,
+          padBottom
+        })
+        onApplied(
+          attachment.id,
+          {
+            extractedPath: res.canvasPath,
+            inpaintMaskPath: res.inpaintMaskPath,
+            submissionMode: 'inpaint_mask',
+            width: res.width,
+            height: res.height,
+            sourceWidth: res.sourceWidth,
+            sourceHeight: res.sourceHeight,
+            bbox: res.bbox
+          },
+          '',
+          { submissionMode: 'inpaint_mask', cropToSelection: false }
+        )
+        showToast(
+          locale === 'zh_CN'
+            ? `扩图画布与蒙版已生成 (${res.width}×${res.height})`
+            : `Outpaint canvas & mask prepared (${res.width}×${res.height})`
+        )
+        onClose()
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err))
+      } finally {
+        setApplying(false)
+      }
+      return
+    }
+
     const maskCanvas = maskCanvasRef.current
     if (!maskCanvas) return
 
@@ -585,7 +675,9 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
         sessionId,
         sourceImagePath: attachment.path,
         maskPngBase64: maskBase64,
-        cropToSelection
+        cropToSelection,
+        featherPx,
+        expandPx
       })
 
       onApplied(
@@ -749,8 +841,138 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
         <div className="flex-1 flex flex-col md:flex-row min-h-0">
           {/* Left / Top Tool Controls */}
           <div className="w-full md:w-[266px] max-h-[34vh] md:max-h-none shrink-0 border-b md:border-b-0 md:border-r border-white/[0.07] bg-[#0e0e12] p-3.5 overflow-y-auto no-scrollbar space-y-4">
+            {/* F03: Selection Inpaint vs Canvas Outpaint Mode Switch */}
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-ag-bg border border-ag-border">
+              <button
+                type="button"
+                onClick={() => setEditorMode('selection')}
+                className={`py-1.5 rounded-lg text-[12px] transition ${
+                  editorMode === 'selection'
+                    ? 'bg-white/[0.13] text-white font-medium'
+                    : 'text-ag-muted hover:text-white'
+                }`}
+              >
+                {locale === 'zh_CN' ? '局部选区 / 蒙版' : 'Selection / Mask'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorMode('outpaint')}
+                className={`py-1.5 rounded-lg text-[12px] flex items-center justify-center gap-1 transition ${
+                  editorMode === 'outpaint'
+                    ? 'bg-ag-accent/25 text-ag-accent font-medium'
+                    : 'text-ag-muted hover:text-white'
+                }`}
+              >
+                <Maximize2 className="w-3 h-3" />
+                <span>{locale === 'zh_CN' ? '画布扩图' : 'Outpaint'}</span>
+              </button>
+            </div>
+
+            {editorMode === 'outpaint' ? (
+              <div className="space-y-3 p-3 rounded-xl bg-ag-bg/70 border border-ag-border">
+                <div className="text-[12px] font-medium text-white">
+                  {locale === 'zh_CN' ? '四边扩展像素 (Outpaint)' : 'Canvas Padding (px)'}
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11.5px]">
+                  <label className="space-y-1">
+                    <span className="text-ag-muted">{locale === 'zh_CN' ? '左侧' : 'Left'}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={2048}
+                      step={32}
+                      value={padLeft}
+                      onChange={(e) => setPadLeft(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-ag-muted">{locale === 'zh_CN' ? '右侧' : 'Right'}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={2048}
+                      step={32}
+                      value={padRight}
+                      onChange={(e) => setPadRight(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-ag-muted">{locale === 'zh_CN' ? '顶部' : 'Top'}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={2048}
+                      step={32}
+                      value={padTop}
+                      onChange={(e) => setPadTop(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-ag-muted">{locale === 'zh_CN' ? '底部' : 'Bottom'}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={2048}
+                      step={32}
+                      value={padBottom}
+                      onChange={(e) => setPadBottom(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPadLeft(256); setPadRight(256); setPadTop(0); setPadBottom(0)
+                    }}
+                    className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-ag-secondary"
+                  >
+                    {locale === 'zh_CN' ? '左右 +256' : 'H +256'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPadLeft(0); setPadRight(0); setPadTop(256); setPadBottom(256)
+                    }}
+                    className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-ag-secondary"
+                  >
+                    {locale === 'zh_CN' ? '上下 +256' : 'V +256'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPadLeft(192); setPadRight(192); setPadTop(192); setPadBottom(192)
+                    }}
+                    className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-ag-secondary"
+                  >
+                    {locale === 'zh_CN' ? '四周 +192' : 'All +192'}
+                  </button>
+                </div>
+                <div className="text-[11px] text-ag-muted">
+                  {locale === 'zh_CN'
+                    ? `输出画布：${imgSize.w + padLeft + padRight} × ${imgSize.h + padTop + padBottom} px`
+                    : `Output Canvas: ${imgSize.w + padLeft + padRight} × ${imgSize.h + padTop + padBottom} px`}
+                </div>
+              </div>
+            ) : (
+            <>
             <div>
-              <div className="text-[11px] uppercase tracking-wider text-ag-muted mb-2">Tools</div>
+              <div className="flex items-center justify-between mb-2">
+                <div className="text-[11px] uppercase tracking-wider text-ag-muted">Tools</div>
+                <button
+                  type="button"
+                  onClick={() => setShowMaskOverlay((v) => !v)}
+                  className="text-[11px] text-ag-secondary hover:text-white flex items-center gap-1"
+                  title={locale === 'zh_CN' ? '切换蒙版叠加显示' : 'Toggle mask overlay'}
+                >
+                  {showMaskOverlay ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  <span>{locale === 'zh_CN' ? '蒙版显示' : 'Overlay'}</span>
+                </button>
+              </div>
               <div className="space-y-1">
                 {toolButtons.map((tb) => (
                   <button
@@ -889,7 +1111,27 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                   />
                 </div>
               )}
+
+              {/* F03: Mask Feather & Expand/Contract controls */}
+              <div className="pt-2 border-t border-ag-border space-y-2.5">
+                <div>
+                  <div className="flex justify-between text-[11.5px] mb-1">
+                    <span className="text-ag-secondary">{locale === 'zh_CN' ? '边缘羽化' : 'Feather'}</span>
+                    <span className="text-white">{featherPx}px</span>
+                  </div>
+                  <RangeSlider min={0} max={48} value={featherPx} onChange={setFeatherPx} />
+                </div>
+                <div>
+                  <div className="flex justify-between text-[11.5px] mb-1">
+                    <span className="text-ag-secondary">{locale === 'zh_CN' ? '选区扩展 / 收缩' : 'Expand / Contract'}</span>
+                    <span className="text-white">{expandPx > 0 ? `+${expandPx}` : expandPx}px</span>
+                  </div>
+                  <RangeSlider min={-32} max={32} value={expandPx} onChange={setExpandPx} />
+                </div>
+              </div>
             </div>
+            </>
+            )}
           </div>
 
           {/* Interactive Canvas */}

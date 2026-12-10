@@ -2,7 +2,10 @@ import type {
   ApiEndpointConfig,
   AppSettings,
   AttachmentItem,
+  AuditLogEntry,
   ControlMode,
+  ExecutionCheckpoint,
+  GenerationRecord,
   GifDisassembleResult,
   ImageGenEvent,
   ImageGenerationParams,
@@ -10,8 +13,10 @@ import type {
   McpServerConfig,
   McpServerRuntimeState,
   McpTerminalShell,
+  NetworkAuditEntry,
   OfficeRenderResult,
   PythonRuntimeStatus,
+  SecretProtectionStatus,
   Session,
   StatsOverview,
   StatsRange,
@@ -68,11 +73,45 @@ export interface AritsiaBridge {
   }
 
   mcp: {
+    inspectMcpb?: (mcpbPath: string) => Promise<{
+      fileName: string
+      sha256: string
+      sizeBytes: number
+      name: string
+      displayName: string
+      description: string
+      command: string
+      args: string[]
+      envKeys: string[]
+      dangerousWarning?: string
+    }>
     importMcpb: (mcpbPath: string) => Promise<McpServerConfig>
     listStates: () => Promise<McpServerRuntimeState[]>
     testServer: (config: McpServerConfig) => Promise<McpServerRuntimeState>
     syncServers: (configs: McpServerConfig[]) => Promise<McpServerRuntimeState[]>
+    stopServer?: (serverId: string) => Promise<boolean>
     detectShells: () => Promise<McpTerminalShell[]>
+  }
+
+  security?: {
+    getSecretStatus: () => Promise<SecretProtectionStatus>
+    deleteProviderSecret: (providerId: string) => Promise<boolean>
+    listAuditLogs: (limit?: number) => Promise<AuditLogEntry[]>
+    verifyAuditChain: () => Promise<{ valid: boolean; checkedCount: number; brokenAtId?: string }>
+    clearAuditLogs: () => Promise<boolean>
+    exportAuditReport: (redactPaths?: boolean) => Promise<{
+      canceled: boolean
+      outputPath?: string
+      privacyFindings: Array<{ kind: string; count: number }>
+    }>
+    listNetworkAudit: (limit?: number) => Promise<NetworkAuditEntry[]>
+    clearNetworkAudit: () => Promise<boolean>
+    exportSafeConfig: () => Promise<{ canceled: boolean; outputPath?: string }>
+    importSafeConfig: () => Promise<{
+      canceled: boolean
+      importedProviders?: number
+      settings?: AppSettings
+    }>
   }
 
   agent: {
@@ -105,7 +144,7 @@ export interface AritsiaBridge {
     create: (input: { name?: string; folders: string[]; primaryFolder: string }) => Promise<Workspace>
     update: (
       id: string,
-      patch: { name?: string; folders?: string[]; primaryFolder?: string }
+      patch: Partial<Omit<Workspace, 'id' | 'createdAt'>>
     ) => Promise<Workspace>
     delete: (id: string) => Promise<boolean>
     scanFiles: (workspaceId: string) => Promise<WorkspaceFileEntry[]>
@@ -120,9 +159,28 @@ export interface AritsiaBridge {
 
   openai: {
     fetchModels: (
-      config: ApiEndpointConfig,
+      config: ApiEndpointConfig & { imageApiType?: string },
       fallbackBaseUrl?: string
     ) => Promise<{ all: string[]; textModels: string[]; imageModels: string[] }>
+
+    checkProviderHealth?: (
+      config: ApiEndpointConfig & { imageApiType?: string },
+      fallbackBaseUrl?: string,
+      expectedModel?: string
+    ) => Promise<{
+      ok: boolean
+      status:
+        | 'ok'
+        | 'invalid_format'
+        | 'invalid_key'
+        | 'insufficient_quota'
+        | 'model_mismatch'
+        | 'network_error'
+      latencyMs: number
+      modelCount: number
+      isLocalLoopback: boolean
+      message: string
+    }>
 
     sendText: (payload: {
       requestId: string
@@ -184,7 +242,16 @@ export interface AritsiaBridge {
       framePaths: string[]
       durations: number[]
       loop?: number
-    }) => Promise<{ outputPath: string; frameCount: number } | null>
+      outputFormat?: 'gif' | 'webp'
+      disposals?: number[]
+      replaceMap?: Record<number, string>
+    }) => Promise<{ outputPath: string; frameCount: number; format?: string } | null>
+
+    analyzeGifContinuity?: (payload: { framePaths: string[] }) => Promise<{
+      frameCount: number
+      averageDiff: number
+      anomalies: Array<{ fromIndex: number; toIndex: number; score: number }>
+    }>
 
     extractSelection: (payload: {
       workspaceId: string
@@ -192,6 +259,8 @@ export interface AritsiaBridge {
       sourceImagePath: string
       maskPngBase64: string
       cropToSelection: boolean
+      featherPx?: number
+      expandPx?: number
     }) => Promise<{
       extractedPath: string
       inpaintMaskPath: string
@@ -201,6 +270,39 @@ export interface AritsiaBridge {
       sourceHeight: number
       bbox: { left: number; top: number; right: number; bottom: number; width: number; height: number }
     }>
+
+    prepareOutpaint?: (payload: {
+      workspaceId: string
+      sessionId: string
+      sourceImagePath: string
+      padLeft: number
+      padTop: number
+      padRight: number
+      padBottom: number
+    }) => Promise<{
+      canvasPath: string
+      inpaintMaskPath: string
+      width: number
+      height: number
+      sourceWidth: number
+      sourceHeight: number
+      bbox: { left: number; top: number; right: number; bottom: number; width: number; height: number }
+    }>
+
+    renderPsdLayerThumb?: (payload: {
+      psdPath: string
+      layerId: string
+      maxSize?: number
+    }) => Promise<{ layerId: string; previewPath: string; width: number; height: number }>
+
+    listPsdBackups?: (payload: {
+      sourcePsdPath: string
+    }) => Promise<Array<{ path: string; name: string; mtimeMs: number; size: number }>>
+
+    restorePsdBackup?: (payload: {
+      backupPath: string
+      targetPsdPath: string
+    }) => Promise<{ ok: boolean; targetPath: string; preRestoreBackup?: string }>
 
     mergeToPsd: (payload: {
       workspaceId: string
@@ -214,12 +316,30 @@ export interface AritsiaBridge {
       targetWidth?: number
       targetHeight?: number
       opacity?: number
-    }) => Promise<{ canceled: boolean; outputPath?: string; layerName?: string }>
+      targetGroupId?: string
+      targetLayerId?: string
+      insertPosition?: 'top' | 'above_layer' | 'below_layer' | 'replace_layer' | 'clipping_mask'
+      blendMode?: string
+      clipping?: boolean
+      nameTemplate?: string
+      roleName?: string
+      partName?: string
+      expectedMtimeMs?: number
+      backupRetention?: number
+    }) => Promise<{
+      canceled: boolean
+      outputPath?: string
+      layerName?: string
+      backupPath?: string | null
+      mtimeMs?: number
+    }>
 
     exportPng: (payload: {
       workspaceId: string
       imagePath: string
       suggestedName?: string
+      model?: string
+      prompt?: string
     }) => Promise<{ canceled: boolean; outputPath?: string }>
 
     renderOfficeScreenshots: (payload: {
@@ -241,6 +361,101 @@ export interface AritsiaBridge {
       dataUrl: string
       suggestedName?: string
     }) => Promise<{ path: string }>
+  }
+
+  history?: {
+    list: (filter?: {
+      query?: string
+      workspaceId?: string
+      sessionId?: string
+      tag?: string
+      model?: string
+      limit?: number
+    }) => Promise<GenerationRecord[]>
+    add: (
+      record: Omit<GenerationRecord, 'id' | 'timestamp' | 'referenceImageHashes'> & {
+        referenceImagePaths?: string[]
+        referenceImageHashes?: string[]
+      }
+    ) => Promise<GenerationRecord>
+    updateTags: (id: string, tags: string[]) => Promise<GenerationRecord | null>
+    delete: (id: string) => Promise<boolean>
+    archiveBatch: (payload: {
+      workspaceId: string
+      project: string
+      role: string
+      version: string
+      template?: string
+      items: Array<{
+        imagePath: string
+        name?: string
+        size?: string
+        role?: string
+        version?: string
+      }>
+    }) => Promise<{ targetRoot: string; archived: Array<{ sourcePath: string; targetPath: string }> }>
+  }
+
+  cache?: {
+    getStats: () => Promise<{
+      cacheDir: string
+      totalBytes: number
+      fileCount: number
+      breakdown: {
+        psdLayersBytes: number
+        psdBackupsBytes: number
+        officeRendersBytes: number
+        otherBytes: number
+      }
+    }>
+    clear: (includeBackups?: boolean) => Promise<{ removedFiles: number; freedBytes: number }>
+    prune: (maxCacheMb?: number) => Promise<{ removedFiles: number; freedBytes: number }>
+  }
+
+  staging?: {
+    list: (sessionId?: string) => Promise<
+      Array<{
+        id: string
+        sessionId: string
+        targetPath: string
+        stagedPath: string
+        action: 'create' | 'modify'
+        summary: string
+        previewDiff?: string
+        createdAt: number
+      }>
+    >
+    commit: (id: string) => Promise<{ ok: boolean; targetPath?: string; error?: string }>
+    discard: (id: string) => Promise<boolean>
+    discardAll: (sessionId?: string) => Promise<number>
+  }
+
+  checkpoint?: {
+    list: (sessionId?: string) => Promise<ExecutionCheckpoint[]>
+    exportTrace: (payload: {
+      sessionId: string
+      format: 'json' | 'html'
+    }) => Promise<{ canceled: boolean; outputPath?: string }>
+  }
+
+  queue?: {
+    list: () => Promise<{
+      paused: boolean
+      tasks: Array<{
+        id: string
+        label: string
+        model: string
+        priority: number
+        status: 'queued' | 'running' | 'completed' | 'failed' | 'canceled'
+        createdAt: number
+        startedAt?: number
+        endedAt?: number
+        error?: string
+      }>
+    }>
+    pause: () => Promise<boolean>
+    resume: () => Promise<boolean>
+    cancel: (taskId: string) => Promise<boolean>
   }
 
   stats: {

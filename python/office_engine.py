@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from xml.etree import ElementTree as ET
 
 from PIL import Image, ImageDraw, ImageFont
+import security_limits
 
 try:
     import docx  # type: ignore
@@ -1611,6 +1612,9 @@ def inspect_office_doc(
     ext = Path(abs_path).suffix.lower()
     if ext not in OFFICE_EXTENSIONS:
         raise ValueError(f"Unsupported Office document extension: {ext}")
+    security_limits.validate_file_size(abs_path, security_limits.MAX_OFFICE_FILE_BYTES, "Office document")
+    if ext in (".docx", ".xlsx", ".pptx"):
+        security_limits.validate_zip_archive(abs_path)
 
     category = (
         "word"

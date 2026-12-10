@@ -31,7 +31,21 @@ import {
 import { StorageManager } from './storage'
 import { UsageStore } from './usage-store'
 import { PythonRuntimeManager } from './python-runtime'
-import { detectAvailableShells, McpClientManager, importMcpbBundle } from './mcp-manager'
+import {
+  detectAvailableShells,
+  McpClientManager,
+  importMcpbBundle,
+  inspectMcpbArchive
+} from './mcp-manager'
+import { AuditLogManager } from './audit-log'
+import { GenerationHistoryStore } from './history-store'
+import { CacheManager } from './cache-manager'
+import { StagingManager } from './staging-manager'
+import { CheckpointManager, buildRedactedTraceExport } from './checkpoint-manager'
+import { TaskQueueManager } from './task-queue'
+import { stripSecretsForExport } from './secret-store'
+import { assertAuthorizedSender, assertNonEmptyString } from './ipc-guard'
+import { resolveEffectiveImageConfig } from './openai-service'
 import { SubAgentManager } from './subagent-manager'
 import { resolveUserAsk } from './ask-registry'
 import {
@@ -41,6 +55,7 @@ import {
 } from './compaction'
 import { fetchVendorLogoPath } from './vendor-logos'
 import {
+  checkProviderHealth,
   fetchOpenAIModels,
   isLocalOnlyAttachment,
   resolveEffectiveTextConfig,
@@ -70,8 +85,23 @@ export function registerIpcHandlers(
   python: PythonRuntimeManager,
   mcpManager: McpClientManager,
   subAgentManager: SubAgentManager,
-  notifyUser: (title: string, body: string, onlyWhenUnfocused?: boolean) => void
+  notifyUser: (title: string, body: string, onlyWhenUnfocused?: boolean) => void,
+  auditLog?: AuditLogManager
 ): void {
+  const audit = auditLog || new AuditLogManager(() => storage.getAuditLogPath())
+  const historyStore = new GenerationHistoryStore(storage.getStorageRoot())
+  const cacheManager = new CacheManager(() => storage.getCacheDir())
+  const stagingManager = new StagingManager(() => path.join(storage.getCacheDir(), 'staging'))
+  const checkpointManager = new CheckpointManager(storage.getStorageRoot())
+  const taskQueue = new TaskQueueManager(storage.getSettings().maxConcurrentTasks || 3)
+
+  // F18: Automatic startup cache quota pruning (non-blocking)
+  try {
+    const maxCacheMb = storage.getSettings().maxCacheMb || 1024
+    cacheManager.pruneToQuota(maxCacheMb, false)
+  } catch {
+    // non-fatal
+  }
   // --- Window controls (frameless Antigravity chrome) ---
   ipcMain.handle('window:minimize', () => {
     getMainWindow()?.minimize()
@@ -116,12 +146,17 @@ export function registerIpcHandlers(
     if (patch.mcpServers !== undefined) {
       void mcpManager.syncServers(updated.mcpServers || [])
     }
+    if (typeof patch.maxConcurrentTasks === 'number') {
+      taskQueue.setMaxConcurrency(patch.maxConcurrentTasks)
+    }
     return updated
   })
 
   ipcMain.handle('settings:migrateStorage', async (_ev, newRoot: string) => {
     const updated = storage.migrateStorageRoot(newRoot)
     usageStore.reload()
+    historyStore.setStorageRoot(storage.getStorageRoot())
+    checkpointManager.setStorageRoot(storage.getStorageRoot())
     return updated
   })
 
@@ -144,6 +179,7 @@ export function registerIpcHandlers(
           name: 'Supported Art & Office Files',
           extensions: [
             'psd',
+            'psb',
             'png',
             'jpg',
             'jpeg',
@@ -155,12 +191,13 @@ export function registerIpcHandlers(
             'xls',
             'xlsx',
             'ppt',
-            'pptx'
+            'pptx',
+            'pdf'
           ]
         },
-        { name: 'Photoshop Document', extensions: ['psd'] },
+        { name: 'Photoshop Document (*.psd, *.psb)', extensions: ['psd', 'psb'] },
         { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'webp', 'gif'] },
-        { name: 'Office Documents', extensions: ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'] }
+        { name: 'Office & PDF Documents', extensions: ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pdf'] }
       ]
     })
     return res.canceled ? [] : res.filePaths
@@ -171,7 +208,7 @@ export function registerIpcHandlers(
     const res = await dialog.showOpenDialog(win ?? undefined!, {
       defaultPath,
       properties: ['openFile'],
-      filters: [{ name: 'Photoshop Document (*.psd)', extensions: ['psd'] }]
+      filters: [{ name: 'Photoshop Document (*.psd, *.psb)', extensions: ['psd', 'psb'] }]
     })
     return res.canceled ? null : res.filePaths[0] || null
   })
@@ -192,9 +229,156 @@ export function registerIpcHandlers(
     return await fetchVendorLogoPath(vendor, storage.getCacheDir())
   })
 
-  // --- MCP Integration Manager (Item #5) ---
-  ipcMain.handle('mcp:importMcpb', async (_ev, mcpbPath: string) => {
-    return importMcpbBundle(mcpbPath, storage.getStorageRoot())
+  // --- MCP Integration Manager (Item #5 & S07/S08) ---
+  ipcMain.handle('mcp:inspectMcpb', async (ev, mcpbPath: string) => {
+    assertAuthorizedSender(ev)
+    assertNonEmptyString(mcpbPath, 'mcpbPath')
+    return inspectMcpbArchive(mcpbPath)
+  })
+
+  ipcMain.handle('mcp:importMcpb', async (ev, mcpbPath: string) => {
+    assertAuthorizedSender(ev)
+    assertNonEmptyString(mcpbPath, 'mcpbPath')
+    const cfg = importMcpbBundle(mcpbPath, storage.getStorageRoot())
+    audit.append({
+      category: 'mcp_event',
+      action: 'import_mcpb',
+      target: cfg.name,
+      summary: `Imported .mcpb (${cfg.name}, sha256=${cfg.packageSha256?.slice(0, 12) || ''})`,
+      outcome: 'confirmed'
+    })
+    return cfg
+  })
+
+  ipcMain.handle('mcp:stopServer', (ev, serverId: string) => {
+    assertAuthorizedSender(ev)
+    assertNonEmptyString(serverId, 'serverId')
+    return mcpManager.stopServer(serverId)
+  })
+
+  // --- Security, Secrets, Audit Log & Non-Sensitive Config Export/Import (S01 / S13 / F12) ---
+  ipcMain.handle('security:getSecretStatus', (ev) => {
+    assertAuthorizedSender(ev)
+    return storage.getSecretProtectionStatus()
+  })
+
+  ipcMain.handle('security:deleteProviderSecret', (ev, providerId: string) => {
+    assertAuthorizedSender(ev)
+    assertNonEmptyString(providerId, 'providerId')
+    storage.deleteProviderSecret(providerId)
+    audit.append({
+      category: 'secret_access',
+      action: 'delete_provider_secret',
+      target: providerId,
+      summary: `Deleted stored secret for provider ${providerId}`,
+      outcome: 'allowed'
+    })
+    return true
+  })
+
+  ipcMain.handle('security:listAuditLogs', (ev, limit = 200) => {
+    assertAuthorizedSender(ev)
+    return audit.list(typeof limit === 'number' ? limit : 200)
+  })
+
+  ipcMain.handle('security:verifyAuditChain', (ev) => {
+    assertAuthorizedSender(ev)
+    return audit.verifyChain()
+  })
+
+  ipcMain.handle('security:clearAuditLogs', (ev) => {
+    assertAuthorizedSender(ev)
+    audit.clear()
+    return true
+  })
+
+  ipcMain.handle('security:exportAuditReport', async (ev, redactPaths = true) => {
+    assertAuthorizedSender(ev)
+    const report = audit.exportRedactedText(Boolean(redactPaths))
+    const win = getMainWindow()
+    const saveRes = await dialog.showSaveDialog(win ?? undefined!, {
+      defaultPath: path.join(storage.getStorageRoot(), `aritsia_audit_${Date.now()}.json`),
+      filters: [{ name: 'JSON Audit Report (*.json)', extensions: ['json'] }]
+    })
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { canceled: true, privacyFindings: report.privacyFindings }
+    }
+    fs.writeFileSync(saveRes.filePath, report.content, 'utf-8')
+    return {
+      canceled: false,
+      outputPath: saveRes.filePath,
+      privacyFindings: report.privacyFindings
+    }
+  })
+
+  ipcMain.handle('security:listNetworkAudit', (ev, limit = 100) => {
+    assertAuthorizedSender(ev)
+    return audit.listNetwork(typeof limit === 'number' ? limit : 100)
+  })
+
+  ipcMain.handle('security:clearNetworkAudit', (ev) => {
+    assertAuthorizedSender(ev)
+    audit.clearNetwork()
+    return true
+  })
+
+  ipcMain.handle('security:exportSafeConfig', async (ev) => {
+    assertAuthorizedSender(ev)
+    const stripped = stripSecretsForExport(storage.getSettings())
+    const win = getMainWindow()
+    const saveRes = await dialog.showSaveDialog(win ?? undefined!, {
+      defaultPath: path.join(storage.getStorageRoot(), `aritsia_config_no_keys_${Date.now()}.json`),
+      filters: [{ name: 'Aritsia Config (*.json)', extensions: ['json'] }]
+    })
+    if (saveRes.canceled || !saveRes.filePath) return { canceled: true }
+    fs.writeFileSync(saveRes.filePath, JSON.stringify(stripped, null, 2), 'utf-8')
+    return { canceled: false, outputPath: saveRes.filePath }
+  })
+
+  ipcMain.handle('security:importSafeConfig', async (ev) => {
+    assertAuthorizedSender(ev)
+    const win = getMainWindow()
+    const pick = await dialog.showOpenDialog(win ?? undefined!, {
+      properties: ['openFile'],
+      filters: [{ name: 'Aritsia Config (*.json)', extensions: ['json'] }]
+    })
+    if (pick.canceled || !pick.filePaths[0]) return { canceled: true }
+    const raw = JSON.parse(fs.readFileSync(pick.filePaths[0], 'utf-8')) as Record<string, unknown>
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.providers)) {
+      throw new Error('Invalid config schema: expected a JSON file with a "providers" array.')
+    }
+    const existing = storage.getSettings()
+    const existingById = new Map((existing.providers || []).map((p) => [p.id, p]))
+    const importedProviders = (raw.providers as Array<Record<string, unknown>>)
+      .filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string')
+      .map((p) => {
+        const prev = existingById.get(String(p.id))
+        return {
+          id: String(p.id),
+          name: String(p.name),
+          // Preserve existing local API key if same provider ID already exists; never overwrite with blank
+          apiKey: prev?.apiKey || '',
+          useCustomBaseUrl: Boolean(p.useCustomBaseUrl),
+          customBaseUrl: typeof p.customBaseUrl === 'string' ? p.customBaseUrl : '',
+          textApiType: (p.textApiType === 'chat_completions' ? 'chat_completions' : 'responses') as 'responses' | 'chat_completions',
+          imageApiType: (typeof p.imageApiType === 'string' ? p.imageApiType : 'images') as AppSettings['imageApi']['apiType'],
+          enableTextModels: p.enableTextModels !== false,
+          enableImageModels: p.enableImageModels !== false,
+          models: Array.isArray(p.models) ? (p.models as AppSettings['providers'][number]['models']) : []
+        }
+      })
+    const mergedMap = new Map(existingById)
+    for (const ip of importedProviders) mergedMap.set(ip.id, ip)
+    const updated = storage.updateSettings({
+      providers: Array.from(mergedMap.values()),
+      modelProfiles: {
+        ...(existing.modelProfiles || {}),
+        ...((raw.modelProfiles && typeof raw.modelProfiles === 'object'
+          ? raw.modelProfiles
+          : {}) as AppSettings['modelProfiles'])
+      }
+    })
+    return { canceled: false, importedProviders: importedProviders.length, settings: updated }
   })
 
   ipcMain.handle('mcp:listStates', () => {
@@ -252,7 +436,8 @@ export function registerIpcHandlers(
       const outcome = await runContextCompaction({
         endpoint,
         model: payload.model,
-        items: payload.items
+        items: payload.items,
+        strategy: settings.compactionStrategy
       })
       const endAt = Date.now()
       if (outcome) {
@@ -297,7 +482,7 @@ export function registerIpcHandlers(
 
   ipcMain.handle(
     'workspace:update',
-    (_ev, id: string, patch: { name?: string; folders?: string[]; primaryFolder?: string }) => {
+    (_ev, id: string, patch: Partial<Omit<import('@shared/types').Workspace, 'id' | 'createdAt'>>) => {
       return storage.updateWorkspace(id, patch)
     }
   )
@@ -330,16 +515,28 @@ export function registerIpcHandlers(
     return true
   })
 
-  // --- OpenAI & Multi-Provider Models ---
+  // --- OpenAI & Multi-Provider Models & Health Check (F12) ---
   ipcMain.handle(
     'openai:fetchModels',
-    async (_ev, config: ApiEndpointConfig, fallbackBaseUrl?: string) => {
+    async (_ev, config: ApiEndpointConfig & { imageApiType?: string }, fallbackBaseUrl?: string) => {
       const { all } = await fetchOpenAIModels(config, fallbackBaseUrl)
       return {
         all,
         textModels: filterTextModels(all),
         imageModels: filterImageModels(all)
       }
+    }
+  )
+
+  ipcMain.handle(
+    'openai:checkProviderHealth',
+    async (
+      _ev,
+      config: ApiEndpointConfig & { imageApiType?: string },
+      fallbackBaseUrl?: string,
+      expectedModel?: string
+    ) => {
+      return await checkProviderHealth(config, fallbackBaseUrl, expectedModel)
     }
   )
 
@@ -419,6 +616,7 @@ export function registerIpcHandlers(
             endpoint: resolveEffectiveTextConfig(settings, payload.providerId),
             model: payload.model,
             items: effectiveHistory,
+            strategy: settings.compactionStrategy,
             signal: controller.signal
           })
           if (cmpOutcome) {
@@ -500,7 +698,33 @@ export function registerIpcHandlers(
         notifyUser: (title, body) => notifyUser(title, body, false),
         onTrace,
         emitText: emit,
-        generatedCountThisTurn: 0
+        auditLog: audit,
+        generatedCountThisTurn: 0,
+        toolCallsThisTurn: 0
+      }
+
+      // F13: Compose workspace-level instructions (systemPrompt + artStyleGuide + glossary)
+      const wsPromptParts = [
+        ws?.systemPrompt?.trim(),
+        ws?.artStyleGuide?.trim() ? `Workspace Art Style Guide:\n${ws.artStyleGuide.trim()}` : '',
+        ws?.glossary?.trim() ? `Workspace Glossary:\n${ws.glossary.trim()}` : ''
+      ].filter(Boolean)
+      const wsSystemPrompt = wsPromptParts.length > 0 ? wsPromptParts.join('\n\n') : undefined
+
+      // S13: Record Network Privacy Audit entry (verifying raw PSD is never uploaded)
+      const textCfg = resolveEffectiveTextConfig(settings, payload.providerId)
+      const lastUserForAudit = [...effectiveHistory].reverse().find((it) => it.role === 'user')
+      const sentAttKinds = (lastUserForAudit?.attachments || [])
+        .filter((a) => !isLocalOnlyAttachment(a))
+        .map((a) => a.kind)
+      const textProviderName =
+        (settings.providers || []).find((p) => p.id === (payload.providerId || settings.defaultTextProviderId))?.name ||
+        'Default'
+      let textHost = 'api.openai.com'
+      try {
+        textHost = new URL(textCfg.baseUrl).host
+      } catch {
+        // fallback
       }
 
       try {
@@ -515,6 +739,9 @@ export function registerIpcHandlers(
           reasoningEffort: payload.reasoningEffort,
           controlMode,
           allowSubAgents: true,
+          systemPromptOverride: wsSystemPrompt
+            ? `${wsSystemPrompt}\n\n(You are Aritsia, a professional digital art & game art AI assistant.)`
+            : undefined,
           activeGoal: payload.activeGoal ?? null,
           mcpTools,
           history: effectiveHistory,
@@ -526,6 +753,16 @@ export function registerIpcHandlers(
             controlMode === 'read_only'
               ? undefined
               : (callId, name, rawArgs) => executeSafeAgentTool(callId, name, rawArgs, toolCtx)
+        })
+
+        audit.recordNetwork({
+          kind: 'text',
+          providerName: textProviderName,
+          endpointHost: textHost,
+          model: payload.model,
+          attachmentKinds: sentAttKinds,
+          estimatedBytes: Math.round((outcome.usage.inputTokens || 100) * 4),
+          status: 'ok'
         })
 
         usageStore.record({
@@ -553,6 +790,19 @@ export function registerIpcHandlers(
           usage: outcome.usage,
           tokensPerSecond: outcome.usage.tokensPerSecond
         })
+
+        // F16: Record execution checkpoint for replay / session audit
+        try {
+          checkpointManager.record({
+            sessionId: payload.sessionId,
+            agentId: activeAgentId,
+            stepIndex: effectiveHistory.length,
+            status: 'completed',
+            summary: `Text turn (${payload.model}): ${(outcome.text || '').replace(/\s+/g, ' ').slice(0, 140)}`
+          })
+        } catch {
+          // non-fatal
+        }
 
         // Item #17: System notification on task completion (when app is in background/unfocused)
         notifyUser(
@@ -692,6 +942,24 @@ export function registerIpcHandlers(
           }
         }
 
+        const imgCfg = resolveEffectiveImageConfig(settings, payload.providerId)
+        const imgProviderName =
+          (settings.providers || []).find((p) => p.id === (payload.providerId || settings.defaultImageProviderId))?.name ||
+          'Default'
+        let imgHost = 'api.openai.com'
+        try {
+          imgHost = new URL(imgCfg.baseUrl).host
+        } catch {
+          // fallback
+        }
+        const sentImgBytes = normalizedAttachments.reduce((acc, att) => {
+          try {
+            return acc + (att.path && fs.existsSync(att.path) ? fs.statSync(att.path).size : 0)
+          } catch {
+            return acc
+          }
+        }, Buffer.byteLength(payload.params.prompt || '', 'utf-8'))
+
         const images = await runImageGenerationWithRetry({
           requestId: payload.requestId,
           sessionId: payload.sessionId,
@@ -702,6 +970,16 @@ export function registerIpcHandlers(
           generatedDir,
           signal: controller.signal,
           emit
+        })
+
+        audit.recordNetwork({
+          kind: 'image',
+          providerName: imgProviderName,
+          endpointHost: imgHost,
+          model: payload.params.model,
+          attachmentKinds: normalizedAttachments.map((a) => a.kind),
+          estimatedBytes: sentImgBytes,
+          status: 'ok'
         })
 
         for (const img of images) {
@@ -725,6 +1003,34 @@ export function registerIpcHandlers(
           imageCount: images.length,
           durationMs: Date.now() - startedAt
         })
+
+        // F05: Persist generation record for searchable history & A/B reproducibility
+        try {
+          const refPaths = normalizedAttachments
+            .map((a) => a.selection?.extractedPath || a.path)
+            .filter(Boolean)
+          const maskAtt = normalizedAttachments.find((a) => a.selection?.inpaintMaskPath)
+          historyStore.add({
+            sessionId: payload.sessionId,
+            workspaceId: payload.workspaceId,
+            providerId: payload.providerId,
+            model: payload.params.model,
+            prompt: payload.params.prompt,
+            negativePrompt: payload.params.negativePrompt,
+            size: payload.params.size,
+            quality: payload.params.quality,
+            background: payload.params.background,
+            seed: payload.params.seed,
+            requestId: payload.requestId,
+            maskPath: maskAtt?.selection?.inpaintMaskPath,
+            parentImagePath: refPaths[0],
+            referenceImagePaths: refPaths,
+            outputPaths: images.map((i) => i.path),
+            tags: []
+          })
+        } catch {
+          // non-fatal
+        }
 
         emit({
           requestId: payload.requestId,
@@ -795,10 +1101,11 @@ export function registerIpcHandlers(
       const name = path.basename(absPath)
       const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
 
-      if (ext === '.psd') {
+      if (ext === '.psd' || ext === '.psb') {
         const psdInfo = await python.call<PsdInspectResult>('inspect_psd', {
           psd_path: absPath,
-          thumb_dir: storage.getCacheDir()
+          thumb_dir: storage.getCacheDir(),
+          lazy_preview: ext === '.psb'
         })
         return {
           id,
@@ -812,6 +1119,29 @@ export function registerIpcHandlers(
           psdInfo,
           selectedLayerIds: [],
           psdApplyStyles: storage.getSettings().applyPsdStylesByDefault
+        }
+      }
+
+      if (ext === '.pdf') {
+        const stat = fs.existsSync(absPath) ? fs.statSync(absPath) : null
+        const officeInfo: OfficeDocInfo = {
+          path: absPath,
+          name,
+          format: 'pdf',
+          category: 'pdf',
+          legacy: false,
+          pageCount: 1,
+          summaryText: `PDF Document (${name}, ${stat ? Math.round(stat.size / 1024) : 0} KB) — Open in Document Studio to view pages, extract text, or capture screenshots.`,
+          previewPath: null
+        }
+        return {
+          id,
+          kind: 'office',
+          name,
+          path: absPath,
+          sourcePath: absPath,
+          mimeType: 'application/pdf',
+          officeInfo
         }
       }
 
@@ -937,20 +1267,47 @@ export function registerIpcHandlers(
     'art:reassembleGif',
     async (
       _ev,
-      payload: { workspaceId: string; framePaths: string[]; durations: number[]; loop?: number }
+      payload: {
+        workspaceId: string
+        framePaths: string[]
+        durations: number[]
+        loop?: number
+        outputFormat?: 'gif' | 'webp'
+        disposals?: number[]
+        replaceMap?: Record<number, string>
+      }
     ) => {
       const ws = storage.getWorkspace(payload.workspaceId)
       const win = getMainWindow()
+      const fmt = payload.outputFormat === 'webp' ? 'webp' : 'gif'
       const res = await dialog.showSaveDialog(win ?? undefined!, {
-        defaultPath: path.join(ws?.primaryFolder || storage.getStorageRoot(), `edited_${Date.now()}.gif`),
-        filters: [{ name: 'Animated GIF (*.gif)', extensions: ['gif'] }]
+        defaultPath: path.join(
+          ws?.primaryFolder || storage.getStorageRoot(),
+          `edited_${Date.now()}.${fmt}`
+        ),
+        filters:
+          fmt === 'webp'
+            ? [{ name: 'Animated WebP (*.webp)', extensions: ['webp'] }]
+            : [{ name: 'Animated GIF (*.gif)', extensions: ['gif'] }]
       })
       if (res.canceled || !res.filePath) return null
       return await python.call('reassemble_gif', {
         frame_paths: payload.framePaths,
         durations: payload.durations,
         output_path: res.filePath,
-        loop: payload.loop ?? 0
+        loop: payload.loop ?? 0,
+        output_format: fmt,
+        disposals: payload.disposals ?? null,
+        replace_map: payload.replaceMap ?? null
+      })
+    }
+  )
+
+  ipcMain.handle(
+    'art:analyzeGifContinuity',
+    async (_ev, payload: { framePaths: string[] }) => {
+      return await python.call('analyze_gif_continuity', {
+        frame_paths: payload.framePaths
       })
     }
   )
@@ -965,6 +1322,8 @@ export function registerIpcHandlers(
         sourceImagePath: string
         maskPngBase64: string
         cropToSelection: boolean
+        featherPx?: number
+        expandPx?: number
       }
     ) => {
       const ws = storage.getWorkspace(payload.workspaceId)
@@ -975,8 +1334,80 @@ export function registerIpcHandlers(
         source_image_path: payload.sourceImagePath,
         mask_png_base64: payload.maskPngBase64,
         output_dir: outDir,
-        crop_to_selection: payload.cropToSelection
+        crop_to_selection: payload.cropToSelection,
+        feather_px: payload.featherPx ?? 0,
+        expand_px: payload.expandPx ?? 0
       })
+    }
+  )
+
+  ipcMain.handle(
+    'art:prepareOutpaint',
+    async (
+      _ev,
+      payload: {
+        workspaceId: string
+        sessionId: string
+        sourceImagePath: string
+        padLeft: number
+        padTop: number
+        padRight: number
+        padBottom: number
+      }
+    ) => {
+      const ws = storage.getWorkspace(payload.workspaceId)
+      const sess = storage.getSession(payload.sessionId)
+      const outDir =
+        ws && sess ? storage.getSessionAssetsDir(ws, sess) : storage.getCacheDir()
+      return await python.call('prepare_outpaint_canvas', {
+        source_image_path: payload.sourceImagePath,
+        pad_left: payload.padLeft,
+        pad_top: payload.padTop,
+        pad_right: payload.padRight,
+        pad_bottom: payload.padBottom,
+        output_dir: outDir
+      })
+    }
+  )
+
+  ipcMain.handle(
+    'art:renderPsdLayerThumb',
+    async (_ev, payload: { psdPath: string; layerId: string; maxSize?: number }) => {
+      return await python.call('render_psd_layer_thumb', {
+        psd_path: payload.psdPath,
+        layer_id: payload.layerId,
+        thumb_dir: storage.getCacheDir(),
+        max_size: payload.maxSize ?? 320
+      })
+    }
+  )
+
+  ipcMain.handle('art:listPsdBackups', async (_ev, payload: { sourcePsdPath: string }) => {
+    const backupDir = path.join(storage.getCacheDir(), 'psd_backups')
+    return await python.call('list_psd_backups', {
+      source_psd_path: payload.sourcePsdPath,
+      backup_dir: backupDir
+    })
+  })
+
+  ipcMain.handle(
+    'art:restorePsdBackup',
+    async (ev, payload: { backupPath: string; targetPsdPath: string }) => {
+      assertAuthorizedSender(ev)
+      const backupDir = path.join(storage.getCacheDir(), 'psd_backups')
+      const res = await python.call<Record<string, unknown>>('restore_psd_backup', {
+        backup_path: payload.backupPath,
+        target_psd_path: payload.targetPsdPath,
+        backup_dir: backupDir
+      })
+      audit.append({
+        category: 'rollback',
+        action: 'restore_psd_backup',
+        target: payload.targetPsdPath,
+        summary: `Restored PSD backup ${path.basename(payload.backupPath)} -> ${path.basename(payload.targetPsdPath)}`,
+        outcome: 'confirmed'
+      })
+      return res
     }
   )
 
@@ -997,9 +1428,20 @@ export function registerIpcHandlers(
         targetWidth?: number
         targetHeight?: number
         opacity?: number
+        targetGroupId?: string
+        targetLayerId?: string
+        insertPosition?: 'top' | 'above_layer' | 'below_layer' | 'replace_layer' | 'clipping_mask'
+        blendMode?: string
+        clipping?: boolean
+        nameTemplate?: string
+        roleName?: string
+        partName?: string
+        expectedMtimeMs?: number
+        backupRetention?: number
       }
     ) => {
       const ws = storage.getWorkspace(payload.workspaceId)
+      const settings = storage.getSettings()
       let targetPsdPath = payload.sourcePsdPath
 
       if (payload.mode === 'save_as') {
@@ -1016,6 +1458,7 @@ export function registerIpcHandlers(
         targetPsdPath = saveRes.filePath
       }
 
+      const backupDir = path.join(storage.getCacheDir(), 'psd_backups')
       const result = await python.call<Record<string, unknown>>('merge_image_into_psd', {
         source_psd_path: payload.sourcePsdPath,
         image_path: payload.imagePath,
@@ -1027,7 +1470,26 @@ export function registerIpcHandlers(
         offset_y: payload.offsetY ?? 0,
         target_width: payload.targetWidth ?? null,
         target_height: payload.targetHeight ?? null,
-        opacity: payload.opacity ?? 255
+        opacity: payload.opacity ?? 255,
+        target_group_id: payload.targetGroupId || null,
+        target_layer_id: payload.targetLayerId || null,
+        insert_position: payload.insertPosition || 'top',
+        blend_mode: payload.blendMode || 'normal',
+        clipping: Boolean(payload.clipping),
+        name_template: payload.nameTemplate || null,
+        role_name: payload.roleName || null,
+        part_name: payload.partName || null,
+        expected_mtime_ms: payload.expectedMtimeMs ?? null,
+        backup_dir: backupDir,
+        backup_retention: payload.backupRetention ?? settings.psdBackupRetention ?? 5
+      })
+
+      audit.append({
+        category: 'psd_write',
+        action: `merge_${payload.mode}`,
+        target: targetPsdPath,
+        summary: `Merged layer "${String(result.layerName || payload.layerName)}" (${payload.insertPosition || 'top'}) into ${path.basename(targetPsdPath)}`,
+        outcome: 'allowed'
       })
 
       return { canceled: false, ...result }
@@ -1038,9 +1500,16 @@ export function registerIpcHandlers(
     'art:exportPng',
     async (
       _ev,
-      payload: { workspaceId: string; imagePath: string; suggestedName?: string }
+      payload: {
+        workspaceId: string
+        imagePath: string
+        suggestedName?: string
+        model?: string
+        prompt?: string
+      }
     ) => {
       const ws = storage.getWorkspace(payload.workspaceId)
+      const settings = storage.getSettings()
       const win = getMainWindow()
       const defaultDir = ws?.primaryFolder || storage.getStorageRoot()
       const defaultName = payload.suggestedName || `aritsia_${Date.now()}.png`
@@ -1055,6 +1524,21 @@ export function registerIpcHandlers(
       }
 
       fs.mkdirSync(path.dirname(saveRes.filePath), { recursive: true })
+      if (settings.embedAiProvenanceMetadata || settings.watermarkExportedImages) {
+        try {
+          await python.call('apply_ai_provenance_png', {
+            source_path: payload.imagePath,
+            output_path: saveRes.filePath,
+            model: payload.model || 'AI',
+            prompt_summary: (payload.prompt || '').slice(0, 240),
+            add_watermark: Boolean(settings.watermarkExportedImages),
+            watermark_text: 'AI Generated · Aritsia'
+          })
+          return { canceled: false, outputPath: saveRes.filePath }
+        } catch {
+          // Fallback to direct copy
+        }
+      }
       fs.copyFileSync(payload.imagePath, saveRes.filePath)
       return { canceled: false, outputPath: saveRes.filePath }
     }
@@ -1126,6 +1610,156 @@ export function registerIpcHandlers(
       return { path: outPath }
     }
   )
+
+  // --- Generation History & Batch Archiver (F05 / F06) ---
+  ipcMain.handle('history:list', (_ev, filter) => historyStore.list(filter))
+
+  ipcMain.handle('history:add', (_ev, record) => historyStore.add(record))
+
+  ipcMain.handle('history:updateTags', (_ev, id: string, tags: string[]) =>
+    historyStore.updateTags(id, tags)
+  )
+
+  ipcMain.handle('history:delete', (_ev, id: string) => historyStore.delete(id))
+
+  ipcMain.handle(
+    'history:archiveBatch',
+    (
+      ev,
+      payload: {
+        workspaceId: string
+        project: string
+        role: string
+        version: string
+        template?: string
+        items: Array<{
+          imagePath: string
+          name?: string
+          size?: string
+          role?: string
+          version?: string
+        }>
+      }
+    ) => {
+      assertAuthorizedSender(ev)
+      const ws = storage.getWorkspace(payload.workspaceId)
+      const primaryFolder = ws?.primaryFolder || storage.getStorageRoot()
+      return historyStore.archiveBatchAssets({
+        workspacePrimaryFolder: primaryFolder,
+        project: payload.project,
+        role: payload.role,
+        version: payload.version,
+        template: payload.template,
+        items: payload.items
+      })
+    }
+  )
+
+  // --- Cache Lifecycle Manager (F18) ---
+  ipcMain.handle('cache:getStats', (ev) => {
+    assertAuthorizedSender(ev)
+    return cacheManager.getStats()
+  })
+
+  ipcMain.handle('cache:clear', (ev, includeBackups = false) => {
+    assertAuthorizedSender(ev)
+    return cacheManager.clear(Boolean(includeBackups))
+  })
+
+  ipcMain.handle('cache:prune', (ev, maxCacheMb?: number) => {
+    assertAuthorizedSender(ev)
+    const limit = typeof maxCacheMb === 'number' ? maxCacheMb : storage.getSettings().maxCacheMb || 1024
+    return cacheManager.pruneToQuota(limit, false)
+  })
+
+  // --- Two-Phase Workspace Write Staging (F15) ---
+  ipcMain.handle('staging:list', (ev, sessionId?: string) => {
+    assertAuthorizedSender(ev)
+    return stagingManager.list(sessionId)
+  })
+
+  ipcMain.handle('staging:commit', (ev, id: string) => {
+    assertAuthorizedSender(ev)
+    const res = stagingManager.commit(id)
+    if (res.ok && res.targetPath) {
+      audit.append({
+        category: 'tool_call',
+        action: 'staging_commit',
+        target: res.targetPath,
+        summary: `Committed staged write to ${path.basename(res.targetPath)}`,
+        outcome: 'confirmed'
+      })
+    }
+    return res
+  })
+
+  ipcMain.handle('staging:discard', (ev, id: string) => {
+    assertAuthorizedSender(ev)
+    return stagingManager.discard(id)
+  })
+
+  ipcMain.handle('staging:discardAll', (ev, sessionId?: string) => {
+    assertAuthorizedSender(ev)
+    return stagingManager.discardAll(sessionId)
+  })
+
+  // --- Checkpoints & Redacted Trace Export (F16) ---
+  ipcMain.handle('checkpoint:list', (ev, sessionId?: string) => {
+    assertAuthorizedSender(ev)
+    return checkpointManager.list(sessionId)
+  })
+
+  ipcMain.handle(
+    'checkpoint:exportTrace',
+    async (ev, payload: { sessionId: string; format: 'json' | 'html' }) => {
+      assertAuthorizedSender(ev)
+      const sess = storage.getSession(payload.sessionId)
+      if (!sess) return { canceled: true }
+      const content = buildRedactedTraceExport({
+        sessionTitle: sess.title,
+        sessionId: sess.id,
+        events: sess.traceEvents || [],
+        format: payload.format
+      })
+      const ext = payload.format === 'html' ? 'html' : 'json'
+      const win = getMainWindow()
+      const saveRes = await dialog.showSaveDialog(win ?? undefined!, {
+        defaultPath: path.join(storage.getStorageRoot(), `aritsia_trace_${Date.now()}.${ext}`),
+        filters: [
+          {
+            name: payload.format === 'html' ? 'HTML Report (*.html)' : 'JSON Trace (*.json)',
+            extensions: [ext]
+          }
+        ]
+      })
+      if (saveRes.canceled || !saveRes.filePath) return { canceled: true }
+      fs.writeFileSync(saveRes.filePath, content, 'utf-8')
+      return { canceled: false, outputPath: saveRes.filePath }
+    }
+  )
+
+  // --- Unified Task Queue Controls (F10) ---
+  ipcMain.handle('queue:list', (ev) => {
+    assertAuthorizedSender(ev)
+    return { paused: taskQueue.isPaused(), tasks: taskQueue.listTasks() }
+  })
+
+  ipcMain.handle('queue:pause', (ev) => {
+    assertAuthorizedSender(ev)
+    taskQueue.pause()
+    return true
+  })
+
+  ipcMain.handle('queue:resume', (ev) => {
+    assertAuthorizedSender(ev)
+    taskQueue.resume()
+    return true
+  })
+
+  ipcMain.handle('queue:cancel', (ev, taskId: string) => {
+    assertAuthorizedSender(ev)
+    return taskQueue.cancel(taskId)
+  })
 
   // --- Usage Statistics ---
   ipcMain.handle('stats:getOverview', (_ev, range: StatsRange) => {

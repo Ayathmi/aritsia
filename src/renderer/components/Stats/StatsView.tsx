@@ -15,17 +15,62 @@ import {
   Image as ImageIcon,
   Layers,
   CheckCircle2,
-  RefreshCw
+  RefreshCw,
+  Download,
+  DollarSign
 } from 'lucide-react'
 import type { StatsOverview, StatsRange } from '@shared/types'
+import { estimateModelCost } from '@shared/model-capabilities'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 
 export const StatsView: React.FC = () => {
-  const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
+  const settings = useAppStore((s) => s.settings)
+  const locale = settings?.locale ?? 'zh_CN'
+  const showToast = useAppStore((s) => s.showToast)
   const [range, setRange] = useState<StatsRange>('1h')
   const [data, setData] = useState<StatsOverview | null>(null)
   const [loading, setLoading] = useState(false)
+
+  // F10: Estimate cumulative cost across configured default model pricing
+  const defaultTextPricing = settings?.modelProfiles?.[settings.defaultTextModel || '']?.pricing
+  const defaultImgPricing = settings?.modelProfiles?.[settings.defaultImageModel || '']?.pricing
+  const estTextCost = estimateModelCost({
+    inputTokens: data?.totals.cumulativeInputTokens || 0,
+    outputTokens: data?.totals.cumulativeOutputTokens || 0,
+    pricing: defaultTextPricing
+  })
+  const estImgCost = estimateModelCost({
+    imageCount: data?.totals.totalImagesObtained || 0,
+    pricing: defaultImgPricing
+  })
+  const totalEstCost = Number((estTextCost.amount + estImgCost.amount).toFixed(4))
+
+  const handleExportCsv = () => {
+    if (!data) return
+    const rows = [
+      ['Timestamp', 'Label', 'TextTokens', 'OutputSpeed_tok_s', 'ImageRequests', 'ImagesObtained', 'ImageSuccessRate_%'].join(','),
+      ...data.series.map((p) =>
+        [
+          new Date(p.timestamp).toISOString(),
+          `"${p.label}"`,
+          p.textTokens,
+          p.textOutputSpeed,
+          p.imageRequests,
+          p.imagesObtained,
+          p.imageSuccessRate
+        ].join(',')
+      )
+    ]
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `aritsia_stats_${range}_${Date.now()}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+    showToast(locale === 'zh_CN' ? '已导出统计报表 CSV' : 'Exported statistics CSV')
+  }
 
   const load = async (r: StatsRange) => {
     setLoading(true)
@@ -116,6 +161,15 @@ export const StatsView: React.FC = () => {
             </div>
 
             <button
+              onClick={handleExportCsv}
+              disabled={!data}
+              className="px-3 py-1.5 rounded-full bg-ag-surface border border-ag-border text-[12px] text-ag-secondary hover:text-white hover:bg-white/[0.06] flex items-center gap-1.5 transition disabled:opacity-40"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>CSV</span>
+            </button>
+
+            <button
               onClick={() => load(range)}
               className="p-2 rounded-full bg-ag-surface border border-ag-border text-ag-secondary hover:text-white hover:bg-white/[0.06] transition"
             >
@@ -124,8 +178,8 @@ export const StatsView: React.FC = () => {
           </div>
         </div>
 
-        {/* Clean single-layer KPI Cards (Item #2) */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3.5">
+        {/* Clean single-layer KPI Cards (Item #2 + F10 Cost Estimation) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3.5">
           <div className="p-4 rounded-xl bg-[#111216] border border-white/[0.08]">
             <div className="flex items-center justify-between text-ag-muted text-[12px] mb-2">
               <span>{t(locale, 'kpiTotalTokens')}</span>
@@ -181,6 +235,26 @@ export const StatsView: React.FC = () => {
             </div>
             <div className="text-[22px] font-medium text-white tabular-nums">
               {data?.totals.imageSuccessRate || 0}%
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-[#111216] border border-white/[0.08]">
+            <div className="flex items-center justify-between text-ag-muted text-[12px] mb-2">
+              <span>{locale === 'zh_CN' ? '估算费用' : 'Est. Cost'}</span>
+              <DollarSign className="w-4 h-4 text-sky-400" />
+            </div>
+            <div className="text-[22px] font-medium text-white tabular-nums">
+              {estTextCost.currency === 'CNY' ? '¥' : '$'}
+              {totalEstCost.toFixed(3)}
+            </div>
+            <div className="text-[11px] text-ag-muted mt-1">
+              {defaultTextPricing || defaultImgPricing
+                ? locale === 'zh_CN'
+                  ? '基于模型单价配置'
+                  : 'From model pricing'
+                : locale === 'zh_CN'
+                  ? '可在模型设置配单价'
+                  : 'Set price in Model Profile'}
             </div>
           </div>
         </div>

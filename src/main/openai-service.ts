@@ -39,6 +39,13 @@ import {
 } from '@shared/image-response'
 import { estimateTimelineTokens, pruneHistoryForPrompt } from './compaction'
 import { withAutoRetry } from './retry'
+import {
+  redactSensitiveText,
+  UNTRUSTED_CONTENT_SYSTEM_RULE,
+  validateEndpointBaseUrl,
+  wrapUntrustedContent
+} from '@shared/security'
+import { downgradeUnsupportedImageParams } from '@shared/model-capabilities'
 
 function guessMimeType(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase()
@@ -61,11 +68,11 @@ async function parseErrorResponse(res: Response): Promise<string> {
   if (!text) return `HTTP ${res.status} ${res.statusText}`
   try {
     const json = JSON.parse(text)
-    if (json?.error?.message) return `${res.status}: ${json.error.message}`
+    if (json?.error?.message) return redactSensitiveText(`${res.status}: ${json.error.message}`)
   } catch {
     // raw text
   }
-  return `HTTP ${res.status}: ${text.slice(0, 400)}`
+  return redactSensitiveText(`HTTP ${res.status}: ${text.slice(0, 400)}`)
 }
 
 async function* iterateSseEvents(
@@ -112,22 +119,190 @@ export interface FetchModelsResult {
   all: string[]
 }
 
+export interface ProviderHealthCheckResult {
+  ok: boolean
+  status:
+    | 'ok'
+    | 'invalid_format'
+    | 'invalid_key'
+    | 'insufficient_quota'
+    | 'model_mismatch'
+    | 'network_error'
+  latencyMs: number
+  modelCount: number
+  isLocalLoopback: boolean
+  message: string
+}
+
+/**
+ * F12: Lightweight provider & API key health check distinguishing format error,
+ * invalid key, insufficient quota, model mismatch, and network errors.
+ */
+export async function checkProviderHealth(
+  config: ApiEndpointConfig & { imageApiType?: string },
+  fallbackBaseUrl: string = OFFICIAL_OPENAI_BASE_URL,
+  expectedModel?: string
+): Promise<ProviderHealthCheckResult> {
+  const started = Date.now()
+  const baseUrl = normalizeBaseUrl(config.useCustomBaseUrl, config.customBaseUrl, fallbackBaseUrl)
+  const urlCheck = validateEndpointBaseUrl(baseUrl)
+  if (!urlCheck.ok) {
+    return {
+      ok: false,
+      status: 'invalid_format',
+      latencyMs: Date.now() - started,
+      modelCount: 0,
+      isLocalLoopback: false,
+      message: urlCheck.error || 'Invalid Base URL'
+    }
+  }
+  const key = (config.apiKey || '').trim()
+  const isLocalEngine =
+    config.imageApiType === 'comfyui' ||
+    config.imageApiType === 'sd_webui' ||
+    urlCheck.isLocalLoopback
+  if (!key && !isLocalEngine) {
+    return {
+      ok: false,
+      status: 'invalid_format',
+      latencyMs: Date.now() - started,
+      modelCount: 0,
+      isLocalLoopback: urlCheck.isLocalLoopback,
+      message: 'API Key is empty'
+    }
+  }
+  if (key && !isLocalEngine && /\s/.test(key)) {
+    return {
+      ok: false,
+      status: 'invalid_format',
+      latencyMs: Date.now() - started,
+      modelCount: 0,
+      isLocalLoopback: urlCheck.isLocalLoopback,
+      message: 'API Key contains whitespace characters'
+    }
+  }
+
+  try {
+    const fetched = await fetchOpenAIModels(config, fallbackBaseUrl)
+    const latencyMs = Date.now() - started
+    if (
+      expectedModel &&
+      fetched.all.length > 0 &&
+      !fetched.all.some((m) => m.toLowerCase() === expectedModel.toLowerCase())
+    ) {
+      return {
+        ok: false,
+        status: 'model_mismatch',
+        latencyMs,
+        modelCount: fetched.all.length,
+        isLocalLoopback: urlCheck.isLocalLoopback,
+        message: `Connected (${fetched.all.length} models), but "${expectedModel}" was not found in model list.`
+      }
+    }
+    return {
+      ok: true,
+      status: 'ok',
+      latencyMs,
+      modelCount: fetched.all.length,
+      isLocalLoopback: urlCheck.isLocalLoopback,
+      message: `Connected cleanly (${fetched.all.length} models detected in ${latencyMs}ms)`
+    }
+  } catch (err) {
+    const latencyMs = Date.now() - started
+    const msg = redactSensitiveText(err instanceof Error ? err.message : String(err))
+    if (/\b401\b|\b403\b|invalid.*key|unauthoriz|authentication/i.test(msg)) {
+      return {
+        ok: false,
+        status: 'invalid_key',
+        latencyMs,
+        modelCount: 0,
+        isLocalLoopback: urlCheck.isLocalLoopback,
+        message: `Authentication failed: ${msg}`
+      }
+    }
+    if (/\b402\b|\b429\b|quota|balance|insufficient|billing|credit/i.test(msg)) {
+      return {
+        ok: false,
+        status: 'insufficient_quota',
+        latencyMs,
+        modelCount: 0,
+        isLocalLoopback: urlCheck.isLocalLoopback,
+        message: `Quota or rate limit issue: ${msg}`
+      }
+    }
+    return {
+      ok: false,
+      status: 'network_error',
+      latencyMs,
+      modelCount: 0,
+      isLocalLoopback: urlCheck.isLocalLoopback,
+      message: msg
+    }
+  }
+}
+
 export async function fetchOpenAIModels(
-  config: ApiEndpointConfig,
+  config: ApiEndpointConfig & { imageApiType?: string },
   fallbackBaseUrl: string = OFFICIAL_OPENAI_BASE_URL
 ): Promise<FetchModelsResult> {
   const baseUrl = normalizeBaseUrl(config.useCustomBaseUrl, config.customBaseUrl, fallbackBaseUrl)
+  const urlCheck = validateEndpointBaseUrl(baseUrl)
+  if (!urlCheck.ok) {
+    throw new Error(urlCheck.error || 'Invalid API endpoint URL')
+  }
   const key = config.apiKey.trim()
-  if (!key) {
+
+  // F11: Native local ComfyUI checkpoint discovery
+  if (config.imageApiType === 'comfyui' || baseUrl.includes(':8188')) {
+    try {
+      const res = await fetch(`${baseUrl}/object_info/CheckpointLoaderSimple`, { method: 'GET' })
+      if (res.ok) {
+        const json = (await res.json()) as Record<string, any>
+        const ckpts: unknown = json?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0]
+        if (Array.isArray(ckpts) && ckpts.length > 0) {
+          return { all: ckpts.map((c) => String(c)) }
+        }
+        return { all: ['comfyui-default-checkpoint'] }
+      }
+    } catch {
+      if (config.imageApiType === 'comfyui') {
+        throw new Error(`Cannot reach local ComfyUI server at ${baseUrl}`)
+      }
+    }
+  }
+
+  // F11: Native local SD WebUI / Forge model discovery
+  if (config.imageApiType === 'sd_webui' || baseUrl.includes(':7860')) {
+    try {
+      const res = await fetch(`${baseUrl}/sdapi/v1/sd-models`, { method: 'GET' })
+      if (res.ok) {
+        const json = (await res.json()) as Array<{ title?: string; model_name?: string }>
+        if (Array.isArray(json)) {
+          const names = json
+            .map((m) => String(m.model_name || m.title || '').trim())
+            .filter(Boolean)
+          return { all: names.length > 0 ? names : ['sd-webui-active-model'] }
+        }
+      }
+    } catch {
+      if (config.imageApiType === 'sd_webui') {
+        throw new Error(`Cannot reach local SD WebUI server at ${baseUrl}`)
+      }
+    }
+  }
+
+  if (!key && !urlCheck.isLocalLoopback) {
     throw new Error('API key is empty')
   }
 
   const isGemini = isGeminiApiUrlOrKey(baseUrl, key)
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (isGemini) {
-    headers['x-goog-api-key'] = key
-  } else {
-    headers.Authorization = `Bearer ${key}`
+  if (key) {
+    if (isGemini) {
+      headers['x-goog-api-key'] = key
+    } else {
+      headers.Authorization = `Bearer ${key}`
+    }
   }
 
   const res = await fetch(`${baseUrl}/models`, {
@@ -172,9 +347,13 @@ export function resolveEffectiveTextConfig(settings: AppSettings, providerId?: s
   const provider = targetId
     ? (settings.providers || []).find((p) => p.id === targetId)
     : (settings.providers || [])[0]
-  if (provider && provider.apiKey.trim()) {
+  if (
+    provider &&
+    (provider.apiKey.trim() ||
+      (provider.useCustomBaseUrl && validateEndpointBaseUrl(provider.customBaseUrl).isLocalLoopback))
+  ) {
     return {
-      apiKey: provider.apiKey.trim(),
+      apiKey: provider.apiKey.trim() || 'local',
       apiType: provider.textApiType,
       baseUrl: normalizeBaseUrl(provider.useCustomBaseUrl, provider.customBaseUrl)
     }
@@ -189,10 +368,16 @@ export function resolveEffectiveTextConfig(settings: AppSettings, providerId?: s
 export function resolveEffectiveImageConfig(settings: AppSettings, providerId?: string) {
   const targetId = providerId || settings.defaultImageProviderId
   const provider = targetId ? (settings.providers || []).find((p) => p.id === targetId) : undefined
-  if (provider && provider.apiKey.trim()) {
+  if (
+    provider &&
+    (provider.apiKey.trim() ||
+      provider.imageApiType === 'comfyui' ||
+      provider.imageApiType === 'sd_webui' ||
+      (provider.useCustomBaseUrl && validateEndpointBaseUrl(provider.customBaseUrl).isLocalLoopback))
+  ) {
     const defaultProviderUrl = getDefaultImageBaseUrl(provider.imageApiType)
     return {
-      apiKey: provider.apiKey.trim(),
+      apiKey: provider.apiKey.trim() || 'local',
       apiType: provider.imageApiType,
       baseUrl: normalizeBaseUrl(provider.useCustomBaseUrl, provider.customBaseUrl, defaultProviderUrl)
     }
@@ -224,7 +409,8 @@ export function isLocalOnlyAttachment(att: AttachmentItem): boolean {
   if (att.kind === 'psd' || att.kind === 'office') return true
   const target = att.selection?.extractedPath || att.path
   if (!target) return false
-  return path.extname(target).toLowerCase() === '.psd' || isOfficeDocFile(target)
+  const ext = path.extname(target).toLowerCase()
+  return ext === '.psd' || ext === '.psb' || isOfficeDocFile(target)
 }
 
 export function buildOfficeAttachmentContextText(attachments?: AttachmentItem[]): string {
@@ -237,7 +423,12 @@ export function buildOfficeAttachmentContextText(attachments?: AttachmentItem[])
       info.category === 'excel' ? 'sheet(s)' : info.category === 'powerpoint' ? 'slide(s)' : 'page(s)'
     const header = `[Attached Office Document: ${att.name} (${info.format.toUpperCase()}, ${info.pageCount} ${unitLabel}, path: ${att.sourcePath})]`
     const body = (info.summaryText || '').trim().slice(0, 12_000)
-    blocks.push(body ? `${header}\n${body}` : header)
+    // S05: Wrap external document text inside explicit untrusted boundary markers
+    blocks.push(
+      body
+        ? wrapUntrustedContent('office_document', att.name, `${header}\n${body}`)
+        : wrapUntrustedContent('office_document', att.name, header)
+    )
   }
   return blocks.join('\n\n')
 }
@@ -330,7 +521,11 @@ export interface StreamTextOutcome {
 
 export async function runTextStreamWithRetry(params: StreamTextParams): Promise<StreamTextOutcome> {
   const cfg = resolveEffectiveTextConfig(params.settings, params.providerId)
-  if (!cfg.apiKey) {
+  const urlCheck = validateEndpointBaseUrl(cfg.baseUrl)
+  if (!urlCheck.ok) {
+    throw new Error(urlCheck.error || 'Invalid Text API Base URL')
+  }
+  if (!cfg.apiKey && !urlCheck.isLocalLoopback) {
     throw new Error('Text API key is not configured')
   }
 
@@ -374,7 +569,7 @@ async function executeResponsesTextStream(
 ): Promise<StreamTextOutcome> {
   const mode: ControlMode = params.controlMode || 'read_only'
   const basePrompt = params.systemPromptOverride || ART_SYSTEM_PROMPT
-  const systemText = `${basePrompt}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
+  const systemText = `${basePrompt}\n\n${UNTRUSTED_CONTENT_SYSTEM_RULE}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
   const traceAgentId = params.agentId || params.sessionId
 
   const inputMessages: Array<Record<string, unknown>> = [
@@ -871,7 +1066,7 @@ async function executeChatCompletionsStream(
 ): Promise<StreamTextOutcome> {
   const mode: ControlMode = params.controlMode || 'read_only'
   const basePrompt = params.systemPromptOverride || ART_SYSTEM_PROMPT
-  const systemText = `${basePrompt}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
+  const systemText = `${basePrompt}\n\n${UNTRUSTED_CONTENT_SYSTEM_RULE}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
   const traceAgentId = params.agentId || params.sessionId
 
   const messages: Array<Record<string, unknown>> = [{ role: 'system', content: systemText }]
@@ -1302,9 +1497,71 @@ export interface GenerateImagesParams {
 export async function runImageGenerationWithRetry(
   req: GenerateImagesParams
 ): Promise<GeneratedImageItem[]> {
-  const cfg = resolveEffectiveImageConfig(req.settings, req.providerId)
-  if (!cfg.apiKey) {
-    throw new Error('Image API key is not configured')
+  const executeSingleProvider = async (
+    targetProviderId: string | undefined,
+    targetModel: string
+  ): Promise<GeneratedImageItem[]> => {
+    const cfg = resolveEffectiveImageConfig(req.settings, targetProviderId)
+    const isLocalEngine = cfg.apiType === 'comfyui' || cfg.apiType === 'sd_webui'
+    if (!cfg.apiKey && !isLocalEngine) {
+      throw new Error('Image API key is not configured')
+    }
+    const urlCheck = validateEndpointBaseUrl(cfg.baseUrl)
+    if (!urlCheck.ok) {
+      throw new Error(urlCheck.error || 'Invalid Image API Base URL')
+    }
+
+    // F09: Automatically downgrade unsupported parameters cleanly
+    const profile = req.settings.modelProfiles?.[targetModel]
+    const { params: safeParams } = downgradeUnsupportedImageParams(
+      targetModel,
+      { ...req.params, model: targetModel },
+      profile
+    )
+    const effectiveReq: GenerateImagesParams = {
+      ...req,
+      providerId: targetProviderId,
+      params: safeParams
+    }
+
+    const { result } = await withAutoRetry(
+      async () => {
+        switch (cfg.apiType) {
+          case 'responses':
+            return await executeResponsesImageGeneration(effectiveReq, cfg.baseUrl, cfg.apiKey)
+          case 'volcengine':
+            return await executeVolcengineImageGeneration(effectiveReq, cfg.baseUrl, cfg.apiKey)
+          case 'bailian':
+            return await executeBailianImageGeneration(effectiveReq, cfg.baseUrl, cfg.apiKey)
+          case 'scnet':
+            return await executeScnetImageGeneration(effectiveReq, cfg.baseUrl, cfg.apiKey)
+          case 'gemini':
+            return await executeGeminiImageGeneration(effectiveReq, cfg.baseUrl, cfg.apiKey)
+          case 'comfyui':
+            return await executeComfyUiImageGeneration(effectiveReq, cfg.baseUrl)
+          case 'sd_webui':
+            return await executeSdWebUiImageGeneration(effectiveReq, cfg.baseUrl)
+          case 'images':
+          default:
+            return await executeImagesApiGeneration(effectiveReq, cfg.baseUrl, cfg.apiKey)
+        }
+      },
+      {
+        signal: req.signal,
+        onRetry: (attempt, delayMs, error) => {
+          req.emit({
+            requestId: req.requestId,
+            sessionId: req.sessionId,
+            itemId: req.itemId,
+            type: 'retry',
+            retryAttempt: attempt,
+            retryDelayMs: delayMs,
+            error: redactSensitiveText(error.message)
+          })
+        }
+      }
+    )
+    return result
   }
 
   req.emit({
@@ -1314,41 +1571,23 @@ export async function runImageGenerationWithRetry(
     type: 'start'
   })
 
-  const { result } = await withAutoRetry(
-    async () => {
-      switch (cfg.apiType) {
-        case 'responses':
-          return await executeResponsesImageGeneration(req, cfg.baseUrl, cfg.apiKey)
-        case 'volcengine':
-          return await executeVolcengineImageGeneration(req, cfg.baseUrl, cfg.apiKey)
-        case 'bailian':
-          return await executeBailianImageGeneration(req, cfg.baseUrl, cfg.apiKey)
-        case 'scnet':
-          return await executeScnetImageGeneration(req, cfg.baseUrl, cfg.apiKey)
-        case 'gemini':
-          return await executeGeminiImageGeneration(req, cfg.baseUrl, cfg.apiKey)
-        case 'images':
-        default:
-          return await executeImagesApiGeneration(req, cfg.baseUrl, cfg.apiKey)
-      }
-    },
-    {
-      signal: req.signal,
-      onRetry: (attempt, delayMs, error) => {
-        req.emit({
-          requestId: req.requestId,
-          sessionId: req.sessionId,
-          itemId: req.itemId,
-          type: 'retry',
-          retryAttempt: attempt,
-          retryDelayMs: delayMs,
-          error: error.message
-        })
-      }
+  try {
+    return await executeSingleProvider(req.providerId, req.params.model)
+  } catch (primaryErr) {
+    // F10: Automatic failover to configured backup image model/provider on non-abort failure
+    const isAbort =
+      primaryErr instanceof Error &&
+      (primaryErr.name === 'AbortError' || /abort/i.test(primaryErr.message))
+    const failover = req.settings.taskRouting?.failoverImage
+    if (
+      !isAbort &&
+      failover?.model &&
+      (failover.providerId !== req.providerId || failover.model !== req.params.model)
+    ) {
+      return await executeSingleProvider(failover.providerId, failover.model)
     }
-  )
-
-  return result
+    throw primaryErr
+  }
 }
 
 async function executeImagesApiGeneration(
@@ -2045,4 +2284,212 @@ async function executeScnetImageGeneration(
     throw new Error('SCNet image endpoint returned no image URLs or data')
   }
   return saved
+}
+
+function parseWxH(sizeStr: string | undefined): { width: number; height: number } {
+  const m = /^(\d+)\s*[x*×]\s*(\d+)$/i.exec((sizeStr || '').trim())
+  if (m) {
+    return {
+      width: Math.max(256, Math.min(2048, parseInt(m[1], 10))),
+      height: Math.max(256, Math.min(2048, parseInt(m[2], 10)))
+    }
+  }
+  return { width: 1024, height: 1024 }
+}
+
+/**
+ * F11: Local ComfyUI Native Image Generation Adapter (100% offline/intranet).
+ * Queues a clean Checkpoint -> CLIPTextEncode (+/-) -> KSampler -> VAEDecode -> SaveImage graph
+ * against `${baseUrl}/prompt`, polls `/history/{prompt_id}`, and fetches PNGs from `/view`.
+ */
+async function executeComfyUiImageGeneration(
+  req: GenerateImagesParams,
+  baseUrl: string
+): Promise<GeneratedImageItem[]> {
+  const { params, generatedDir, signal } = req
+  const { width, height } = parseWxH(params.size)
+  const batchSize = Math.max(1, Math.min(4, params.n || 1))
+  const seed =
+    typeof params.seed === 'number' && Number.isFinite(params.seed)
+      ? Math.max(0, Math.floor(params.seed))
+      : Math.floor(Math.random() * 2_147_483_647)
+
+  let ckptName = params.model
+  if (!ckptName || ckptName === 'comfyui-default-checkpoint') {
+    const infoRes = await fetch(`${baseUrl}/object_info/CheckpointLoaderSimple`, { signal })
+    if (infoRes.ok) {
+      const infoJson = (await infoRes.json()) as Record<string, any>
+      const list = infoJson?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0]
+      if (Array.isArray(list) && list.length > 0) {
+        ckptName = String(list[0])
+      }
+    }
+  }
+
+  const graph = {
+    '3': {
+      class_type: 'KSampler',
+      inputs: {
+        seed,
+        steps: 24,
+        cfg: 7,
+        sampler_name: 'euler',
+        scheduler: 'normal',
+        denoise: 1,
+        model: ['4', 0],
+        positive: ['6', 0],
+        negative: ['7', 0],
+        latent_image: ['5', 0]
+      }
+    },
+    '4': {
+      class_type: 'CheckpointLoaderSimple',
+      inputs: { ckpt_name: ckptName }
+    },
+    '5': {
+      class_type: 'EmptyLatentImage',
+      inputs: { width, height, batch_size: batchSize }
+    },
+    '6': {
+      class_type: 'CLIPTextEncode',
+      inputs: { text: params.prompt, clip: ['4', 1] }
+    },
+    '7': {
+      class_type: 'CLIPTextEncode',
+      inputs: {
+        text: params.negativePrompt || 'lowres, blurry, watermark, extra fingers, deformed',
+        clip: ['4', 1]
+      }
+    },
+    '8': {
+      class_type: 'VAEDecode',
+      inputs: { samples: ['3', 0], vae: ['4', 2] }
+    },
+    '9': {
+      class_type: 'SaveImage',
+      inputs: { filename_prefix: 'Aritsia', images: ['8', 0] }
+    }
+  }
+
+  const clientId = `aritsia_${Date.now()}`
+  const queueRes = await fetch(`${baseUrl}/prompt`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt: graph, client_id: clientId }),
+    signal
+  })
+  if (!queueRes.ok) {
+    throw new Error(`ComfyUI /prompt failed: ${await parseErrorResponse(queueRes)}`)
+  }
+  const queueJson = (await queueRes.json()) as { prompt_id?: string }
+  const promptId = queueJson.prompt_id
+  if (!promptId) {
+    throw new Error('ComfyUI did not return a prompt_id')
+  }
+
+  const deadline = Date.now() + 240_000
+  let outputs: Array<{ filename: string; subfolder?: string; type?: string }> = []
+  while (Date.now() < deadline) {
+    await sleepAbortable(1200, signal)
+    const histRes = await fetch(`${baseUrl}/history/${encodeURIComponent(promptId)}`, { signal })
+    if (!histRes.ok) continue
+    const histJson = (await histRes.json()) as Record<string, any>
+    const entry = histJson[promptId]
+    if (entry?.outputs) {
+      for (const nodeOut of Object.values(entry.outputs as Record<string, any>)) {
+        if (Array.isArray(nodeOut?.images)) {
+          outputs.push(...nodeOut.images)
+        }
+      }
+      if (outputs.length > 0) break
+    }
+  }
+
+  if (outputs.length === 0) {
+    throw new Error('ComfyUI generation timed out or produced no images')
+  }
+
+  const saved: GeneratedImageItem[] = []
+  for (const out of outputs) {
+    const viewUrl = `${baseUrl}/view?filename=${encodeURIComponent(out.filename)}&subfolder=${encodeURIComponent(out.subfolder || '')}&type=${encodeURIComponent(out.type || 'output')}`
+    const filePath = await downloadImageToFile(viewUrl, generatedDir, signal)
+    saved.push({
+      id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      path: filePath
+    })
+  }
+  return saved
+}
+
+/**
+ * F11: Local Stable Diffusion WebUI (Automatic1111 / Forge) Adapter.
+ * Automatically uses `/sdapi/v1/txt2img` or `/sdapi/v1/img2img` (with optional inpaint mask).
+ */
+async function executeSdWebUiImageGeneration(
+  req: GenerateImagesParams,
+  baseUrl: string
+): Promise<GeneratedImageItem[]> {
+  const { params, generatedDir, signal } = req
+  const { width, height } = parseWxH(params.size)
+  const batchSize = Math.max(1, Math.min(4, params.n || 1))
+  const seed =
+    typeof params.seed === 'number' && Number.isFinite(params.seed)
+      ? Math.floor(params.seed)
+      : -1
+
+  const validAtts = (params.attachments || []).filter((a) => !isLocalOnlyAttachment(a))
+  const firstRef = validAtts[0]
+  const refPath = firstRef
+    ? firstRef.selection?.submissionMode === 'inpaint_mask'
+      ? firstRef.path
+      : firstRef.selection?.extractedPath || firstRef.path
+    : null
+  const maskPath =
+    firstRef?.selection?.submissionMode === 'inpaint_mask'
+      ? firstRef.selection.inpaintMaskPath
+      : null
+
+  const useImg2Img = Boolean(refPath && fs.existsSync(refPath))
+  const endpoint = useImg2Img ? `${baseUrl}/sdapi/v1/img2img` : `${baseUrl}/sdapi/v1/txt2img`
+  const body: Record<string, unknown> = {
+    prompt: params.prompt,
+    negative_prompt: params.negativePrompt || '',
+    width,
+    height,
+    batch_size: batchSize,
+    steps: 24,
+    cfg_scale: 7,
+    seed
+  }
+  if (params.model && params.model !== 'sd-webui-active-model') {
+    body.override_settings = { sd_model_checkpoint: params.model }
+  }
+  if (useImg2Img && refPath) {
+    body.init_images = [fs.readFileSync(refPath).toString('base64')]
+    body.denoising_strength = 0.65
+    if (maskPath && fs.existsSync(maskPath)) {
+      body.mask = fs.readFileSync(maskPath).toString('base64')
+      body.inpainting_fill = 1
+      body.inpaint_full_res = true
+    }
+  }
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal
+  })
+  if (!res.ok) {
+    throw new Error(`SD WebUI ${useImg2Img ? 'img2img' : 'txt2img'} failed: ${await parseErrorResponse(res)}`)
+  }
+  const json = (await res.json()) as { images?: string[] }
+  const imgs = Array.isArray(json.images) ? json.images : []
+  if (imgs.length === 0) {
+    throw new Error('SD WebUI returned no images')
+  }
+  return imgs.slice(0, batchSize).map((b64) => ({
+    id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    path: saveBase64Image(b64, generatedDir, 'sdwebui', 'image/png')
+  }))
 }

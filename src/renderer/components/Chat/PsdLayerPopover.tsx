@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Layers, Folder, Eye, EyeOff, Sparkles, ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
+import { Layers, Folder, Eye, EyeOff, Sparkles, ChevronDown, ChevronRight, Loader2, Image as ImageIcon } from 'lucide-react'
 import type { AttachmentItem, PsdLayerNode } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
@@ -34,9 +34,38 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
   const [keepCanvasSize, setKeepCanvasSize] = useState<boolean>(true)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
   const [extracting, setExtracting] = useState(false)
+  const [layerThumbs, setLayerThumbs] = useState<Record<string, string>>({})
+  const [loadingThumbId, setLoadingThumbId] = useState<string | null>(null)
+  const [previewThumbId, setPreviewThumbId] = useState<string | null>(null)
 
   const psdInfo = attachment.psdInfo
   if (!psdInfo) return null
+
+  const handleLoadLayerThumb = async (layerId: string) => {
+    if (previewThumbId === layerId) {
+      setPreviewThumbId(null)
+      return
+    }
+    if (layerThumbs[layerId]) {
+      setPreviewThumbId(layerId)
+      return
+    }
+    if (!window.aritsia.art.renderPsdLayerThumb) return
+    setLoadingThumbId(layerId)
+    try {
+      const res = await window.aritsia.art.renderPsdLayerThumb({
+        psdPath: attachment.sourcePath,
+        layerId,
+        maxSize: 240
+      })
+      setLayerThumbs((prev) => ({ ...prev, [layerId]: res.previewPath }))
+      setPreviewThumbId(layerId)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoadingThumbId(null)
+    }
+  }
 
   const toggleId = (id: string) => {
     if (extracting) return
@@ -140,6 +169,19 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
             </span>
           )}
 
+          <button
+            type="button"
+            onClick={() => void handleLoadLayerThumb(node.id)}
+            className="p-0.5 rounded text-ag-muted hover:text-white transition shrink-0"
+            title={locale === 'zh_CN' ? '按需预览图层缩略图' : 'Lazy preview layer thumbnail'}
+          >
+            {loadingThumbId === node.id ? (
+              <Loader2 className="w-3 h-3 animate-spin text-ag-accent" />
+            ) : (
+              <ImageIcon className={`w-3 h-3 ${previewThumbId === node.id ? 'text-ag-accent' : 'opacity-60'}`} />
+            )}
+          </button>
+
           <span className="text-ag-muted shrink-0">
             {node.visible ? (
               <Eye className="w-3 h-3 opacity-60" />
@@ -148,6 +190,16 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
             )}
           </span>
         </div>
+
+        {previewThumbId === node.id && layerThumbs[node.id] && (
+          <div className="my-1 ml-6 p-1.5 rounded-lg bg-checkerboard border border-white/[0.08] inline-flex">
+            <img
+              src={window.aritsia.toFileUrl(layerThumbs[node.id])}
+              alt={node.name}
+              className="max-h-[96px] max-w-[160px] object-contain rounded"
+            />
+          </div>
+        )}
 
         {node.isGroup && !isCollapsed && node.children.map((c) => renderNode(c, depth + 1))}
       </div>
@@ -159,13 +211,17 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
       className="w-[min(348px,88vw)] bg-[#16161b] border border-white/[0.11] rounded-2xl shadow-panel p-3.5 z-50 animate-ag-fade-up"
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="flex items-center justify-between mb-2">
-          <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-white">
+      <div className="flex items-center justify-between mb-1.5 gap-2">
+          <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-white shrink-0">
             <Layers className="w-3.5 h-3.5 text-ag-secondary" />
             <span>{t(locale, 'psdLayersTitle')}</span>
+            {psdInfo.isPsb && (
+              <span className="px-1 py-0.5 rounded bg-violet-500/20 text-violet-300 text-[9.5px]">PSB</span>
+            )}
           </div>
-          <span className="text-[11px] text-ag-muted">
+          <span className="text-[10.5px] text-ag-muted truncate" title={psdInfo.iccProfile || ''}>
             {psdInfo.width}×{psdInfo.height} · {psdInfo.colorMode} {psdInfo.depth}bit
+            {psdInfo.iccProfile ? ` · ${psdInfo.iccProfile}` : ''}
           </span>
         </div>
 

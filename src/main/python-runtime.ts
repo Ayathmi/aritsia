@@ -185,15 +185,42 @@ export class PythonRuntimeManager {
         const scriptsDir = this.getPythonScriptsDir()
         this.status.pythonPath = pythonExe
 
+        // S10: Build a strict environment allowlist so Python Worker NEVER inherits API keys or secrets
+        const safeEnvKeys = [
+          'PATH',
+          'Path',
+          'SYSTEMROOT',
+          'SystemRoot',
+          'COMSPEC',
+          'WINDIR',
+          'TEMP',
+          'TMP',
+          'HOME',
+          'USERPROFILE',
+          'HOMEDRIVE',
+          'HOMEPATH',
+          'LOCALAPPDATA',
+          'APPDATA',
+          'LANG',
+          'LC_ALL',
+          'LC_CTYPE',
+          'DISPLAY',
+          'XDG_RUNTIME_DIR'
+        ]
+        const cleanEnv: Record<string, string> = {}
+        for (const k of safeEnvKeys) {
+          const val = process.env[k]
+          if (val !== undefined) cleanEnv[k] = val
+        }
+        cleanEnv.PYTHONUTF8 = '1'
+        cleanEnv.PYTHONIOENCODING = 'utf-8'
+        cleanEnv.PYTHONPATH = scriptsDir
+        cleanEnv.PYTHONNOUSERSITE = '1'
+
         const child = spawn(pythonExe, ['-u', workerPath], {
           cwd: scriptsDir,
           windowsHide: true,
-          env: {
-            ...process.env,
-            PYTHONUTF8: '1',
-            PYTHONIOENCODING: 'utf-8',
-            PYTHONPATH: scriptsDir
-          }
+          env: cleanEnv
         })
 
         this.proc = child
@@ -305,7 +332,9 @@ export class PythonRuntimeManager {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
-        reject(new Error(`Python method '${method}' timed out after ${timeoutMs}ms`))
+        // S10: Kill hung worker on timeout so malformed files never wedge future tasks
+        this.stop()
+        reject(new Error(`Python method '${method}' timed out after ${timeoutMs}ms (worker recycled)`))
       }, timeoutMs)
 
       this.pending.set(id, {

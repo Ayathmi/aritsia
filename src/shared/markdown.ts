@@ -22,6 +22,7 @@ import diff from 'highlight.js/lib/languages/diff'
 import ini from 'highlight.js/lib/languages/ini'
 import plaintext from 'highlight.js/lib/languages/plaintext'
 import type { Locale } from './types'
+import { sanitizeHtmlString, sanitizeUrlProtocol } from './security'
 
 hljs.registerLanguage('javascript', javascript)
 hljs.registerLanguage('js', javascript)
@@ -217,10 +218,22 @@ function createMarkdownParser(copyLabel: string): Marked {
         return `<div class="ag-table-wrap"><table>${headerHtml}<tbody>${bodyRows}</tbody></table></div>`
       },
       link({ href, title, tokens }) {
-        const safeHref = href ? escapeMarkdownHtml(href) : '#'
+        const safeUrl = sanitizeUrlProtocol(href || '', ['https:', 'http:', 'mailto:'])
+        const safeHref = safeUrl ? escapeMarkdownHtml(safeUrl) : '#'
         const titleAttr = title ? ` title="${escapeMarkdownHtml(title)}"` : ''
         const label = this.parser.parseInline(tokens)
         return `<a href="${safeHref}"${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`
+      },
+      image({ href, title, text }) {
+        const safeUrl = sanitizeUrlProtocol(href || '', ['https:', 'http:'])
+        if (!safeUrl) {
+          return `<span class="text-xs opacity-60">[blocked image: ${escapeMarkdownHtml(text || '')}]</span>`
+        }
+        const titleAttr = title ? ` title="${escapeMarkdownHtml(title)}"` : ''
+        return `<img src="${escapeMarkdownHtml(safeUrl)}" alt="${escapeMarkdownHtml(text || '')}"${titleAttr} loading="lazy" />`
+      },
+      html({ text }) {
+        return escapeMarkdownHtml(text)
       }
     }
   })
@@ -245,5 +258,5 @@ export function renderFullMarkdownToHtml(
   if (placeholders.size > 0) {
     html = html.replace(/@@ARITSIA_MATH_\d+@@/g, (key) => placeholders.get(key) ?? key)
   }
-  return html
+  return sanitizeHtmlString(html)
 }

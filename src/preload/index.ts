@@ -102,6 +102,7 @@ export const aritsiaApi: AritsiaBridge = {
   },
 
   mcp: {
+    inspectMcpb: (mcpbPath: string) => ipcRenderer.invoke('mcp:inspectMcpb', mcpbPath),
     importMcpb: (mcpbPath: string): Promise<McpServerConfig> =>
       ipcRenderer.invoke('mcp:importMcpb', mcpbPath),
     listStates: (): Promise<McpServerRuntimeState[]> => ipcRenderer.invoke('mcp:listStates'),
@@ -109,7 +110,24 @@ export const aritsiaApi: AritsiaBridge = {
       ipcRenderer.invoke('mcp:testServer', config),
     syncServers: (configs: McpServerConfig[]): Promise<McpServerRuntimeState[]> =>
       ipcRenderer.invoke('mcp:syncServers', configs),
+    stopServer: (serverId: string): Promise<boolean> =>
+      ipcRenderer.invoke('mcp:stopServer', serverId),
     detectShells: (): Promise<McpTerminalShell[]> => ipcRenderer.invoke('mcp:detectShells')
+  },
+
+  security: {
+    getSecretStatus: () => ipcRenderer.invoke('security:getSecretStatus'),
+    deleteProviderSecret: (providerId: string) =>
+      ipcRenderer.invoke('security:deleteProviderSecret', providerId),
+    listAuditLogs: (limit?: number) => ipcRenderer.invoke('security:listAuditLogs', limit),
+    verifyAuditChain: () => ipcRenderer.invoke('security:verifyAuditChain'),
+    clearAuditLogs: () => ipcRenderer.invoke('security:clearAuditLogs'),
+    exportAuditReport: (redactPaths?: boolean) =>
+      ipcRenderer.invoke('security:exportAuditReport', redactPaths),
+    listNetworkAudit: (limit?: number) => ipcRenderer.invoke('security:listNetworkAudit', limit),
+    clearNetworkAudit: () => ipcRenderer.invoke('security:clearNetworkAudit'),
+    exportSafeConfig: () => ipcRenderer.invoke('security:exportSafeConfig'),
+    importSafeConfig: () => ipcRenderer.invoke('security:importSafeConfig')
   },
 
   agent: {
@@ -146,7 +164,7 @@ export const aritsiaApi: AritsiaBridge = {
       ipcRenderer.invoke('workspace:create', input),
     update: (
       id: string,
-      patch: { name?: string; folders?: string[]; primaryFolder?: string }
+      patch: Partial<Omit<Workspace, 'id' | 'createdAt'>>
     ): Promise<Workspace> => ipcRenderer.invoke('workspace:update', id, patch),
     delete: (id: string): Promise<boolean> => ipcRenderer.invoke('workspace:delete', id),
     scanFiles: (workspaceId: string): Promise<WorkspaceFileEntry[]> =>
@@ -163,10 +181,16 @@ export const aritsiaApi: AritsiaBridge = {
 
   openai: {
     fetchModels: (
-      config: ApiEndpointConfig,
+      config: ApiEndpointConfig & { imageApiType?: string },
       fallbackBaseUrl?: string
     ): Promise<{ all: string[]; textModels: string[]; imageModels: string[] }> =>
       ipcRenderer.invoke('openai:fetchModels', config, fallbackBaseUrl),
+
+    checkProviderHealth: (
+      config: ApiEndpointConfig & { imageApiType?: string },
+      fallbackBaseUrl?: string,
+      expectedModel?: string
+    ) => ipcRenderer.invoke('openai:checkProviderHealth', config, fallbackBaseUrl, expectedModel),
 
     sendText: (payload: {
       requestId: string
@@ -235,51 +259,23 @@ export const aritsiaApi: AritsiaBridge = {
       gifPath: string
     }): Promise<GifDisassembleResult> => ipcRenderer.invoke('art:disassembleGif', payload),
 
-    reassembleGif: (payload: {
-      workspaceId: string
-      framePaths: string[]
-      durations: number[]
-      loop?: number
-    }): Promise<{ outputPath: string; frameCount: number } | null> =>
-      ipcRenderer.invoke('art:reassembleGif', payload),
+    reassembleGif: (payload) => ipcRenderer.invoke('art:reassembleGif', payload),
 
-    extractSelection: (payload: {
-      workspaceId: string
-      sessionId: string
-      sourceImagePath: string
-      maskPngBase64: string
-      cropToSelection: boolean
-    }): Promise<{
-      extractedPath: string
-      inpaintMaskPath: string
-      width: number
-      height: number
-      sourceWidth: number
-      sourceHeight: number
-      bbox: { left: number; top: number; right: number; bottom: number; width: number; height: number }
-    }> => ipcRenderer.invoke('art:extractSelection', payload),
+    analyzeGifContinuity: (payload) => ipcRenderer.invoke('art:analyzeGifContinuity', payload),
 
-    mergeToPsd: (payload: {
-      workspaceId: string
-      sourcePsdPath: string
-      imagePath: string
-      mode: 'save_as' | 'overwrite'
-      layerName: string
-      placement: 'fit_canvas' | 'selection_bbox' | 'center' | 'original'
-      offsetX?: number
-      offsetY?: number
-      targetWidth?: number
-      targetHeight?: number
-      opacity?: number
-    }): Promise<{ canceled: boolean; outputPath?: string; layerName?: string }> =>
-      ipcRenderer.invoke('art:mergeToPsd', payload),
+    extractSelection: (payload) => ipcRenderer.invoke('art:extractSelection', payload),
 
-    exportPng: (payload: {
-      workspaceId: string
-      imagePath: string
-      suggestedName?: string
-    }): Promise<{ canceled: boolean; outputPath?: string }> =>
-      ipcRenderer.invoke('art:exportPng', payload),
+    prepareOutpaint: (payload) => ipcRenderer.invoke('art:prepareOutpaint', payload),
+
+    renderPsdLayerThumb: (payload) => ipcRenderer.invoke('art:renderPsdLayerThumb', payload),
+
+    listPsdBackups: (payload) => ipcRenderer.invoke('art:listPsdBackups', payload),
+
+    restorePsdBackup: (payload) => ipcRenderer.invoke('art:restorePsdBackup', payload),
+
+    mergeToPsd: (payload) => ipcRenderer.invoke('art:mergeToPsd', payload),
+
+    exportPng: (payload) => ipcRenderer.invoke('art:exportPng', payload),
 
     renderOfficeScreenshots: (payload: {
       workspaceId: string
@@ -303,6 +299,40 @@ export const aritsiaApi: AritsiaBridge = {
       suggestedName?: string
     }): Promise<{ path: string }> =>
       ipcRenderer.invoke('art:stageDataUrlPng', payload)
+  },
+
+  history: {
+    list: (filter) => ipcRenderer.invoke('history:list', filter),
+    add: (record) => ipcRenderer.invoke('history:add', record),
+    updateTags: (id, tags) => ipcRenderer.invoke('history:updateTags', id, tags),
+    delete: (id) => ipcRenderer.invoke('history:delete', id),
+    archiveBatch: (payload) => ipcRenderer.invoke('history:archiveBatch', payload)
+  },
+
+  cache: {
+    getStats: () => ipcRenderer.invoke('cache:getStats'),
+    clear: (includeBackups?: boolean) => ipcRenderer.invoke('cache:clear', includeBackups),
+    prune: (maxCacheMb?: number) => ipcRenderer.invoke('cache:prune', maxCacheMb)
+  },
+
+  staging: {
+    list: (sessionId?: string) => ipcRenderer.invoke('staging:list', sessionId),
+    commit: (id: string) => ipcRenderer.invoke('staging:commit', id),
+    discard: (id: string) => ipcRenderer.invoke('staging:discard', id),
+    discardAll: (sessionId?: string) => ipcRenderer.invoke('staging:discardAll', sessionId)
+  },
+
+  checkpoint: {
+    list: (sessionId?: string) => ipcRenderer.invoke('checkpoint:list', sessionId),
+    exportTrace: (payload: { sessionId: string; format: 'json' | 'html' }) =>
+      ipcRenderer.invoke('checkpoint:exportTrace', payload)
+  },
+
+  queue: {
+    list: () => ipcRenderer.invoke('queue:list'),
+    pause: () => ipcRenderer.invoke('queue:pause'),
+    resume: () => ipcRenderer.invoke('queue:resume'),
+    cancel: (taskId: string) => ipcRenderer.invoke('queue:cancel', taskId)
   },
 
   stats: {

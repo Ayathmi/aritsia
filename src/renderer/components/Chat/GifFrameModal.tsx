@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Film, Play, Pause, X, Download, Loader2, Check } from 'lucide-react'
+import { Film, Play, Pause, X, Download, Loader2, Check, Activity, Replace } from 'lucide-react'
 import type { AttachmentItem, GifDisassembleResult } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
@@ -29,6 +29,12 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
   const [selectedIdx, setSelectedIdx] = useState<Record<number, boolean>>({})
   const [playing, setPlaying] = useState(true)
   const [previewFrame, setPreviewFrame] = useState(0)
+  const [outputFormat, setOutputFormat] = useState<'gif' | 'webp'>('gif')
+  const [replaceMap, setReplaceMap] = useState<Record<number, string>>({})
+  const [anomalies, setAnomalies] = useState<Record<number, number>>({})
+  const [checkingContinuity, setCheckingContinuity] = useState(false)
+  const [rangeStart, setRangeStart] = useState(1)
+  const [rangeEnd, setRangeEnd] = useState(1)
 
   useEffect(() => {
     if (!open || !attachment) return
@@ -44,6 +50,10 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
       })
       .then((res) => {
         setData(res)
+        setReplaceMap({})
+        setAnomalies({})
+        setRangeStart(1)
+        setRangeEnd(res.frames.length || 1)
         if (res.frames.length > 0) {
           setSelectedIdx({ 0: true })
         }
@@ -85,15 +95,67 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
 
   const handleReassemble = async () => {
     if (!data || chosenFrames.length === 0) return
+    const effectivePaths = chosenFrames.map((f) => replaceMap[f.index] || f.path)
+    const disposals = chosenFrames.map((f) => f.disposal ?? 2)
     const res = await window.aritsia.art.reassembleGif({
       workspaceId,
-      framePaths: chosenFrames.map((f) => f.path),
+      framePaths: effectivePaths,
       durations: chosenFrames.map((f) => f.duration),
-      loop: data.loop
+      loop: data.loop,
+      outputFormat,
+      disposals
     })
     if (res) {
       showToast(t(locale, 'mergeSuccess', { path: res.outputPath }))
     }
+  }
+
+  const handleReplaceFrame = async (frameIndex: number) => {
+    const picked = await window.aritsia.dialog.pickArtFiles()
+    if (picked && picked[0]) {
+      setReplaceMap((prev) => ({ ...prev, [frameIndex]: picked[0] }))
+      showToast(
+        locale === 'zh_CN'
+          ? `已替换第 #${frameIndex + 1} 帧`
+          : `Replaced frame #${frameIndex + 1}`
+      )
+    }
+  }
+
+  const handleCheckContinuity = async () => {
+    if (!data || !window.aritsia.art.analyzeGifContinuity) return
+    setCheckingContinuity(true)
+    try {
+      const paths = data.frames.map((f) => replaceMap[f.index] || f.path)
+      const res = await window.aritsia.art.analyzeGifContinuity({ framePaths: paths })
+      const map: Record<number, number> = {}
+      for (const a of res.anomalies || []) {
+        map[a.toIndex] = a.score
+      }
+      setAnomalies(map)
+      showToast(
+        locale === 'zh_CN'
+          ? res.anomalies.length > 0
+            ? `检测到 ${res.anomalies.length} 处帧间跳变`
+            : '帧序列过渡平滑，未检测到明显跳变'
+          : res.anomalies.length > 0
+            ? `Detected ${res.anomalies.length} frame continuity jump(s)`
+            : 'Frame continuity looks smooth'
+      )
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCheckingContinuity(false)
+    }
+  }
+
+  const handleSelectRange = () => {
+    if (!data) return
+    const lo = Math.max(1, Math.min(rangeStart, rangeEnd)) - 1
+    const hi = Math.min(data.frames.length, Math.max(rangeStart, rangeEnd)) - 1
+    const next: Record<number, boolean> = {}
+    for (let i = lo; i <= hi; i++) next[i] = true
+    setSelectedIdx(next)
   }
 
   return (
@@ -126,7 +188,9 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
                 <div className="w-28 h-28 rounded-xl bg-checkerboard border border-ag-border overflow-hidden flex items-center justify-center shrink-0">
                   {data.frames[previewFrame] && (
                     <img
-                      src={window.aritsia.toFileUrl(data.frames[previewFrame].path)}
+                      src={window.aritsia.toFileUrl(
+                        replaceMap[data.frames[previewFrame].index] || data.frames[previewFrame].path
+                      )}
                       alt={`Frame ${previewFrame + 1}`}
                       className="max-w-full max-h-full object-contain"
                     />
@@ -139,7 +203,7 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
                   <div className="text-[12px] text-ag-secondary">
                     Frame #{previewFrame + 1} ({data.frames[previewFrame]?.duration ?? 100} ms)
                   </div>
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex items-center gap-2 pt-1 flex-wrap">
                     <button
                       onClick={() => setPlaying((p) => !p)}
                       className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-white flex items-center gap-1.5 transition"
@@ -163,7 +227,59 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
                     >
                       Clear
                     </button>
+                    <button
+                      onClick={() => void handleCheckContinuity()}
+                      disabled={checkingContinuity}
+                      className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[12px] text-ag-secondary hover:text-white flex items-center gap-1 transition"
+                    >
+                      {checkingContinuity ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Activity className="w-3.5 h-3.5" />
+                      )}
+                      <span>{locale === 'zh_CN' ? '连续性检测' : 'Continuity'}</span>
+                    </button>
+                    <div className="flex items-center gap-1 text-[11.5px] text-ag-muted">
+                      <input
+                        type="number"
+                        min={1}
+                        max={data.frames.length}
+                        value={rangeStart}
+                        onChange={(e) => setRangeStart(Number(e.target.value) || 1)}
+                        className="w-12 px-1.5 py-1 rounded bg-ag-surface border border-ag-border text-white text-center"
+                      />
+                      <span>–</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={data.frames.length}
+                        value={rangeEnd}
+                        onChange={(e) => setRangeEnd(Number(e.target.value) || 1)}
+                        className="w-12 px-1.5 py-1 rounded bg-ag-surface border border-ag-border text-white text-center"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSelectRange}
+                        className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-ag-secondary hover:text-white"
+                      >
+                        {locale === 'zh_CN' ? '选范围' : 'Range'}
+                      </button>
+                    </div>
                   </div>
+                  {/* Timeline scrubber */}
+                  {data.frames.length > 1 && (
+                    <input
+                      type="range"
+                      min={0}
+                      max={data.frames.length - 1}
+                      value={previewFrame}
+                      onChange={(e) => {
+                        setPlaying(false)
+                        setPreviewFrame(Number(e.target.value))
+                      }}
+                      className="w-full accent-ag-accent cursor-pointer"
+                    />
+                  )}
                 </div>
               </div>
 
@@ -187,15 +303,35 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
                     >
                       <div className="aspect-square rounded-lg bg-checkerboard overflow-hidden flex items-center justify-center mb-1.5">
                         <img
-                          src={window.aritsia.toFileUrl(frame.path)}
+                          src={window.aritsia.toFileUrl(replaceMap[frame.index] || frame.path)}
                           alt={`Frame ${frame.index + 1}`}
                           className="max-w-full max-h-full object-contain"
                         />
                       </div>
                       <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-ag-text font-medium">#{frame.index + 1}</span>
+                        <span className="text-ag-text font-medium">
+                          #{frame.index + 1}
+                          {replaceMap[frame.index] ? ' *' : ''}
+                        </span>
                         <span className="text-ag-muted">{frame.duration}ms</span>
                       </div>
+                      {anomalies[frame.index] !== undefined && (
+                        <div className="mt-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9.5px]">
+                          {locale === 'zh_CN' ? '跳变' : 'Jump'} {anomalies[frame.index]}
+                        </div>
+                      )}
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void handleReplaceFrame(frame.index)
+                        }}
+                        className="absolute top-2.5 left-2.5 p-1 rounded bg-black/65 text-white/75 hover:text-white opacity-0 group-hover:opacity-100 transition"
+                        title={locale === 'zh_CN' ? '局部替换此帧' : 'Replace this frame'}
+                      >
+                        <Replace className="w-3 h-3" />
+                      </span>
                       {checked && (
                         <div className="absolute top-2.5 right-2.5 w-5 h-5 rounded-full bg-ag-accent text-[#0c0d10] flex items-center justify-center">
                           <Check className="w-3 h-3 stroke-[2.8]" />
@@ -209,15 +345,25 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
           ) : null}
         </div>
 
-        <div className="px-4 py-2.5 border-t border-white/[0.07] flex items-center justify-between shrink-0">
-          <button
-            onClick={handleReassemble}
-            disabled={chosenFrames.length === 0}
-            className="px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[12.5px] text-ag-text disabled:opacity-40 flex items-center gap-1.5 transition"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{t(locale, 'gifReassembleBtn')}</span>
-          </button>
+        <div className="px-4 py-2.5 border-t border-white/[0.07] flex items-center justify-between gap-2 flex-wrap shrink-0">
+          <div className="flex items-center gap-2">
+            <select
+              value={outputFormat}
+              onChange={(e) => setOutputFormat(e.target.value as 'gif' | 'webp')}
+              className="px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
+            >
+              <option value="gif">GIF</option>
+              <option value="webp">WebP</option>
+            </select>
+            <button
+              onClick={handleReassemble}
+              disabled={chosenFrames.length === 0}
+              className="px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[12.5px] text-ag-text disabled:opacity-40 flex items-center gap-1.5 transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{t(locale, 'gifReassembleBtn')} ({outputFormat.toUpperCase()})</span>
+            </button>
+          </div>
 
           <div className="flex items-center gap-2.5">
             <button

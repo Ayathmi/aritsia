@@ -1,5 +1,7 @@
 # Aritsia
 
+**简体中文** · [English](README_EN.md) · [安全策略 (SECURITY)](SECURITY.md) · [更新日志 (CHANGELOG)](CHANGELOG.md) · [贡献指南 (CONTRIBUTING)](CONTRIBUTING.md)
+
 Aritsia 是一款面向数位绘画、游戏美术与日常图文协作的跨平台 AI 客户端，现已支持 **Windows、macOS、Linux 和 Android**。
 
 制作的初衷是为了解决用中转API时，文本模型和生图模型被分配到2个分组的问题。原型是作者自己的社团培训工具。

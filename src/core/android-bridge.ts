@@ -8,6 +8,7 @@ import type {
   AskQuestionState,
   AttachmentItem,
   ControlMode,
+  GenerationRecord,
   GifDisassembleResult,
   ImageGenEvent,
   ImageInspectResult,
@@ -15,6 +16,7 @@ import type {
   OfficeRenderResult,
   PsdInspectResult,
   PythonRuntimeStatus,
+  SecretProtectionStatus,
   Session,
   SubAgentMode,
   SubAgentSession,
@@ -33,6 +35,7 @@ import {
   type ModelVendor
 } from '@shared/models'
 import { getAllowedToolNames } from '@shared/agent-tools'
+import { redactSensitiveText, validateEndpointBaseUrl } from '@shared/security'
 import {
   buildStatsOverview,
   canAgentCommunicate,
@@ -97,6 +100,63 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
   let workspacesCache: Workspace[] | null = null
   let sessionsCache: Map<string, Session> | null = null
   let usageCache: UsageRecord[] | null = null
+  let historyCache: GenerationRecord[] | null = null
+  const ANDROID_SECRET_SENTINEL = '__ARITSIA_KEYSTORE_ENC__:'
+
+  const encryptSecretAndroid = async (plain: string): Promise<string> => {
+    if (!plain || plain.startsWith(ANDROID_SECRET_SENTINEL)) return plain
+    try {
+      const res = await invokeNative<{ encrypted?: string }>('secrets.encrypt', {
+        plaintext: plain
+      })
+      if (res?.encrypted) return `${ANDROID_SECRET_SENTINEL}${res.encrypted}`
+    } catch {
+      // Fallback if Keystore unavailable
+    }
+    return plain
+  }
+
+  const decryptSecretAndroid = async (val: string): Promise<string> => {
+    if (!val || !val.startsWith(ANDROID_SECRET_SENTINEL)) return val
+    try {
+      const res = await invokeNative<{ plaintext?: string }>('secrets.decrypt', {
+        encrypted: val.slice(ANDROID_SECRET_SENTINEL.length)
+      })
+      return res?.plaintext ?? ''
+    } catch {
+      return ''
+    }
+  }
+
+  const loadHistory = async (): Promise<GenerationRecord[]> => {
+    if (historyCache) return structuredClone(historyCache)
+    const env = await getEnv()
+    const raw = await invokeNative<string | null>('fs.readText', {
+      path: joinPath(env.storageRoot, 'generation-history.json')
+    })
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) {
+          historyCache = parsed
+          return structuredClone(parsed)
+        }
+      } catch {
+        // ignore
+      }
+    }
+    historyCache = []
+    return []
+  }
+
+  const saveHistory = async (list: GenerationRecord[]): Promise<void> => {
+    historyCache = list.slice(0, 1000)
+    const env = await getEnv()
+    await invokeNative('fs.writeText', {
+      path: joinPath(env.storageRoot, 'generation-history.json'),
+      content: JSON.stringify(historyCache, null, 2)
+    })
+  }
 
   const activeAbortControllers = new Map<string, AbortController>()
   const subAgentControllers = new Map<string, AbortController>()
@@ -178,6 +238,21 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         enableAdobeTools: false,
         storageRoot: env.storageRoot
       }
+      // S01: Hydrate Android Keystore encrypted API keys
+      if (merged.textApi?.apiKey) {
+        merged.textApi.apiKey = await decryptSecretAndroid(merged.textApi.apiKey)
+      }
+      if (merged.imageApi?.apiKey) {
+        merged.imageApi.apiKey = await decryptSecretAndroid(merged.imageApi.apiKey)
+      }
+      for (const p of merged.providers || []) {
+        if (p.apiKey) {
+          p.apiKey = await decryptSecretAndroid(p.apiKey)
+        }
+      }
+      if (merged.resetControlModeOnRestart !== false && merged.controlMode === 'unrestricted') {
+        merged.controlMode = 'read_only'
+      }
       settingsCache = normalizeProvidersOnSettings(merged)
       return structuredClone(settingsCache)
     } catch {
@@ -226,9 +301,22 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
       }
     }
     settingsCache = normalizeProvidersOnSettings(next)
+    // S01: Encrypt secrets with Android Keystore AES-256-GCM before writing config.json
+    const diskClone = structuredClone(settingsCache)
+    if (diskClone.textApi?.apiKey) {
+      diskClone.textApi.apiKey = await encryptSecretAndroid(diskClone.textApi.apiKey)
+    }
+    if (diskClone.imageApi?.apiKey) {
+      diskClone.imageApi.apiKey = await encryptSecretAndroid(diskClone.imageApi.apiKey)
+    }
+    for (const p of diskClone.providers || []) {
+      if (p.apiKey) {
+        p.apiKey = await encryptSecretAndroid(p.apiKey)
+      }
+    }
     await invokeNative('fs.writeText', {
       path: joinPath(env.storageRoot, 'config.json'),
-      content: JSON.stringify(settingsCache, null, 2)
+      content: JSON.stringify(diskClone, null, 2)
     })
     return structuredClone(settingsCache)
   }
@@ -1469,6 +1557,76 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
     openai: {
       fetchModels: fetchModelsNative,
 
+      checkProviderHealth: async (config, fallbackBaseUrl, expectedModel) => {
+        const started = Date.now()
+        const targetUrl =
+          config.useCustomBaseUrl && config.customBaseUrl.trim()
+            ? config.customBaseUrl.trim()
+            : fallbackBaseUrl || 'https://api.openai.com/v1'
+        const urlCheck = validateEndpointBaseUrl(targetUrl)
+        if (!urlCheck.ok) {
+          return {
+            ok: false,
+            status: 'invalid_format' as const,
+            latencyMs: Date.now() - started,
+            modelCount: 0,
+            isLocalLoopback: false,
+            message: urlCheck.error || 'Invalid Base URL'
+          }
+        }
+        if (!config.apiKey.trim() && !urlCheck.isLocalLoopback) {
+          return {
+            ok: false,
+            status: 'invalid_format' as const,
+            latencyMs: Date.now() - started,
+            modelCount: 0,
+            isLocalLoopback: false,
+            message: 'API Key is empty'
+          }
+        }
+        try {
+          const fetched = await fetchModelsNative(config, fallbackBaseUrl)
+          const latencyMs = Date.now() - started
+          if (
+            expectedModel &&
+            fetched.all.length > 0 &&
+            !fetched.all.some((m) => m.toLowerCase() === expectedModel.toLowerCase())
+          ) {
+            return {
+              ok: false,
+              status: 'model_mismatch' as const,
+              latencyMs,
+              modelCount: fetched.all.length,
+              isLocalLoopback: urlCheck.isLocalLoopback,
+              message: `Connected (${fetched.all.length} models), "${expectedModel}" not found.`
+            }
+          }
+          return {
+            ok: true,
+            status: 'ok' as const,
+            latencyMs,
+            modelCount: fetched.all.length,
+            isLocalLoopback: urlCheck.isLocalLoopback,
+            message: `Connected (${fetched.all.length} models in ${latencyMs}ms)`
+          }
+        } catch (err) {
+          const msg = redactSensitiveText(err instanceof Error ? err.message : String(err))
+          const status = /\b401\b|\b403\b|unauthoriz|invalid.*key/i.test(msg)
+            ? ('invalid_key' as const)
+            : /\b402\b|\b429\b|quota|balance|insufficient/i.test(msg)
+              ? ('insufficient_quota' as const)
+              : ('network_error' as const)
+          return {
+            ok: false,
+            status,
+            latencyMs: Date.now() - started,
+            modelCount: 0,
+            isLocalLoopback: urlCheck.isLocalLoopback,
+            message: msg
+          }
+        }
+      },
+
       sendText: async (payload) => {
         const settings = await loadSettings()
         const env = await getEnv()
@@ -1860,10 +2018,11 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         const name = basename(filePath)
         const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
 
-        if (ext === '.psd') {
+        if (ext === '.psd' || ext === '.psb') {
           const psdInfo = await callPython<PsdInspectResult>('inspect_psd', {
             psd_path: filePath,
-            thumb_dir: env.cacheDir
+            thumb_dir: env.cacheDir,
+            lazy_preview: ext === '.psb'
           })
           return {
             id,
@@ -1877,6 +2036,28 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
             psdInfo,
             selectedLayerIds: [],
             psdApplyStyles: settings.applyPsdStylesByDefault
+          }
+        }
+
+        if (ext === '.pdf') {
+          const officeInfo: OfficeDocInfo = {
+            path: filePath,
+            name,
+            format: 'pdf',
+            category: 'pdf',
+            legacy: false,
+            pageCount: 1,
+            summaryText: `PDF Document (${name})`,
+            previewPath: null
+          }
+          return {
+            id,
+            kind: 'office',
+            name,
+            path: filePath,
+            sourcePath: filePath,
+            mimeType: 'application/pdf',
+            officeInfo
           }
         }
 
@@ -1968,23 +2149,40 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
 
       reassembleGif: async (payload) => {
         const env = await getEnv()
-        const tmpOut = joinPath(env.cacheDir, `edited_${Date.now()}.gif`)
-        const res = await callPython<{ outputPath: string; frameCount: number }>('reassemble_gif', {
-          frame_paths: payload.framePaths,
-          durations: payload.durations,
-          output_path: tmpOut,
-          loop: payload.loop ?? 0
-        })
+        const fmt = payload.outputFormat === 'webp' ? 'webp' : 'gif'
+        const tmpOut = joinPath(env.cacheDir, `edited_${Date.now()}.${fmt}`)
+        const res = await callPython<{ outputPath: string; frameCount: number; format?: string }>(
+          'reassemble_gif',
+          {
+            frame_paths: payload.framePaths,
+            durations: payload.durations,
+            output_path: tmpOut,
+            loop: payload.loop ?? 0,
+            output_format: fmt,
+            disposals: payload.disposals ?? null,
+            replace_map: payload.replaceMap ?? null
+          }
+        )
         const saved = await invokeNative<{ canceled: boolean; outputPath?: string }>(
           'dialog.saveFile',
           {
             sourcePath: res.outputPath,
             suggestedName: basename(tmpOut),
-            mimeType: 'image/gif'
+            mimeType: fmt === 'webp' ? 'image/webp' : 'image/gif'
           }
         )
         if (saved.canceled) return null
-        return { outputPath: saved.outputPath || res.outputPath, frameCount: res.frameCount }
+        return {
+          outputPath: saved.outputPath || res.outputPath,
+          frameCount: res.frameCount,
+          format: res.format || fmt
+        }
+      },
+
+      analyzeGifContinuity: async (payload) => {
+        return callPython('analyze_gif_continuity', {
+          frame_paths: payload.framePaths
+        })
       },
 
       extractSelection: async (payload) => {
@@ -1994,15 +2192,57 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           source_image_path: payload.sourceImagePath,
           mask_png_base64: payload.maskPngBase64,
           output_dir: outDir,
-          crop_to_selection: payload.cropToSelection
+          crop_to_selection: payload.cropToSelection,
+          feather_px: payload.featherPx ?? 0,
+          expand_px: payload.expandPx ?? 0
+        })
+      },
+
+      prepareOutpaint: async (payload) => {
+        const env = await getEnv()
+        const outDir = joinPath(env.cacheDir, 'selections', sanitizeFsName(payload.sessionId, 'draft'))
+        return callPython('prepare_outpaint_canvas', {
+          source_image_path: payload.sourceImagePath,
+          pad_left: payload.padLeft,
+          pad_top: payload.padTop,
+          pad_right: payload.padRight,
+          pad_bottom: payload.padBottom,
+          output_dir: outDir
+        })
+      },
+
+      renderPsdLayerThumb: async (payload) => {
+        const env = await getEnv()
+        return callPython('render_psd_layer_thumb', {
+          psd_path: payload.psdPath,
+          layer_id: payload.layerId,
+          thumb_dir: env.cacheDir,
+          max_size: payload.maxSize ?? 320
+        })
+      },
+
+      listPsdBackups: async (payload) => {
+        const env = await getEnv()
+        return callPython('list_psd_backups', {
+          source_psd_path: payload.sourcePsdPath,
+          backup_dir: joinPath(env.cacheDir, 'psd_backups')
+        })
+      },
+
+      restorePsdBackup: async (payload) => {
+        const env = await getEnv()
+        return callPython('restore_psd_backup', {
+          backup_path: payload.backupPath,
+          target_psd_path: payload.targetPsdPath,
+          backup_dir: joinPath(env.cacheDir, 'psd_backups')
         })
       },
 
       mergeToPsd: async (payload) => {
         const env = await getEnv()
-        const stem = basename(payload.sourcePsdPath).replace(/\.psd$/i, '') || 'merged'
+        const stem = basename(payload.sourcePsdPath).replace(/\.ps[db]$/i, '') || 'merged'
         const tmpTarget = joinPath(env.cacheDir, `${stem}_aritsia_${Date.now()}.psd`)
-        const res = await callPython<{ outputPath: string; layerName: string }>(
+        const res = await callPython<{ outputPath: string; layerName: string; backupPath?: string | null; mtimeMs?: number }>(
           'merge_image_into_psd',
           {
             source_psd_path: payload.sourcePsdPath,
@@ -2015,7 +2255,18 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
             offset_y: payload.offsetY ?? 0,
             target_width: payload.targetWidth,
             target_height: payload.targetHeight,
-            opacity: payload.opacity ?? 255
+            opacity: payload.opacity ?? 255,
+            target_group_id: payload.targetGroupId || null,
+            target_layer_id: payload.targetLayerId || null,
+            insert_position: payload.insertPosition || 'top',
+            blend_mode: payload.blendMode || 'normal',
+            clipping: Boolean(payload.clipping),
+            name_template: payload.nameTemplate || null,
+            role_name: payload.roleName || null,
+            part_name: payload.partName || null,
+            expected_mtime_ms: payload.expectedMtimeMs ?? null,
+            backup_dir: joinPath(env.cacheDir, 'psd_backups'),
+            backup_retention: payload.backupRetention ?? 5
           }
         )
         if (payload.mode === 'save_as') {
@@ -2031,17 +2282,44 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           return {
             canceled: false,
             outputPath: saved.outputPath || res.outputPath,
-            layerName: res.layerName
+            layerName: res.layerName,
+            backupPath: res.backupPath,
+            mtimeMs: res.mtimeMs
           }
         }
-        return { canceled: false, outputPath: res.outputPath, layerName: res.layerName }
+        return {
+          canceled: false,
+          outputPath: res.outputPath,
+          layerName: res.layerName,
+          backupPath: res.backupPath,
+          mtimeMs: res.mtimeMs
+        }
       },
 
       exportPng: async (payload) => {
+        const settings = await loadSettings()
+        const env = await getEnv()
+        let srcPath = payload.imagePath
+        if (settings.embedAiProvenanceMetadata || settings.watermarkExportedImages) {
+          try {
+            const tmpProv = joinPath(env.cacheDir, `prov_${Date.now()}.png`)
+            await callPython('apply_ai_provenance_png', {
+              source_path: payload.imagePath,
+              output_path: tmpProv,
+              model: payload.model || 'AI',
+              prompt_summary: (payload.prompt || '').slice(0, 240),
+              add_watermark: Boolean(settings.watermarkExportedImages),
+              watermark_text: 'AI Generated · Aritsia'
+            })
+            srcPath = tmpProv
+          } catch {
+            // fallback
+          }
+        }
         const saved = await invokeNative<{ canceled: boolean; outputPath?: string }>(
           'dialog.saveFile',
           {
-            sourcePath: payload.imagePath,
+            sourcePath: srcPath,
             suggestedName: payload.suggestedName || basename(payload.imagePath) || 'aritsia.png',
             mimeType: 'image/png'
           }
@@ -2098,6 +2376,97 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         await invokeNative('fs.writeBase64', { path: outPath, base64: rawB64 })
         return { path: outPath }
       }
+    },
+
+    security: {
+      getSecretStatus: async (): Promise<SecretProtectionStatus> => {
+        try {
+          const st = await invokeNative<{ available: boolean; backend?: string }>('secrets.status')
+          return {
+            available: Boolean(st?.available),
+            backend: st?.available ? 'android_keystore' : 'fallback_plaintext'
+          }
+        } catch {
+          return { available: false, backend: 'fallback_plaintext' }
+        }
+      },
+      deleteProviderSecret: async (providerId: string) => {
+        const s = await loadSettings()
+        const providers = (s.providers || []).map((p) =>
+          p.id === providerId ? { ...p, apiKey: '' } : p
+        )
+        await saveSettings({ providers })
+        return true
+      },
+      listAuditLogs: async () => [],
+      verifyAuditChain: async () => ({ valid: true, checkedCount: 0 }),
+      clearAuditLogs: async () => true,
+      exportAuditReport: async () => ({ canceled: true, privacyFindings: [] }),
+      listNetworkAudit: async () => [],
+      clearNetworkAudit: async () => true,
+      exportSafeConfig: async () => ({ canceled: true }),
+      importSafeConfig: async () => ({ canceled: true })
+    },
+
+    history: {
+      list: async (filter) => {
+        let rows = await loadHistory()
+        if (filter?.workspaceId) rows = rows.filter((r) => r.workspaceId === filter.workspaceId)
+        if (filter?.sessionId) rows = rows.filter((r) => r.sessionId === filter.sessionId)
+        if (filter?.tag) {
+          const tg = filter.tag.toLowerCase()
+          rows = rows.filter((r) => r.tags.some((t) => t.toLowerCase() === tg))
+        }
+        if (filter?.query) {
+          const q = filter.query.toLowerCase()
+          rows = rows.filter(
+            (r) =>
+              r.prompt.toLowerCase().includes(q) ||
+              r.model.toLowerCase().includes(q) ||
+              r.tags.some((t) => t.toLowerCase().includes(q))
+          )
+        }
+        return rows.slice(0, filter?.limit ?? 200)
+      },
+      add: async (rec) => {
+        const rows = await loadHistory()
+        const item: GenerationRecord = {
+          id: `gen_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: Date.now(),
+          sessionId: rec.sessionId,
+          workspaceId: rec.workspaceId,
+          providerId: rec.providerId,
+          model: rec.model,
+          prompt: rec.prompt,
+          negativePrompt: rec.negativePrompt,
+          size: rec.size,
+          quality: rec.quality,
+          background: rec.background,
+          seed: rec.seed,
+          requestId: rec.requestId,
+          maskPath: rec.maskPath,
+          parentImagePath: rec.parentImagePath,
+          referenceImageHashes: rec.referenceImageHashes || [],
+          outputPaths: rec.outputPaths || [],
+          tags: rec.tags || []
+        }
+        await saveHistory([item, ...rows])
+        return item
+      },
+      updateTags: async (id, tags) => {
+        const rows = await loadHistory()
+        const idx = rows.findIndex((r) => r.id === id)
+        if (idx < 0) return null
+        rows[idx] = { ...rows[idx], tags: Array.from(new Set(tags.filter(Boolean))) }
+        await saveHistory(rows)
+        return rows[idx]
+      },
+      delete: async (id) => {
+        const rows = await loadHistory()
+        await saveHistory(rows.filter((r) => r.id !== id))
+        return true
+      },
+      archiveBatch: async () => ({ targetRoot: '', archived: [] })
     },
 
     stats: {

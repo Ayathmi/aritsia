@@ -71,6 +71,8 @@ interface AppState {
   imageQuality: ImageGenerationParams['quality']
   imageBackground: ImageGenerationParams['background']
   imageCount: number
+  imageNegativePrompt: string
+  imageSeed?: number
 
   // Concurrency, streaming & timeline insertion queues per session
   timelineQueues: Record<string, TimelineQueueState>
@@ -100,7 +102,7 @@ interface AppState {
   }) => Promise<Workspace>
   updateWorkspace: (
     id: string,
-    patch: { name?: string; folders?: string[]; primaryFolder?: string }
+    patch: Partial<Omit<Workspace, 'id' | 'createdAt'>>
   ) => Promise<Workspace>
   deleteWorkspace: (id: string) => Promise<void>
   selectWorkspace: (workspaceId: string) => void
@@ -160,7 +162,10 @@ interface AppState {
     quality?: ImageGenerationParams['quality']
     background?: ImageGenerationParams['background']
     n?: number
+    negativePrompt?: string
+    seed?: number | undefined
   }) => void
+  togglePinMessage: (sessionId: string, itemId: string) => Promise<void>
 
   // AI Operations
   sendTextMessage: (overrideText?: string, overrideAttachments?: AttachmentItem[]) => Promise<void>
@@ -192,10 +197,10 @@ function clearStreamingSaveTimer(sessionId: string): void {
 
 function findPrimaryPsd(attachments: AttachmentItem[], existing?: string): string | undefined {
   for (const att of attachments) {
-    if (att.originPsdPath && att.originPsdPath.toLowerCase().endsWith('.psd')) {
+    if (att.originPsdPath && /\.ps[db]$/i.test(att.originPsdPath)) {
       return att.originPsdPath
     }
-    if (att.kind === 'psd' || att.sourcePath.toLowerCase().endsWith('.psd')) {
+    if (att.kind === 'psd' || /\.ps[db]$/i.test(att.sourcePath)) {
       return att.sourcePath
     }
   }
@@ -385,6 +390,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   imageQuality: 'auto',
   imageBackground: 'auto',
   imageCount: 1,
+  imageNegativePrompt: '',
+  imageSeed: undefined,
 
   timelineQueues: {},
   activeTextTasks: {},
@@ -917,8 +924,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       imageSize: patch.size ?? st.imageSize,
       imageQuality: patch.quality ?? st.imageQuality,
       imageBackground: patch.background ?? st.imageBackground,
-      imageCount: patch.n ?? st.imageCount
+      imageCount: patch.n ?? st.imageCount,
+      imageNegativePrompt:
+        patch.negativePrompt !== undefined ? patch.negativePrompt : st.imageNegativePrompt,
+      imageSeed: 'seed' in patch ? patch.seed : st.imageSeed
     })),
+
+  togglePinMessage: async (sessionId, itemId) => {
+    const st = get()
+    const sess = st.sessions.find((s) => s.id === sessionId)
+    if (!sess) return
+    const next: Session = {
+      ...sess,
+      items: sess.items.map((it) => (it.id === itemId ? { ...it, pinned: !it.pinned } : it)),
+      updatedAt: Date.now()
+    }
+    set((prev) => ({
+      sessions: prev.sessions.map((s) => (s.id === sessionId ? next : s))
+    }))
+    await window.aritsia.session.save(next)
+  },
 
   sendTextMessage: async (overrideText, overrideAttachments) => {
     const st = get()
@@ -1143,6 +1168,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const genParams: ImageGenerationParams = {
       model,
       prompt: promptText,
+      negativePrompt: st.imageNegativePrompt.trim() || undefined,
+      seed: st.imageSeed,
       size: st.imageSize,
       quality: st.imageQuality,
       background: st.imageBackground,

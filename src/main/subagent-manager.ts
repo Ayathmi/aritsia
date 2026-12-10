@@ -167,6 +167,9 @@ export function getAgentDepth(
 export class SubAgentManager {
   private runningControllers = new Map<string, AbortController>()
   private runningRequestCounts = new Map<string, number>()
+  private controllerTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private maxConcurrentSubAgents = 6
+  private subAgentTimeoutMs = 10 * 60 * 1000 // 10 minutes default reclamation timeout
 
   constructor(
     private storage: StorageManager,
@@ -199,16 +202,61 @@ export class SubAgentManager {
     return ids
   }
 
-  public registerController(agentId: string, ctrl: AbortController): void {
+  public registerController(agentId: string, ctrl: AbortController, timeoutMs?: number): void {
     this.runningControllers.set(agentId, ctrl)
+    const oldTimer = this.controllerTimers.get(agentId)
+    if (oldTimer) clearTimeout(oldTimer)
+    const effectiveTimeout = Math.max(30_000, timeoutMs ?? this.subAgentTimeoutMs)
+    const timer = setTimeout(() => {
+      if (this.runningControllers.get(agentId) === ctrl) {
+        try {
+          ctrl.abort()
+        } catch {
+          // ignore
+        }
+        this.runningControllers.delete(agentId)
+        this.controllerTimers.delete(agentId)
+        this.onRunningChange?.()
+      }
+    }, effectiveTimeout)
+    this.controllerTimers.set(agentId, timer)
     this.onRunningChange?.()
   }
 
   public clearController(agentId: string, ctrl?: AbortController): void {
     if (!ctrl || this.runningControllers.get(agentId) === ctrl) {
       this.runningControllers.delete(agentId)
+      const timer = this.controllerTimers.get(agentId)
+      if (timer) {
+        clearTimeout(timer)
+        this.controllerTimers.delete(agentId)
+      }
       this.onRunningChange?.()
     }
+  }
+
+  /** F17: Aggregate results across all SubAgents in a session */
+  public aggregateSubAgentResults(rootSessionId: string): Array<{
+    id: string
+    title: string
+    role: string
+    status: SubAgentSession['status']
+    latestSummary: string
+  }> {
+    const root = this.storage.getSession(rootSessionId)
+    if (!root) return []
+    return (root.subAgents || []).map((sub) => {
+      const lastAssistant = [...(sub.items || [])]
+        .reverse()
+        .find((it) => it.role === 'assistant' && it.content.trim())
+      return {
+        id: sub.id,
+        title: sub.title,
+        role: sub.role,
+        status: sub.status,
+        latestSummary: (lastAssistant?.content || '').trim().slice(0, 600)
+      }
+    })
   }
 
   public isRunning(agentId: string): boolean {
@@ -245,6 +293,12 @@ export class SubAgentManager {
     const depth = getAgentDepth(params.parentId, params.rootSessionId, root.subAgents || [])
     if (depth >= 4) {
       throw new Error('Maximum SubAgent nesting depth (4) reached.')
+    }
+    const activeSubs = (root.subAgents || []).filter((s) => s.status === 'running').length
+    if (activeSubs >= this.maxConcurrentSubAgents) {
+      throw new Error(
+        `Maximum concurrent SubAgents (${this.maxConcurrentSubAgents}) reached. Wait for an active SubAgent to finish or stop one first.`
+      )
     }
 
     const now = Date.now()

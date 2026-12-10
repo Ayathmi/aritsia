@@ -20,7 +20,8 @@ import {
   Info,
   FileText,
   FileSpreadsheet,
-  Presentation
+  Presentation,
+  Pin
 } from 'lucide-react'
 import type {
   AskQuestionState,
@@ -40,6 +41,7 @@ interface MessageItemProps {
   onContextMenuText: (e: React.MouseEvent, selectedText: string) => void
   onOpenImageLightbox: (path: string) => void
   onOpenOfficeDoc?: (attachment: AttachmentItem) => void
+  onTogglePin?: (itemId: string) => void
 }
 
 /** Item #2: Flat expandable reasoning block directly on the canvas (NO rounded rectangle wrapper) */
@@ -471,7 +473,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   item,
   onContextMenuText,
   onOpenImageLightbox,
-  onOpenOfficeDoc
+  onOpenOfficeDoc,
+  onTogglePin
 }) => {
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
 
@@ -609,6 +612,28 @@ export const MessageItem: React.FC<MessageItemProps> = ({
               {item.content}
             </div>
           )}
+
+          {onTogglePin && (
+            <div className="flex justify-end pt-0.5">
+              <button
+                type="button"
+                onClick={() => onTogglePin(item.id)}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] transition ${
+                  item.pinned
+                    ? 'bg-amber-500/20 text-amber-200'
+                    : 'text-ag-muted hover:text-white opacity-60 hover:opacity-100'
+                }`}
+                title={
+                  locale === 'zh_CN'
+                    ? '置顶消息将在上下文压缩时始终保留'
+                    : 'Pinned messages are preserved verbatim during compaction'
+                }
+              >
+                <Pin className="w-3 h-3" />
+                {item.pinned && <span>{locale === 'zh_CN' ? '已置顶' : 'Pinned'}</span>}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     )
@@ -641,6 +666,26 @@ export const MessageItem: React.FC<MessageItemProps> = ({
               · {item.usage.totalTokens.toLocaleString()} tok
             </span>
           ) : null}
+
+          {onTogglePin && (
+            <button
+              type="button"
+              onClick={() => onTogglePin(item.id)}
+              className={`ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] transition ${
+                item.pinned
+                  ? 'bg-amber-500/20 text-amber-200'
+                  : 'text-ag-muted hover:text-white opacity-55 hover:opacity-100'
+              }`}
+              title={
+                locale === 'zh_CN'
+                  ? '置顶此条回复（上下文压缩时始终保留）'
+                  : 'Pin message to preserve during compaction'
+              }
+            >
+              <Pin className="w-3 h-3" />
+              {item.pinned && <span>{locale === 'zh_CN' ? '已置顶' : 'Pinned'}</span>}
+            </button>
+          )}
         </div>
 
         {/* Chronologically Interleaved Blocks: Multiple Flat Reasoning Sections, Tools, Ask Prompts, & Output */}

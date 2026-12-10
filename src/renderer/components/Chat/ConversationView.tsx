@@ -16,7 +16,13 @@ import {
   Activity,
   Archive,
   ChevronRight,
-  Loader2
+  Loader2,
+  Unlock,
+  History,
+  Layers,
+  Workflow,
+  FileDiff,
+  Check
 } from 'lucide-react'
 import type { AttachmentItem, GeneratedImageItem, Session, TimelineItem, Workspace } from '@shared/types'
 import { getModelContextLimit } from '@shared/models'
@@ -26,6 +32,10 @@ import { MessageItem } from './MessageItem'
 import { GeneratedImageCard } from './GeneratedImageCard'
 import { Composer } from './Composer'
 import { SubAgentTreePopover } from './SubAgentTreePopover'
+import { ImageAnnotateModal } from './ImageAnnotateModal'
+import { GenerationHistoryModal } from './GenerationHistoryModal'
+import { BatchArtModal } from './BatchArtModal'
+import { WorkflowTemplatesModal } from './WorkflowTemplatesModal'
 import { MergeModal } from '../Merge/MergeModal'
 import { SelectionEditorModal } from '../Selection/SelectionEditorModal'
 import { DocumentStudioModal } from '../Document/DocumentStudioModal'
@@ -43,6 +53,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const activeAgentBySession = useAppStore((s) => s.activeAgentBySession)
   const compactingSessions = useAppStore((s) => s.compactingSessions)
   const setActiveSubAgent = useAppStore((s) => s.setActiveSubAgent)
+  const setControlMode = useAppStore((s) => s.setControlMode)
   const stopSubAgent = useAppStore((s) => s.stopSubAgent)
   const openTraceView = useAppStore((s) => s.openTraceView)
   const compactSessionContext = useAppStore((s) => s.compactSessionContext)
@@ -52,6 +63,12 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const sendTextMessage = useAppStore((s) => s.sendTextMessage)
   const addAttachments = useAppStore((s) => s.addAttachments)
   const setComposerMode = useAppStore((s) => s.setComposerMode)
+  const setComposerPrompt = useAppStore((s) => s.setComposerPrompt)
+  const setImageOptions = useAppStore((s) => s.setImageOptions)
+  const togglePinMessage = useAppStore((s) => s.togglePinMessage)
+  const imageSize = useAppStore((s) => s.imageSize)
+  const imageQuality = useAppStore((s) => s.imageQuality)
+  const imageBackground = useAppStore((s) => s.imageBackground)
   const showToast = useAppStore((s) => s.showToast)
 
   const locale = settings.locale
@@ -78,6 +95,32 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   } | null>(null)
   const [maskTargetAttachment, setMaskTargetAttachment] = useState<AttachmentItem | null>(null)
   const [officeTargetAttachment, setOfficeTargetAttachment] = useState<AttachmentItem | null>(null)
+  const [annotateTarget, setAnnotateTarget] = useState<GeneratedImageItem | null>(null)
+  const [historyModalOpen, setHistoryModalOpen] = useState(false)
+  const [batchModalOpen, setBatchModalOpen] = useState(false)
+  const [workflowModalOpen, setWorkflowModalOpen] = useState(false)
+  const [stagedItems, setStagedItems] = useState<
+    Array<{
+      id: string
+      targetPath: string
+      action: 'create' | 'modify'
+      summary: string
+      previewDiff?: string
+    }>
+  >([])
+
+  useEffect(() => {
+    if (!window.aritsia.staging) return
+    const loadStaging = () => {
+      window.aritsia.staging
+        ?.list(session.id)
+        .then((list) => setStagedItems(list || []))
+        .catch(() => {})
+    }
+    loadStaging()
+    const timer = setInterval(loadStaging, 6000)
+    return () => clearInterval(timer)
+  }, [session.id])
 
   const timelineEndRef = useRef<HTMLDivElement | null>(null)
 
@@ -266,6 +309,58 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             <Activity className="w-3.5 h-3.5" />
             <span>{t(locale, 'traceViewBtn')}</span>
           </button>
+
+          {/* F05: Generation History & Prompt Templates */}
+          <button
+            type="button"
+            onClick={() => setHistoryModalOpen(true)}
+            className="h-7 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1 transition shrink-0"
+            title={locale === 'zh_CN' ? '生图历史与模板库' : 'Generation History & Templates'}
+          >
+            <History className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">{locale === 'zh_CN' ? '历史' : 'History'}</span>
+          </button>
+
+          {/* F06: Batch Art Pipeline */}
+          {!isAndroid && (
+            <button
+              type="button"
+              onClick={() => setBatchModalOpen(true)}
+              className="h-7 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1 transition shrink-0"
+              title={locale === 'zh_CN' ? '批处理出图与归档' : 'Batch Art Pipeline'}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">{locale === 'zh_CN' ? '批处理' : 'Batch'}</span>
+            </button>
+          )}
+
+          {/* F17: Workflow & SubAgent Templates */}
+          <button
+            type="button"
+            onClick={() => setWorkflowModalOpen(true)}
+            className="h-7 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1 transition shrink-0"
+            title={locale === 'zh_CN' ? '工作流模板' : 'Workflow Templates'}
+          >
+            <Workflow className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">{locale === 'zh_CN' ? '工作流' : 'Workflows'}</span>
+          </button>
+
+          {/* S03: Persistent top-bar warning badge whenever Unrestricted mode is active */}
+          {(session.controlMode || settings.controlMode) === 'unrestricted' && (
+            <button
+              type="button"
+              onClick={() => void setControlMode('read_only')}
+              title={
+                locale === 'zh_CN'
+                  ? '当前处于「解除限制」模式（可访问工作区外文件），点击立刻降回只读'
+                  : 'Unrestricted mode active (external file access enabled). Click to reset to Read-Only.'
+              }
+              className="h-7 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-[11px] font-medium text-rose-300 flex items-center gap-1.5 transition shrink-0"
+            >
+              <Unlock className="w-3.5 h-3.5 shrink-0" />
+              <span>{locale === 'zh_CN' ? '解除限制 · 点击降级' : 'Unrestricted · Reset'}</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-[11.5px] flex-wrap">
@@ -323,6 +418,74 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
           )}
         </div>
       </div>
+
+      {/* F15: Two-Phase Staging Commit Review Bar (shown when workspace writes are staged) */}
+      {stagedItems.length > 0 && (
+        <div className="px-4 pt-2 shrink-0">
+          <div className="w-full max-w-[980px] mx-auto rounded-xl bg-amber-500/10 border border-amber-400/30 px-3.5 py-2 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[12px] text-amber-200">
+              <span className="flex items-center gap-1.5 font-medium">
+                <FileDiff className="w-3.5 h-3.5" />
+                <span>
+                  {locale === 'zh_CN'
+                    ? `待确认暂存写入 (${stagedItems.length})`
+                    : `Pending Staged Workspace Writes (${stagedItems.length})`}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  await window.aritsia.staging?.discardAll(session.id)
+                  setStagedItems([])
+                }}
+                className="text-[11px] text-amber-200/80 hover:text-white"
+              >
+                {locale === 'zh_CN' ? '全部放弃' : 'Discard All'}
+              </button>
+            </div>
+            <div className="space-y-1">
+              {stagedItems.map((st) => (
+                <div
+                  key={st.id}
+                  className="flex items-center justify-between gap-2 text-[11.5px] bg-black/25 rounded-lg px-2.5 py-1.5"
+                >
+                  <span className="text-white truncate">{st.summary}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await window.aritsia.staging?.commit(st.id)
+                        if (res?.ok) {
+                          setStagedItems((prev) => prev.filter((x) => x.id !== st.id))
+                          showToast(
+                            locale === 'zh_CN'
+                              ? `已原子提交写入：${res.targetPath}`
+                              : `Committed write: ${res.targetPath}`
+                          )
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-200 flex items-center gap-1"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>{locale === 'zh_CN' ? '提交' : 'Commit'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await window.aritsia.staging?.discard(st.id)
+                        setStagedItems((prev) => prev.filter((x) => x.id !== st.id))
+                      }}
+                      className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-red-500/25 text-ag-secondary hover:text-red-200"
+                    >
+                      {locale === 'zh_CN' ? '放弃' : 'Discard'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Accelerate Mode (Tier 3) Iteration Goal Banner (Root Session) */}
       {!activeSubAgent && session.iterationGoal && (
@@ -452,6 +615,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                   onOpenLightbox={setLightboxPath}
                   onEditGenerated={handleEditGenerated}
                   onMaskGenerated={openMaskEditorForImage}
+                  onAnnotateGenerated={setAnnotateTarget}
                 />
               )
             ) : (
@@ -463,6 +627,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                 }
                 onOpenImageLightbox={setLightboxPath}
                 onOpenOfficeDoc={setOfficeTargetAttachment}
+                onTogglePin={(itemId) => void togglePinMessage(session.id, itemId)}
               />
             )
           )}
@@ -674,6 +839,79 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
           } catch (err) {
             showToast(err instanceof Error ? err.message : String(err))
           }
+        }}
+      />
+
+      {/* F04: Visual Issue Annotation Modal */}
+      <ImageAnnotateModal
+        open={Boolean(annotateTarget)}
+        image={annotateTarget}
+        workspaceId={workspace.id}
+        sessionId={session.id}
+        onClose={() => setAnnotateTarget(null)}
+        onSubmitFeedback={({ feedbackText, annotatedAttachment, maskedAttachment }) => {
+          addAttachments(
+            maskedAttachment ? [annotatedAttachment, maskedAttachment] : [annotatedAttachment]
+          )
+          setComposerPrompt(feedbackText)
+          showToast(
+            locale === 'zh_CN'
+              ? '已将圈注反馈、标注图与蒙版填入输入框'
+              : 'Annotation feedback & mask loaded into Composer'
+          )
+        }}
+      />
+
+      {/* F05: Generation History, A/B Compare & Prompt Template Library */}
+      <GenerationHistoryModal
+        open={historyModalOpen}
+        workspaceId={workspace.id}
+        onClose={() => setHistoryModalOpen(false)}
+        onReuseParams={(p) => {
+          setComposerMode('image')
+          setComposerPrompt(p.prompt)
+          setImageOptions({
+            size: p.size,
+            quality: p.quality,
+            background: p.background,
+            negativePrompt: p.negativePrompt ?? '',
+            seed: p.seed
+          })
+          showToast(locale === 'zh_CN' ? '已复现历史生图参数' : 'Generation parameters restored')
+        }}
+      />
+
+      {/* F06: Batch Art Pipeline & Structured Archiver */}
+      <BatchArtModal
+        open={batchModalOpen}
+        workspaceId={workspace.id}
+        sessionId={session.id}
+        imageProviderId={session.selectedImageProviderId || settings.defaultImageProviderId}
+        imageModel={session.selectedImageModel || settings.defaultImageModel}
+        imageSize={imageSize}
+        imageQuality={imageQuality}
+        imageBackground={imageBackground}
+        onClose={() => setBatchModalOpen(false)}
+      />
+
+      {/* F17: Workflow & SubAgent Recipe Templates Modal */}
+      <WorkflowTemplatesModal
+        open={workflowModalOpen}
+        onClose={() => setWorkflowModalOpen(false)}
+        onLaunchWorkflow={(tpl) => {
+          setComposerMode('text')
+          const stepsText = tpl.steps
+            .map((s, idx) => `${idx + 1}. [${s.role}] ${s.title}: ${s.promptTemplate}`)
+            .join('\n')
+          setComposerPrompt(`[Workflow: ${tpl.name}]\n${tpl.systemPrompt}\n\nSteps:\n${stepsText}`)
+          if (tpl.controlMode !== 'unrestricted') {
+            void setControlMode(tpl.controlMode)
+          }
+          showToast(
+            locale === 'zh_CN'
+              ? `已加载工作流模板：${tpl.name}`
+              : `Loaded workflow template: ${tpl.name}`
+          )
         }}
       />
 

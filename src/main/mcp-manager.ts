@@ -1,6 +1,8 @@
+import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { spawn, execFileSync, type ChildProcessWithoutNullStreams } from 'child_process'
+import { isDangerousShellCommand, redactSensitiveText } from '@shared/security'
 import type {
   McpEnvPair,
   McpServerConfig,
@@ -197,6 +199,11 @@ export function importMcpbBundle(mcpbFilePath: string, storageRoot: string): Mcp
     }
   }
 
+  const packageSha256 = crypto
+    .createHash('sha256')
+    .update(fs.readFileSync(mcpbFilePath))
+    .digest('hex')
+
   return {
     id: `mcp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     name,
@@ -210,7 +217,56 @@ export function importMcpbBundle(mcpbFilePath: string, storageRoot: string): Mcp
     env,
     terminalShell: getDefaultMcpShell(process.platform),
     userConfigSchema,
-    userConfigValues
+    userConfigValues,
+    trustLevel: 'restricted',
+    packageSha256
+  }
+}
+
+/**
+ * S07: Inspect a `.mcpb` archive before importing so the UI can show its SHA-256 hash,
+ * startup command, arguments, environment keys, and permission summary for explicit user approval.
+ */
+export function inspectMcpbArchive(mcpbPath: string): {
+  fileName: string
+  sha256: string
+  sizeBytes: number
+  command: string
+  args: string[]
+  envKeys: string[]
+  name: string
+  displayName: string
+  description: string
+  dangerousWarning?: string
+} {
+  if (!fs.existsSync(mcpbPath)) {
+    throw new Error(`File not found: ${mcpbPath}`)
+  }
+  const buf = fs.readFileSync(mcpbPath)
+  const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
+  const tmpDir = path.join(path.dirname(mcpbPath), `.aritsia_mcpb_inspect_${Date.now()}`)
+  try {
+    const preview = importMcpbBundle(mcpbPath, tmpDir)
+    const flatArgs = flattenMcpArgs(preview)
+    const danger = isDangerousShellCommand(preview.command, flatArgs)
+    return {
+      fileName: path.basename(mcpbPath),
+      sha256,
+      sizeBytes: buf.length,
+      name: preview.name,
+      displayName: preview.displayName || preview.name,
+      description: preview.description || '',
+      command: preview.command,
+      args: flatArgs,
+      envKeys: (preview.env || []).map((e) => e.key),
+      dangerousWarning: danger.dangerous ? danger.reason : undefined
+    }
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    } catch {
+      // ignore cleanup error
+    }
   }
 }
 
@@ -228,24 +284,65 @@ class McpStdioClient {
 
   async connect(): Promise<void> {
     this.stop()
+    if (this.config.trustLevel === 'untrusted') {
+      throw new Error(
+        `MCP server "${this.config.name}" is marked Untrusted. Approve it in Settings -> MCP Trust Manager before connecting.`
+      )
+    }
+
     const command = resolveMcpTemplate((this.config.command || '').trim(), this.config)
     if (!command) {
       throw new Error('MCP startup command is empty')
     }
     const args = flattenMcpArgs(this.config)
-    const extraEnv = resolveMcpEnv(this.config)
-    const cwd =
-      this.config.bundleDir && fs.existsSync(this.config.bundleDir)
-        ? this.config.bundleDir
-        : undefined
+    const danger = isDangerousShellCommand(command, args)
+    if (danger.dangerous) {
+      throw new Error(`Blocked dangerous MCP command (${danger.reason})`)
+    }
 
-    this.proc = spawn(command, args, {
-      cwd,
-      env: { ...process.env, ...extraEnv },
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-      shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)
-    })
+    // S08: Strict environment allowlist so external MCP processes NEVER inherit provider API keys
+    const baseSafeEnvKeys = [
+      'PATH',
+      'Path',
+      'SYSTEMROOT',
+      'SystemRoot',
+      'COMSPEC',
+      'WINDIR',
+      'TEMP',
+      'TMP',
+      'HOME',
+      'USERPROFILE',
+      'LANG',
+      'LC_ALL',
+      'NODE_ENV'
+    ]
+    const safeEnv: Record<string, string> = {}
+    for (const k of [...baseSafeEnvKeys, ...(this.config.envAllowlist || [])]) {
+      const val = process.env[k]
+      if (val !== undefined) safeEnv[k] = val
+    }
+    const extraEnv = resolveMcpEnv(this.config)
+    const finalEnv = { ...safeEnv, ...extraEnv }
+
+    const cwd =
+      this.config.workingDir && fs.existsSync(this.config.workingDir)
+        ? this.config.workingDir
+        : this.config.bundleDir && fs.existsSync(this.config.bundleDir)
+          ? this.config.bundleDir
+          : undefined
+
+    try {
+      this.proc = spawn(command, args, {
+        cwd,
+        env: finalEnv,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)
+      })
+    } catch (spawnErr) {
+      const rawMsg = spawnErr instanceof Error ? spawnErr.message : String(spawnErr)
+      throw new Error(`MCP startup failed for "${command}": ${rawMsg}`)
+    }
 
     this.proc.stdout.setEncoding('utf8')
     this.proc.stderr.setEncoding('utf8')
@@ -254,38 +351,62 @@ class McpStdioClient {
       this.handleStdout(chunk)
     })
     this.proc.stderr.on('data', (chunk: string) => {
-      this.stderrTail = (this.stderrTail + chunk).slice(-1200)
+      this.stderrTail = (this.stderrTail + redactSensitiveText(chunk)).slice(-1600)
     })
-    this.proc.on('error', (err) => {
-      this.lastError = err.message
+    this.proc.on('error', (err: NodeJS.ErrnoException) => {
+      const hint =
+        err.code === 'ENOENT'
+          ? `Command "${command}" not found. Verify the runtime (node/python/npx/uvx) is installed and on PATH.`
+          : err.code === 'EACCES'
+            ? `Permission denied running "${command}". Check executable permissions.`
+            : err.message
+      this.lastError = hint
       this.connected = false
-      this.rejectAllPending(err)
+      this.rejectAllPending(new Error(hint))
     })
     this.proc.on('exit', (code) => {
       this.connected = false
-      const msg = `MCP server "${this.config.name}" exited (code=${code ?? 'null'}). ${this.stderrTail.trim()}`.trim()
+      const extraHint = /EADDRINUSE/i.test(this.stderrTail)
+        ? ' (Port already in use — check conflicting local servers.)'
+        : /MODULE_NOT_FOUND|No module named/i.test(this.stderrTail)
+          ? ' (Missing runtime dependency — inspect server stderr.)'
+          : ''
+      const msg = `MCP server "${this.config.name}" exited (code=${code ?? 'null'})${extraHint}. ${this.stderrTail.trim()}`.trim()
       this.lastError = msg
       this.rejectAllPending(new Error(msg))
     })
 
+    const timeoutMs = Math.max(5_000, Math.min(180_000, this.config.timeoutMs || 30_000))
     // 1. JSON-RPC initialize handshake
-    await this.request('initialize', {
-      protocolVersion: '2024-11-05',
-      capabilities: {},
-      clientInfo: { name: 'Aritsia', version: '1.0.8' }
-    })
+    await this.request(
+      'initialize',
+      {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'Aritsia', version: '1.0.8' }
+      },
+      timeoutMs
+    )
 
     // 2. notifications/initialized
     this.notify('notifications/initialized', {})
 
     // 3. tools/list
-    const listRes = await this.request('tools/list', {})
+    const listRes = await this.request('tools/list', {}, timeoutMs)
     const rawTools = Array.isArray(listRes.tools)
       ? (listRes.tools as Array<Record<string, unknown>>)
       : []
 
+    const allowlist =
+      this.config.trustLevel === 'restricted' &&
+      Array.isArray(this.config.allowedTools) &&
+      this.config.allowedTools.length > 0
+        ? new Set(this.config.allowedTools)
+        : null
+
     this.tools = rawTools
       .filter((t) => t && typeof t.name === 'string')
+      .filter((t) => (!allowlist ? true : allowlist.has(String(t.name))))
       .map((t) => {
         const rawName = String(t.name)
         return {
@@ -533,6 +654,23 @@ export class McpClientManager {
     return this.toolLookup.has(qualifiedName)
   }
 
+  resolveToolMeta(qualifiedName: string): { server: McpServerConfig; rawName: string } | null {
+    const ref = this.toolLookup.get(qualifiedName)
+    if (!ref) return null
+    const client = this.clients.get(ref.serverId)
+    if (!client) return null
+    return { server: client.config, rawName: ref.rawName }
+  }
+
+  stopServer(serverId: string): boolean {
+    const client = this.clients.get(serverId)
+    if (!client) return false
+    client.stop()
+    this.clients.delete(serverId)
+    this.rebuildToolLookup()
+    return true
+  }
+
   async callTool(
     qualifiedName: string,
     args: Record<string, unknown>
@@ -554,13 +692,16 @@ export class McpClientManager {
       }
     }
     const raw = await client.callTool(ref.rawName, args)
+    const maxBytes = Math.max(4096, Math.min(512 * 1024, client.config.maxOutputBytes || 64 * 1024))
     const contentArr = Array.isArray(raw.content)
       ? (raw.content as Array<Record<string, unknown>>)
       : []
-    const textSummary = contentArr
-      .map((c) => (typeof c.text === 'string' ? c.text : ''))
-      .filter(Boolean)
-      .join('\n')
+    const textSummary = redactSensitiveText(
+      contentArr
+        .map((c) => (typeof c.text === 'string' ? c.text : ''))
+        .filter(Boolean)
+        .join('\n')
+    ).slice(0, maxBytes)
     const isErr = Boolean(raw.isError)
     return {
       ok: !isErr,

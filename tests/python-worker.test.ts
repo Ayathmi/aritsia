@@ -219,4 +219,149 @@ describe('Bundled offline Python JSON-RPC worker', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   })
+
+  it('E01 & F01/F02/F03/F07/S15: PSD golden regression (ICC, lazy thumb, precise merge, backup restore), Outpaint, WebP GIF & AI Provenance PNG', async () => {
+    const crypto = await import('crypto')
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-golden-test-'))
+    try {
+      const psdPath = path.join(tmpDir, 'hero.psd')
+      const backupDir = path.join(tmpDir, 'psd_backups')
+      const thumbDir = path.join(tmpDir, 'thumbs')
+      await rpc('create_sample_psd', { output_path: psdPath, width: 128, height: 128 })
+      const origHash = crypto.createHash('sha256').update(fs.readFileSync(psdPath)).digest('hex')
+
+      // 1. Inspect PSD metadata + lazy layer thumb
+      const info = await rpc<{
+        width: number
+        mtimeMs: number
+        layers: Array<{ id: string; name: string }>
+      }>('inspect_psd', { psd_path: psdPath, thumb_dir: thumbDir, lazy_preview: true })
+      expect(info.width).toBe(128)
+      expect(info.mtimeMs).toBeGreaterThan(0)
+      expect(info.layers.length).toBe(2)
+
+      const layerThumb = await rpc<{ previewPath: string; width: number }>('render_psd_layer_thumb', {
+        psd_path: psdPath,
+        layer_id: info.layers[0].id,
+        thumb_dir: thumbDir,
+        max_size: 96
+      })
+      expect(fs.existsSync(layerThumb.previewPath)).toBe(true)
+
+      // 2. Precise overwrite merge with blend_mode, clipping, template naming & timestamped backup
+      const mergeRes = await rpc<{
+        outputPath: string
+        layerName: string
+        backupPath: string
+      }>('merge_image_into_psd', {
+        source_psd_path: psdPath,
+        image_path: layerThumb.previewPath,
+        target_psd_path: psdPath,
+        mode: 'overwrite',
+        layer_name: 'Fallback',
+        name_template: 'AI_{角色}_{部位}_{日期}',
+        role_name: 'Hero',
+        part_name: 'Hair',
+        target_layer_id: info.layers[0].id,
+        insert_position: 'above_layer',
+        blend_mode: 'multiply',
+        clipping: true,
+        backup_dir: backupDir,
+        backup_retention: 3
+      })
+      expect(mergeRes.layerName).toMatch(/^AI_Hero_Hair_\d{8}$/)
+      expect(mergeRes.backupPath && fs.existsSync(mergeRes.backupPath)).toBe(true)
+
+      const backups = await rpc<Array<{ path: string }>>('list_psd_backups', {
+        source_psd_path: psdPath,
+        backup_dir: backupDir
+      })
+      expect(backups.length).toBeGreaterThanOrEqual(1)
+
+      // Restore backup -> byte-for-byte SHA-256 matches original PSD!
+      await rpc('restore_psd_backup', {
+        backup_path: backups[0].path,
+        target_psd_path: psdPath,
+        backup_dir: backupDir
+      })
+      const restoredHash = crypto.createHash('sha256').update(fs.readFileSync(psdPath)).digest('hex')
+      expect(restoredHash).toBe(origHash)
+
+      // 3. F03: Outpaint canvas + mask preparation
+      const outpaint = await rpc<{
+        canvasPath: string
+        inpaintMaskPath: string
+        width: number
+        height: number
+      }>('prepare_outpaint_canvas', {
+        source_image_path: layerThumb.previewPath,
+        pad_left: 32,
+        pad_top: 16,
+        pad_right: 32,
+        pad_bottom: 16,
+        output_dir: path.join(tmpDir, 'outpaint')
+      })
+      expect(fs.existsSync(outpaint.canvasPath)).toBe(true)
+      expect(fs.existsSync(outpaint.inpaintMaskPath)).toBe(true)
+      expect(outpaint.width).toBeGreaterThan(64)
+
+      // 4. F07: Animated WebP reassembly + Continuity check
+      const webpOut = path.join(tmpDir, 'anim.webp')
+      const reassembled = await rpc<{ outputPath: string; format: string; frameCount: number }>(
+        'reassemble_gif',
+        {
+          frame_paths: [layerThumb.previewPath, outpaint.canvasPath],
+          durations: [100, 100],
+          output_path: webpOut,
+          output_format: 'webp'
+        }
+      )
+      expect(fs.existsSync(reassembled.outputPath)).toBe(true)
+      expect(reassembled.format).toBe('webp')
+
+      const continuity = await rpc<{ frameCount: number; averageDiff: number }>(
+        'analyze_gif_continuity',
+        { frame_paths: [layerThumb.previewPath, layerThumb.previewPath] }
+      )
+      expect(continuity.frameCount).toBe(2)
+      expect(continuity.averageDiff).toBe(0)
+
+      // 5. S15: AI Provenance PNG tEXt metadata + watermark
+      const provOut = path.join(tmpDir, 'provenance.png')
+      const provRes = await rpc<{ outputPath: string; metadataEmbedded: boolean }>(
+        'apply_ai_provenance_png',
+        {
+          source_path: layerThumb.previewPath,
+          output_path: provOut,
+          model: 'gpt-image-1',
+          prompt_summary: 'cyberpunk portrait',
+          add_watermark: true
+        }
+      )
+      expect(provRes.metadataEmbedded).toBe(true)
+      const pngBytes = fs.readFileSync(provOut)
+      expect(pngBytes.includes(Buffer.from('AI-Generated'))).toBe(true)
+      expect(pngBytes.includes(Buffer.from('Aritsia'))).toBe(true)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('S12: rejects synthetic ZIP bomb passed as .docx office archive', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-zipbomb-test-'))
+    try {
+      const bombPath = path.join(tmpDir, 'bomb.docx')
+      // Use bundled Python zipfile to craft a tiny 40KB zip that expands to >160MB of zeros (ratio > 1000x)
+      const { execFileSync } = await import('child_process')
+      execFileSync(pythonExe, [
+        '-c',
+        `import zipfile; z = zipfile.ZipFile(r"${bombPath}", "w", compression=zipfile.ZIP_DEFLATED); z.writestr("word/document.xml", b"0" * (160 * 1024 * 1024)); z.close()`
+      ])
+      await expect(
+        rpc('inspect_office_doc', { file_path: bombPath, thumb_dir: tmpDir })
+      ).rejects.toThrow(/Archive rejected|compression ratio|exceeds safety limit/i)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
 })

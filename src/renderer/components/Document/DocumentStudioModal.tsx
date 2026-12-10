@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { init as initPptxPreview } from 'pptx-preview'
 import { renderAsync as renderDocxAsync } from 'docx-preview'
 import { toCanvas } from 'html-to-image'
+import * as pdfjsLib from 'pdfjs-dist'
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import {
   ChevronLeft,
   ChevronRight,
@@ -18,7 +20,10 @@ import {
   ScrollText,
   X,
   ZoomIn,
-  ZoomOut
+  ZoomOut,
+  FileCode2,
+  Send,
+  StickyNote
 } from 'lucide-react'
 import type {
   AttachmentItem,
@@ -30,6 +35,12 @@ import type {
 } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import {
+  buildSelectiveDocumentSlice,
+  exportDocumentStructured
+} from '../../utils/document-extract'
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
 interface DocumentStudioModalProps {
   open: boolean
@@ -42,7 +53,7 @@ interface DocumentStudioModalProps {
 
 type StudioTab = 'document' | 'text'
 type ViewMode = 'paginated' | 'long'
-type RenderEngineMode = 'pptx_dom' | 'docx_dom' | 'excel_univer' | 'python_fallback'
+type RenderEngineMode = 'pptx_dom' | 'docx_dom' | 'excel_univer' | 'pdf_js' | 'python_fallback'
 type PptxPreviewInstance = ReturnType<typeof initPptxPreview>
 
 function colIndexToLetter(index: number): string {
@@ -69,6 +80,13 @@ function getCategoryMeta(category: OfficeDocInfo['category']) {
       Icon: Presentation,
       badgeBg: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
       unitKey: 'officeUnitSlides' as const
+    }
+  }
+  if (category === 'pdf') {
+    return {
+      Icon: FileText,
+      badgeBg: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+      unitKey: 'officeUnitPages' as const
     }
   }
   return {
@@ -268,6 +286,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
 }) => {
   const settings = useAppStore((s) => s.settings)
   const showToast = useAppStore((s) => s.showToast)
+  const setComposerPrompt = useAppStore((s) => s.setComposerPrompt)
   const locale = settings?.locale || 'zh_CN'
 
   const [tab, setTab] = useState<StudioTab>('document')
@@ -282,6 +301,14 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
   const [capturing, setCapturing] = useState(false)
   const [renderError, setRenderError] = useState<string | null>(null)
   const [pythonRender, setPythonRender] = useState<OfficeRenderResult | null>(null)
+  const [pdfPageDataUrls, setPdfPageDataUrls] = useState<string[]>([])
+  const [pdfPagesText, setPdfPagesText] = useState<string[]>([])
+
+  // F08: Selective Range Injection controls
+  const [sliceFrom, setSliceFrom] = useState(1)
+  const [sliceTo, setSliceTo] = useState(5)
+  const [excelRange, setExcelRange] = useState('A1:H25')
+  const [includePptNotes, setIncludePptNotes] = useState(true)
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const scrollAreaRef = useRef<HTMLDivElement | null>(null)
@@ -297,6 +324,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
   // Determine ideal rendering engine for this document
   const targetEngine = useMemo<RenderEngineMode>(() => {
     if (!docInfo) return 'python_fallback'
+    if (docFormat === 'pdf' || docCategory === 'pdf') return 'pdf_js'
     if (docFormat === 'pptx') return 'pptx_dom'
     if (docFormat === 'docx') return 'docx_dom'
     if (docCategory === 'excel') return 'excel_univer'
@@ -347,6 +375,10 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
     setPageIdx(0)
     setZoom(1)
     setPythonRender(null)
+    setPdfPageDataUrls([])
+    setPdfPagesText([])
+    setSliceFrom(1)
+    setSliceTo(Math.min(10, Math.max(1, attachment.officeInfo.pageCount || 5)))
     setRenderError(null)
   }, [open, attachment?.id])
 
@@ -382,6 +414,78 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
       cleanupPptx()
       if (docxHostRef.current) {
         docxHostRef.current.innerHTML = ''
+      }
+
+      if (targetEngine === 'pdf_js') {
+        setEngineMode('pdf_js')
+        setRendering(true)
+        setRenderError(null)
+        try {
+          const url = window.aritsia.toFileUrl(docPath)
+          const resp = await fetch(url)
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+          const buf = await resp.arrayBuffer()
+          if (cancelled) return
+
+          const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buf) })
+          const pdfDoc = await loadingTask.promise
+          if (cancelled) return
+
+          const count = Math.min(pdfDoc.numPages, 40)
+          const urls: string[] = []
+          const texts: string[] = []
+          let firstW = 794
+
+          for (let p = 1; p <= count; p++) {
+            if (cancelled) return
+            const page = await pdfDoc.getPage(p)
+            const viewport = page.getViewport({ scale: 1.5 })
+            if (p === 1) firstW = Math.round(viewport.width / 1.5)
+            const canvas = document.createElement('canvas')
+            canvas.width = Math.round(viewport.width)
+            canvas.height = Math.round(viewport.height)
+            const ctx = canvas.getContext('2d')!
+            await page.render({ canvasContext: ctx, canvas, viewport }).promise
+            urls.push(canvas.toDataURL('image/png'))
+
+            try {
+              const tc = await page.getTextContent()
+              const pageStr = tc.items
+                .map((it) => ('str' in it ? String(it.str) : ''))
+                .join(' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+              texts.push(pageStr)
+            } catch {
+              texts.push('')
+            }
+          }
+
+          if (cancelled) return
+          setPdfPageDataUrls(urls)
+          setPdfPagesText(texts)
+          setTotalPages(Math.max(1, urls.length))
+          setPageIdx(0)
+          setSliceFrom(1)
+          setSliceTo(Math.min(5, Math.max(1, urls.length)))
+          setLiveInfo((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  pageCount: pdfDoc.numPages,
+                  summaryText: texts
+                    .map((tx, i) => `--- Page ${i + 1} ---\n${tx || '(Scanned / image-only page)'}`)
+                    .join('\n\n')
+                }
+              : prev
+          )
+          setZoom(computeAutoFitZoom(firstW))
+          setRendering(false)
+        } catch (err) {
+          setRenderError(err instanceof Error ? err.message : String(err))
+          setRendering(false)
+        }
+        return
       }
 
       if (targetEngine === 'pptx_dom') {
@@ -591,6 +695,46 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
 
       setCapturing(true)
       try {
+        // Path A0: PDF.js rendered page data URLs
+        if (engineMode === 'pdf_js' && pdfPageDataUrls.length > 0) {
+          let finalDataUrl = pdfPageDataUrls[Math.min(pageIdx, pdfPageDataUrls.length - 1)]
+          if (kind === 'long' && pdfPageDataUrls.length > 1) {
+            const loadedCanvases: HTMLCanvasElement[] = []
+            for (const u of pdfPageDataUrls.slice(0, 25)) {
+              const imgEl = await new Promise<HTMLImageElement>((resolve, reject) => {
+                const im = new Image()
+                im.onload = () => resolve(im)
+                im.onerror = reject
+                im.src = u
+              })
+              const c = document.createElement('canvas')
+              c.width = imgEl.naturalWidth
+              c.height = imgEl.naturalHeight
+              c.getContext('2d')!.drawImage(imgEl, 0, 0)
+              loadedCanvases.push(c)
+            }
+            finalDataUrl = stitchCanvasesVertically(loadedCanvases).toDataURL('image/png')
+          }
+          if (action === 'export') {
+            const res = await window.aritsia.art.exportDataUrlPng({
+              workspaceId,
+              dataUrl: finalDataUrl,
+              suggestedName
+            })
+            if (!res.canceled && res.outputPath) {
+              showToast(t(locale, 'imageSavedToast', { path: res.outputPath }))
+            }
+          } else if (onAttachScreenshot) {
+            const staged = await window.aritsia.art.stageDataUrlPng({
+              sessionId,
+              dataUrl: finalDataUrl,
+              suggestedName
+            })
+            onAttachScreenshot(staged.path)
+          }
+          return
+        }
+
         // Path A: Python fallback already rendered image files on disk
         if (engineMode === 'python_fallback' && pythonRender) {
           const imgPath =
@@ -684,6 +828,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
       locale,
       onAttachScreenshot,
       pageIdx,
+      pdfPageDataUrls,
       pythonRender,
       sessionId,
       showToast,
@@ -702,6 +847,48 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
     }
   }
 
+  const handleCopyStructured = async (fmt: 'markdown' | 'csv' | 'json') => {
+    if (!docInfo) return
+    const text = exportDocumentStructured(docInfo, fmt, pdfPagesText.length > 0 ? pdfPagesText : undefined)
+    try {
+      await navigator.clipboard.writeText(text)
+      showToast(
+        locale === 'zh_CN'
+          ? `已复制 ${fmt.toUpperCase()} 结构化内容 (${text.length} 字符)`
+          : `Copied ${fmt.toUpperCase()} (${text.length} chars)`
+      )
+    } catch {
+      // ignore
+    }
+  }
+
+  const slicePreview = useMemo(() => {
+    if (!docInfo) return null
+    return buildSelectiveDocumentSlice(docInfo, {
+      fromIndex: sliceFrom,
+      toIndex: sliceTo,
+      sheetIndex: pageIdx,
+      cellRange: excelRange,
+      includeSpeakerNotes: includePptNotes,
+      pdfPagesText: pdfPagesText.length > 0 ? pdfPagesText : undefined
+    })
+  }, [docInfo, sliceFrom, sliceTo, pageIdx, excelRange, includePptNotes, pdfPagesText])
+
+  const handleInjectSelectionToComposer = () => {
+    if (!slicePreview) return
+    const cur = useAppStore.getState().composerPrompt || ''
+    const next = cur.trim()
+      ? `${cur.trim()}\n\n${slicePreview.markdown}`
+      : slicePreview.markdown
+    setComposerPrompt(next)
+    showToast(
+      locale === 'zh_CN'
+        ? `已注入选区片段 ${slicePreview.anchor} (约 ${slicePreview.estimatedTokens} tokens)`
+        : `Injected ${slicePreview.anchor} (~${slicePreview.estimatedTokens} tokens)`
+    )
+    onClose()
+  }
+
   if (!open || !attachment || !docInfo) return null
 
   const { Icon: CatIcon, badgeBg, unitKey } = getCategoryMeta(docCategory)
@@ -709,6 +896,8 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
   const effectivePages = Math.max(1, totalPages)
   const safePageIdx = Math.min(pageIdx, effectivePages - 1)
   const unitLabel = t(locale, unitKey, { count: effectivePages })
+  const activeSlideNotes =
+    docCategory === 'powerpoint' ? docInfo.powerpoint?.slides?.[safePageIdx]?.notes?.trim() || '' : ''
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
@@ -987,6 +1176,37 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                     </div>
                   )}
 
+                  {/* 3b. Native PDF.js Page Renderer */}
+                  {engineMode === 'pdf_js' && pdfPageDataUrls.length > 0 && !rendering && (
+                    <div className="flex flex-col items-center gap-5 w-full">
+                      {pdfPageDataUrls.map((dataUrl, idx) => {
+                        if (viewMode === 'paginated' && idx !== safePageIdx) return null
+                        const pageTxt = pdfPagesText[idx] || ''
+                        return (
+                          <div key={idx} className="flex flex-col items-center gap-2 max-w-full">
+                            <img
+                              src={dataUrl}
+                              alt={`PDF Page ${idx + 1}`}
+                              className="max-w-full rounded-lg shadow-2xl border border-white/10 bg-white"
+                            />
+                            <div className="text-[11px] text-white/45 flex items-center gap-2">
+                              <span>
+                                Page {idx + 1} / {pdfPageDataUrls.length}
+                              </span>
+                              {pageTxt.length < 15 && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">
+                                  {locale === 'zh_CN'
+                                    ? '疑似扫描件：建议直接附加页面截图给视觉模型'
+                                    : 'Scanned page: attach screenshot to a vision model'}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
                   {/* 4. Legacy .doc / .ppt or Fallback Python Scene-Graph PNG Viewer */}
                   {engineMode === 'python_fallback' && pythonRender && !rendering && (
                     <div className="flex flex-col items-center gap-5 w-full">
@@ -1018,6 +1238,19 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                 </div>
               </div>
 
+              {/* F08: PowerPoint Speaker Notes Bar when viewing a slide with notes */}
+              {activeSlideNotes && (
+                <div className="px-4 py-2 border-t border-white/[0.08] bg-amber-500/[0.06] text-xs text-amber-200/90 flex items-start gap-2 shrink-0 max-h-[92px] overflow-y-auto">
+                  <StickyNote className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-medium mr-1.5">
+                      {locale === 'zh_CN' ? `第 ${safePageIdx + 1} 页演讲者备注：` : `Slide ${safePageIdx + 1} Notes:`}
+                    </span>
+                    <span className="whitespace-pre-wrap">{activeSlideNotes}</span>
+                  </div>
+                </div>
+              )}
+
               {/* Bottom Univer-Style Sheet / Slide Navigation Bar */}
               {engineMode === 'excel_univer' && excelSheets.length > 1 && viewMode === 'paginated' && (
                 <div className="flex items-center gap-1.5 px-3 sm:px-5 py-2 border-t border-white/[0.08] bg-[#14151b] overflow-x-auto shrink-0">
@@ -1040,21 +1273,123 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: Extracted Plain Text Summary (Read-Only Copyable) */}
+          {/* TAB 2: Extracted Text, Structured Export & Selective Range Injection (F08) */}
           {tab === 'text' && (
             <div className="flex-1 min-h-0 flex flex-col">
-              <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/[0.06] shrink-0">
+              {/* Selective Range Injection Bar with Citation Anchor & Token Estimate */}
+              <div className="px-4 py-2.5 border-b border-white/[0.08] bg-white/[0.025] flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-white/80">
+                  <span className="font-medium text-ag-accent">
+                    {locale === 'zh_CN' ? '精准范围注入' : 'Selective Range Inject'}
+                  </span>
+                  {docCategory === 'excel' ? (
+                    <input
+                      type="text"
+                      value={excelRange}
+                      onChange={(e) => setExcelRange(e.target.value)}
+                      placeholder="A1:H25"
+                      className="w-28 px-2 py-1 rounded bg-ag-bg border border-white/15 text-xs text-white font-mono"
+                    />
+                  ) : (
+                    <div className="flex items-center gap-1">
+                      <span className="text-white/50">
+                        {docCategory === 'powerpoint'
+                          ? locale === 'zh_CN'
+                            ? '幻灯片'
+                            : 'Slides'
+                          : docCategory === 'pdf'
+                            ? locale === 'zh_CN'
+                              ? '页码'
+                              : 'Pages'
+                            : locale === 'zh_CN'
+                              ? '段落'
+                              : 'Paragraphs'}
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={sliceFrom}
+                        onChange={(e) => setSliceFrom(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-14 px-1.5 py-1 rounded bg-ag-bg border border-white/15 text-xs text-white text-center"
+                      />
+                      <span>–</span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={sliceTo}
+                        onChange={(e) => setSliceTo(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-14 px-1.5 py-1 rounded bg-ag-bg border border-white/15 text-xs text-white text-center"
+                      />
+                    </div>
+                  )}
+                  {docCategory === 'powerpoint' && (
+                    <label className="flex items-center gap-1 text-[11.5px] text-white/70 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includePptNotes}
+                        onChange={(e) => setIncludePptNotes(e.target.checked)}
+                        className="accent-white"
+                      />
+                      <span>{locale === 'zh_CN' ? '含演讲者备注' : 'Notes'}</span>
+                    </label>
+                  )}
+                  {slicePreview && (
+                    <span className="px-2 py-0.5 rounded bg-white/[0.06] text-[11px] font-mono text-white/70">
+                      {slicePreview.anchor} · ~{slicePreview.estimatedTokens} tok
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleInjectSelectionToComposer}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-xs hover:bg-white/90 transition"
+                >
+                  <Send className="w-3 h-3" />
+                  <span>{locale === 'zh_CN' ? '注入选中范围到输入框' : 'Inject Range'}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-white/[0.06] shrink-0">
                 <span className="text-xs text-white/55">
                   {docInfo.summaryText.length} chars · {unitLabel}
                 </span>
-                <button
-                  type="button"
-                  onClick={handleCopyText}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs text-white transition"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>{t(locale, 'officeCopyTextBtn')}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyStructured('markdown')}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-white/85 transition"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    <span>Markdown</span>
+                  </button>
+                  {docCategory === 'excel' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyStructured('csv')}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-white/85 transition"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>CSV</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyStructured('json')}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-white/85 transition"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    <span>JSON</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyText}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs text-white transition"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>{t(locale, 'officeCopyTextBtn')}</span>
+                  </button>
+                </div>
               </div>
               <pre className="flex-1 min-h-0 overflow-auto p-4 text-xs text-white/80 font-mono whitespace-pre-wrap leading-relaxed select-text">
                 {docInfo.summaryText || '(empty document)'}

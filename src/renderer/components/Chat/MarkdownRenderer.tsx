@@ -1,9 +1,19 @@
 import React, { useMemo } from 'react'
+import DOMPurify from 'dompurify'
 import 'katex/dist/katex.min.css'
 import type { Locale } from '@shared/types'
 import { escapeMarkdownHtml, renderFullMarkdownToHtml } from '@shared/markdown'
 
 export { renderFullMarkdownToHtml }
+
+const DOMPURIFY_CONFIG = {
+  USE_PROFILES: { html: true, mathMl: true, svg: true },
+  ADD_TAGS: ['button', 'semantics', 'annotation', 'mrow', 'mi', 'mo', 'mn', 'msup', 'msub', 'mfrac', 'msqrt', 'mroot', 'mtext', 'mspace', 'mtable', 'mtr', 'mtd', 'mstyle', 'mpadded', 'mover', 'munder', 'munderover'],
+  ADD_ATTR: ['data-copy-code', 'target', 'rel', 'aria-hidden', 'focusable', 'xmlns', 'encoding', 'mathvariant', 'stretchy', 'fence', 'separator', 'lspace', 'rspace', 'linethickness', 'columnalign', 'rowspacing', 'columnspacing'],
+  FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select', 'base', 'meta', 'link', 'style'],
+  FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur', 'srcdoc'],
+  ALLOW_UNKNOWN_PROTOCOLS: false
+}
 
 interface MarkdownRendererProps {
   text: string
@@ -24,7 +34,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
 }) => {
   const html = useMemo(() => {
     try {
-      return renderFullMarkdownToHtml(text, { streaming, locale })
+      const rendered = renderFullMarkdownToHtml(text, { streaming, locale })
+      return DOMPurify.sanitize(rendered, DOMPURIFY_CONFIG) as string
     } catch {
       return escapeMarkdownHtml(text)
     }

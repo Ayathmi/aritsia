@@ -2,6 +2,8 @@ package com.aritsia.client
 
 import android.content.Intent
 import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import android.webkit.JavascriptInterface
@@ -17,6 +19,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Async JSON-RPC & Event bridge exposed to WebView as `window.AritsiaNative`.
@@ -31,9 +38,10 @@ class AritsiaNativeBridge(
 
     companion object {
         private const val TAG = "AritsiaNative"
+        private const val KEYSTORE_ALIAS = "aritsia_api_secret_aes_key"
         private val SUPPORTED_ART_EXTS = setOf(
-            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".psd",
-            ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".psd", ".psb",
+            ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".pdf"
         )
     }
 
@@ -276,6 +284,27 @@ class AritsiaNativeBridge(
                 true
             }
 
+            "secrets.status" -> {
+                val ok = try {
+                    getOrCreateSecretKey() != null
+                } catch (_: Exception) {
+                    false
+                }
+                JSONObject()
+                    .put("available", ok)
+                    .put("backend", if (ok) "android_keystore" else "fallback_plaintext")
+            }
+
+            "secrets.encrypt" -> {
+                val plain = params.optString("plaintext", "")
+                encryptWithKeystore(plain)
+            }
+
+            "secrets.decrypt" -> {
+                val cipherText = params.optString("ciphertext", "")
+                decryptWithKeystore(cipherText)
+            }
+
             else -> throw IllegalArgumentException("Unknown native bridge method: $method")
         }
     }
@@ -334,5 +363,55 @@ class AritsiaNativeBridge(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         activity.startActivity(Intent.createChooser(shareIntent, file.name))
+    }
+
+    private fun getOrCreateSecretKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        gen.init(spec)
+        return gen.generateKey()
+    }
+
+    private fun encryptWithKeystore(plaintext: String): String {
+        if (plaintext.isEmpty()) return ""
+        val key = getOrCreateSecretKey()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val enc = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+        val combined = ByteArray(1 + iv.size + enc.size)
+        combined[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, combined, 1, iv.size)
+        System.arraycopy(enc, 0, combined, 1 + iv.size, enc.size)
+        return "aks:" + Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    private fun decryptWithKeystore(encoded: String): String {
+        if (encoded.isEmpty()) return ""
+        if (!encoded.startsWith("aks:")) return encoded
+        return try {
+            val combined = Base64.decode(encoded.removePrefix("aks:"), Base64.NO_WRAP)
+            val ivLen = combined[0].toInt() and 0xFF
+            val iv = combined.copyOfRange(1, 1 + ivLen)
+            val enc = combined.copyOfRange(1 + ivLen, combined.size)
+            val key = getOrCreateSecretKey()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(enc), StandardCharsets.UTF_8)
+        } catch (e: Exception) {
+            Log.w(TAG, "Keystore decrypt fallback: ${e.message}")
+            ""
+        }
     }
 }

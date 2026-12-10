@@ -21,6 +21,7 @@ if _SCRIPT_DIR not in sys.path:
 import PIL
 import psd_tools
 
+import security_limits  # noqa: F401 - initializes global Image.MAX_IMAGE_PIXELS guard
 import image_engine
 import office_engine
 import psd_engine
@@ -38,13 +39,19 @@ def _ping(**_kwargs: Any) -> Dict[str, Any]:
 METHODS: Dict[str, Callable[..., Any]] = {
     "ping": _ping,
     "inspect_psd": psd_engine.inspect_psd,
+    "render_psd_layer_thumb": psd_engine.render_psd_layer_thumb,
     "export_psd_layers": psd_engine.export_psd_layers,
     "merge_image_into_psd": psd_engine.merge_image_into_psd,
+    "list_psd_backups": psd_engine.list_psd_backups,
+    "restore_psd_backup": psd_engine.restore_psd_backup,
     "create_sample_psd": psd_engine.create_sample_psd,
     "inspect_image": image_engine.inspect_image,
     "disassemble_gif": image_engine.disassemble_gif,
     "reassemble_gif": image_engine.reassemble_gif,
+    "analyze_gif_continuity": image_engine.analyze_gif_continuity,
     "extract_selection": image_engine.extract_selection,
+    "prepare_outpaint_canvas": image_engine.prepare_outpaint_canvas,
+    "apply_ai_provenance_png": image_engine.apply_ai_provenance_png,
     "convert_to_png": image_engine.convert_to_png,
     "inspect_office_doc": office_engine.inspect_office_doc,
     "render_office_screenshots": office_engine.render_office_screenshots,

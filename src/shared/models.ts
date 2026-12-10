@@ -424,6 +424,9 @@ export const OFFICIAL_VOLCENGINE_BASE_URL = 'https://ark.cn-beijing.volces.com/a
 export const OFFICIAL_BAILIAN_BASE_URL = 'https://dashscope.aliyuncs.com/api/v1'
 export const OFFICIAL_SCNET_BASE_URL = 'https://api.scnet.cn/api/llm/v1'
 export const OFFICIAL_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
+export const OFFICIAL_OLLAMA_BASE_URL = 'http://127.0.0.1:11434/v1'
+export const OFFICIAL_COMFYUI_BASE_URL = 'http://127.0.0.1:8188'
+export const OFFICIAL_SD_WEBUI_BASE_URL = 'http://127.0.0.1:7860'
 
 export function getDefaultImageBaseUrl(apiType: ImageApiType): string {
   switch (apiType) {
@@ -435,6 +438,10 @@ export function getDefaultImageBaseUrl(apiType: ImageApiType): string {
       return OFFICIAL_SCNET_BASE_URL
     case 'gemini':
       return OFFICIAL_GEMINI_BASE_URL
+    case 'comfyui':
+      return OFFICIAL_COMFYUI_BASE_URL
+    case 'sd_webui':
+      return OFFICIAL_SD_WEBUI_BASE_URL
     case 'images':
     case 'responses':
     default:
@@ -455,6 +462,7 @@ export function normalizeBaseUrl(
 
 export const SUPPORTED_IMAGE_EXTENSIONS = [
   '.psd',
+  '.psb',
   '.png',
   '.jpg',
   '.jpeg',
@@ -469,7 +477,8 @@ export const SUPPORTED_OFFICE_EXTENSIONS = [
   '.xls',
   '.xlsx',
   '.ppt',
-  '.pptx'
+  '.pptx',
+  '.pdf'
 ] as const
 
 export function isOfficeDocFile(filePath: string): boolean {
@@ -491,6 +500,7 @@ export function guessOfficeMimeType(filePath: string): string {
     return 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
   }
   if (lower.endsWith('.ppt')) return 'application/vnd.ms-powerpoint'
+  if (lower.endsWith('.pdf')) return 'application/pdf'
   return 'application/octet-stream'
 }
 

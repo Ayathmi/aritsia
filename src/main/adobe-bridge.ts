@@ -154,6 +154,68 @@ $null = $app.DoJavaScriptFile('${escapedJsx}')
   }
 }
 
+/**
+ * S09: Detect running Adobe host version and provide compatibility notes before running JSX.
+ */
+export async function detectAdobeVersion(
+  app: AdobeAppTarget
+): Promise<{ ok: boolean; version?: string; activeDocument?: string; error?: string }> {
+  const res = await runAdobeJsx(
+    app,
+    `result = { version: String(app.version || ""), activeDocument: app.documents.length > 0 ? String(app.activeDocument.name || "") : "" };`,
+    15_000
+  )
+  if (!res.ok) return { ok: false, error: res.error }
+  const d = (res.data || {}) as { version?: string; activeDocument?: string }
+  return { ok: true, version: d.version, activeDocument: d.activeDocument }
+}
+
+/**
+ * S09: Automatically save a non-destructive backup copy of the active Adobe document
+ * before executing custom user/agent JSX so edits can always be recovered.
+ */
+export async function backupActiveAdobeDocument(
+  app: AdobeAppTarget,
+  backupDir: string
+): Promise<{ ok: boolean; backupPath?: string; docName?: string; error?: string }> {
+  fs.mkdirSync(backupDir, { recursive: true })
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const ext = app === 'photoshop' ? 'psd' : 'ai'
+  const backupPath = path.join(backupDir, `adobe_${app}_backup_${stamp}.${ext}`)
+  const jsxTarget = escapeForJsxString(backupPath.replace(/\\/g, '/'))
+
+  const script =
+    app === 'photoshop'
+      ? `
+if (app.documents.length === 0) {
+  result = { skipped: true };
+} else {
+  var doc = app.activeDocument;
+  var opts = new PhotoshopSaveOptions();
+  opts.layers = true;
+  opts.alphaChannels = true;
+  doc.saveAs(new File("${jsxTarget}"), opts, true, Extension.LOWERCASE);
+  result = { skipped: false, docName: String(doc.name || "") };
+}
+`
+      : `
+if (app.documents.length === 0) {
+  result = { skipped: true };
+} else {
+  var doc = app.activeDocument;
+  var opts = new IllustratorSaveOptions();
+  var dup = doc;
+  dup.saveAs(new File("${jsxTarget}"), opts);
+  result = { skipped: false, docName: String(doc.name || "") };
+}
+`
+  const res = await runAdobeJsx(app, script, 30_000)
+  if (!res.ok) return { ok: false, error: res.error }
+  const d = (res.data || {}) as { skipped?: boolean; docName?: string }
+  if (d.skipped) return { ok: true }
+  return { ok: true, backupPath: fs.existsSync(backupPath) ? backupPath : undefined, docName: d.docName }
+}
+
 export async function adobeScreenshot(
   app: AdobeAppTarget,
   outputDir: string,

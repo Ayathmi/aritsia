@@ -157,7 +157,224 @@ export type TraceEvent =
     }
 
 export type TextApiType = 'responses' | 'chat_completions'
-export type ImageApiType = 'images' | 'responses' | 'volcengine' | 'bailian' | 'scnet' | 'gemini'
+export type ImageApiType =
+  | 'images'
+  | 'responses'
+  | 'volcengine'
+  | 'bailian'
+  | 'scnet'
+  | 'gemini'
+  | 'comfyui'
+  | 'sd_webui'
+
+export interface SecretProtectionStatus {
+  available: boolean
+  backend: 'dpapi' | 'keychain' | 'libsecret' | 'android_keystore' | 'fallback_plaintext'
+  warning?: string
+}
+
+export interface ModelCapabilities {
+  vision?: boolean
+  imageGen?: boolean
+  inpainting?: boolean
+  mask?: boolean
+  streaming?: boolean
+  tools?: boolean
+  reasoning?: boolean
+  maxResolution?: string
+}
+
+export interface ModelPricing {
+  /** USD per 1M input tokens */
+  inputPerMillion?: number
+  /** USD per 1M output tokens */
+  outputPerMillion?: number
+  /** USD per generated image */
+  perImage?: number
+  currency?: 'USD' | 'CNY'
+}
+
+export interface CompactionStrategy {
+  keepRecentTurns: number
+  preserveImages: boolean
+  preserveCodeBlocks: boolean
+  preservePinned: boolean
+}
+
+export interface BudgetLimits {
+  maxTokensPerTask?: number
+  maxImagesPerTask?: number
+  maxToolCallsPerTask?: number
+  maxCostPerSession?: number
+}
+
+export type McpTrustLevel = 'trusted' | 'restricted' | 'untrusted'
+
+export interface AuditLogEntry {
+  id: string
+  timestamp: number
+  category:
+    | 'tool_call'
+    | 'unrestricted_access'
+    | 'out_of_workspace_blocked'
+    | 'secret_access'
+    | 'jsx_exec'
+    | 'psd_write'
+    | 'mcp_event'
+    | 'rollback'
+    | 'mode_change'
+  action: string
+  target?: string
+  summary: string
+  outcome: 'allowed' | 'blocked' | 'confirmed' | 'error'
+  detail?: string
+  prevHash?: string
+  hash?: string
+}
+
+export interface NetworkAuditEntry {
+  id: string
+  timestamp: number
+  kind: 'text' | 'image' | 'probe' | 'models'
+  providerName: string
+  endpointHost: string
+  model: string
+  attachmentKinds: string[]
+  estimatedBytes: number
+  originalPsdUploaded: false
+  status: 'ok' | 'error'
+}
+
+export interface GenerationRecord {
+  id: string
+  sessionId: string
+  workspaceId: string
+  timestamp: number
+  providerId?: string
+  model: string
+  prompt: string
+  negativePrompt?: string
+  size: string
+  quality: string
+  background: string
+  seed?: number
+  requestId?: string
+  maskPath?: string
+  parentImagePath?: string
+  referenceImageHashes: string[]
+  outputPaths: string[]
+  tags: string[]
+}
+
+export interface PromptTemplateItem {
+  id: string
+  name: string
+  category: string
+  prompt: string
+  negativePrompt?: string
+  defaultSize?: string
+  defaultQuality?: ImageGenerationParams['quality']
+  defaultBackground?: ImageGenerationParams['background']
+}
+
+export interface WorkflowTemplate {
+  id: string
+  name: string
+  description: string
+  category: string
+  controlMode: ControlMode
+  systemPrompt: string
+  steps: Array<{
+    id: string
+    title: string
+    role: string
+    promptTemplate: string
+    acceptanceCriteria?: string
+  }>
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ExecutionCheckpoint {
+  id: string
+  sessionId: string
+  agentId?: string
+  itemId: string
+  stepIndex: number
+  timestamp: number
+  toolName: string
+  idempotencyKey: string
+  args: Record<string, unknown>
+  status: 'completed' | 'failed' | 'rolled_back'
+  resultSummary?: string
+  backupPath?: string
+  backupRefs?: string[]
+  targetPath?: string
+  irreversible?: boolean
+}
+
+export interface StagingEntry {
+  id: string
+  sessionId: string
+  workspaceId: string
+  createdAt: number
+  action: 'psd_merge' | 'file_write' | 'batch_archive'
+  stagedPath: string
+  targetPath: string
+  summary: string
+  status: 'pending' | 'committed' | 'discarded'
+}
+
+export interface ProviderHealthResult {
+  providerId: string
+  ok: boolean
+  status: 'ok' | 'invalid_format' | 'invalid_key' | 'insufficient_quota' | 'model_mismatch' | 'network_error'
+  latencyMs: number
+  message: string
+}
+
+export interface CacheStatsInfo {
+  totalBytes: number
+  fileCount: number
+  maxBytes: number
+  cacheDir: string
+  psdCacheDir: string
+  breakdown: Array<{ label: string; bytes: number; files: number }>
+}
+
+export interface TaskRouteTarget {
+  providerId?: string
+  model?: string
+}
+
+export interface TaskRoutingConfig {
+  ocrModel?: string
+  visionModel?: string
+  promptModel?: string
+  artCritique?: TaskRouteTarget
+  promptRewrite?: TaskRouteTarget
+  draftImage?: TaskRouteTarget
+  finalImage?: TaskRouteTarget
+  docSummary?: TaskRouteTarget
+  failoverText?: TaskRouteTarget
+  failoverImage?: TaskRouteTarget
+  fallbackTextProviderId?: string
+  fallbackTextModel?: string
+  fallbackImageProviderId?: string
+  fallbackImageModel?: string
+}
+
+export interface DryRunPlan {
+  planId: string
+  toolName: string
+  riskLevel: 'medium' | 'high'
+  taintedByUntrustedData?: boolean
+  targetPaths: string[]
+  summary: string
+  scriptPreview?: string
+  riskFlags?: string[]
+  estimatedCostNote?: string
+}
 
 export interface ApiEndpointConfig {
   apiKey: string
@@ -190,6 +407,10 @@ export interface ModelProfile {
   maxOutputTokens: number
   supportsReasoning: boolean
   reasoningLevels: ReasoningEffortLevel[]
+  capabilities?: ModelCapabilities
+  pricing?: ModelPricing
+  rpmLimit?: number
+  tpmLimit?: number
 }
 
 export interface McpArgPair {
@@ -229,6 +450,14 @@ export interface McpServerConfig {
   terminalShell?: McpTerminalShell
   userConfigSchema?: McpUserConfigField[]
   userConfigValues?: Record<string, string>
+  /** S07/S08: MCP Trust Manager, per-tool allowlist, and subprocess sandbox limits */
+  trustLevel?: McpTrustLevel
+  allowedTools?: string[]
+  envAllowlist?: string[]
+  timeoutMs?: number
+  maxOutputBytes?: number
+  workingDir?: string
+  packageSha256?: string
 }
 
 export interface McpToolInfo {
@@ -277,6 +506,22 @@ export interface AppSettings {
   cachedTextModels: string[]
   cachedImageModels: string[]
   modelProfiles: Record<string, ModelProfile>
+  /** Phase 1-7 Security, Budget, Queue, Cache, Compaction, Dry Run & Compliance settings */
+  themeMode?: 'system' | 'dark' | 'light'
+  resetControlModeOnRestart?: boolean
+  unrestrictedAllowedDirs?: string[]
+  dryRunHighRiskTools?: boolean
+  twoPhaseWorkspaceWrites?: boolean
+  psdBackupRetention?: number
+  maxCacheMb?: number
+  maxConcurrentTasks?: number
+  budgetLimits?: BudgetLimits
+  compactionStrategy?: CompactionStrategy
+  taskRouting?: TaskRoutingConfig
+  promptTemplates?: PromptTemplateItem[]
+  embedAiProvenanceMetadata?: boolean
+  watermarkExportedImages?: boolean
+  redactPathsInLogs?: boolean
 }
 
 export interface Workspace {
@@ -284,6 +529,19 @@ export interface Workspace {
   name: string
   folders: string[]
   primaryFolder: string
+  /** F13: Workspace-level project presets & instructions inherited by SubAgents */
+  systemPrompt?: string
+  artStyleGuide?: string
+  glossary?: string
+  defaultTextProviderId?: string
+  defaultTextModel?: string
+  defaultImageProviderId?: string
+  defaultImageModel?: string
+  defaultImageSize?: string
+  defaultImageBackground?: ImageGenerationParams['background']
+  defaultControlMode?: ControlMode
+  allowedMcpTools?: string[]
+  budgetLimits?: BudgetLimits
   createdAt: number
   updatedAt: number
 }
@@ -323,6 +581,10 @@ export interface PsdInspectResult {
   channels: number
   depth: number
   colorMode: string
+  iccProfile?: string | null
+  isPsb?: boolean
+  mtimeMs?: number
+  fileSize?: number
   layerCount: number
   layers: PsdLayerNode[]
   previewPath: string | null
@@ -350,6 +612,7 @@ export interface GifFrameInfo {
   index: number
   path: string
   duration: number
+  disposal?: number
   width: number
   height: number
 }
@@ -374,7 +637,7 @@ export interface SelectionExtractInfo {
   bbox: PsdBBox
 }
 
-export type OfficeDocCategory = 'word' | 'excel' | 'powerpoint'
+export type OfficeDocCategory = 'word' | 'excel' | 'powerpoint' | 'pdf'
 
 export interface OfficeWordParagraph {
   index: number
@@ -525,6 +788,8 @@ export interface GeneratedImageItem {
 export interface ImageGenerationParams {
   model: string
   prompt: string
+  negativePrompt?: string
+  seed?: number
   size: string
   quality: 'auto' | 'low' | 'medium' | 'high'
   background: 'auto' | 'transparent' | 'opaque'
@@ -545,6 +810,10 @@ export interface TimelineItem {
   reasoning?: string
   isReasoningActive?: boolean
   isStreaming?: boolean
+  /** F14: Pinned messages are always preserved during context compaction */
+  pinned?: boolean
+  /** F16: Execution checkpoint associated with this message turn */
+  checkpointId?: string
   /** True when the application closed/terminated while the model was thinking, outputting, or invoking tools */
   interrupted?: boolean
   interruptedAt?: number

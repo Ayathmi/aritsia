@@ -20,7 +20,10 @@ import {
   Check,
   Wand2,
   SlidersHorizontal,
-  Save
+  Save,
+  ShieldCheck,
+  Activity,
+  AlertTriangle
 } from 'lucide-react'
 import type {
   ImageApiType,
@@ -28,9 +31,11 @@ import type {
   McpServerConfig,
   McpServerRuntimeState,
   McpTerminalShell,
+  McpTrustLevel,
   ModelProfile,
   ProviderConfig,
   ProviderModelEntry,
+  TaskRoutingConfig,
   TextApiType
 } from '@shared/types'
 import {
@@ -40,12 +45,16 @@ import {
   isImageModelId,
   MAX_OUTPUT_PRESETS,
   OFFICIAL_BAILIAN_BASE_URL,
+  OFFICIAL_COMFYUI_BASE_URL,
   OFFICIAL_GEMINI_BASE_URL,
+  OFFICIAL_OLLAMA_BASE_URL,
   OFFICIAL_OPENAI_BASE_URL,
   OFFICIAL_SCNET_BASE_URL,
+  OFFICIAL_SD_WEBUI_BASE_URL,
   OFFICIAL_VOLCENGINE_BASE_URL,
   resolveModelProfile
 } from '@shared/models'
+import { validateEndpointBaseUrl } from '@shared/security'
 import { buildShellPreviewCommand, getDefaultMcpShell } from '@shared/mcp-utils'
 import { ADOBE_READ_TOOLS, ADOBE_WRITE_TOOLS } from '@shared/agent-tools'
 import { t } from '@shared/i18n'
@@ -54,8 +63,9 @@ import { ToggleSwitch } from '../ui/ToggleSwitch'
 import { RangeSlider } from '../ui/RangeSlider'
 import { VendorIcon } from '../ui/VendorIcon'
 import { NumberInput } from '../ui/NumberInput'
+import { SecurityAuditPanel } from './SecurityAuditPanel'
 
-type SettingsTab = 'defaults' | 'providers' | 'mcp' | 'storage' | 'editor' | 'runtime'
+type SettingsTab = 'defaults' | 'providers' | 'mcp' | 'security' | 'storage' | 'editor' | 'runtime'
 
 const PROVIDER_PRESETS: Array<{
   label: string
@@ -110,6 +120,36 @@ const PROVIDER_PRESETS: Array<{
     imageApiType: 'scnet',
     useCustomBaseUrl: true,
     customBaseUrl: OFFICIAL_SCNET_BASE_URL
+  },
+  {
+    label: 'Ollama (Local)',
+    name: 'Local Ollama',
+    textApiType: 'chat_completions',
+    imageApiType: 'images',
+    useCustomBaseUrl: true,
+    customBaseUrl: OFFICIAL_OLLAMA_BASE_URL,
+    defaultModels: [
+      { id: 'qwen2.5:14b', enabled: true, kind: 'text' },
+      { id: 'qwen2.5vl:7b', enabled: true, kind: 'text' }
+    ]
+  },
+  {
+    label: 'ComfyUI (Local)',
+    name: 'Local ComfyUI',
+    textApiType: 'chat_completions',
+    imageApiType: 'comfyui',
+    useCustomBaseUrl: true,
+    customBaseUrl: OFFICIAL_COMFYUI_BASE_URL,
+    defaultModels: [{ id: 'comfyui-default-checkpoint', enabled: true, kind: 'image' }]
+  },
+  {
+    label: 'SD WebUI (Local)',
+    name: 'Local SD WebUI / Forge',
+    textApiType: 'chat_completions',
+    imageApiType: 'sd_webui',
+    useCustomBaseUrl: true,
+    customBaseUrl: OFFICIAL_SD_WEBUI_BASE_URL,
+    defaultModels: [{ id: 'sd-webui-active-model', enabled: true, kind: 'image' }]
   }
 ]
 
@@ -164,6 +204,23 @@ export const SettingsView: React.FC = () => {
 
   const [fetching, setFetching] = useState(false)
   const [fetchInfo, setFetchInfo] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
+  const [checkingHealth, setCheckingHealth] = useState(false)
+  const [taskRouting, setTaskRouting] = useState<TaskRoutingConfig>({})
+  const [pendingMcpbInspect, setPendingMcpbInspect] = useState<{
+    filePath: string
+    info: {
+      fileName: string
+      sha256: string
+      sizeBytes: number
+      name: string
+      displayName: string
+      description: string
+      command: string
+      args: string[]
+      envKeys: string[]
+      dangerousWarning?: string
+    }
+  } | null>(null)
   const [migrating, setMigrating] = useState(false)
   const [migrateMsg, setMigrateMsg] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -195,6 +252,7 @@ export const SettingsView: React.FC = () => {
     setApplyStylesDefault(settings.applyPsdStylesByDefault)
     setMinimizeToTray(settings.minimizeToTray ?? true)
     setEnableSystemNotifications(settings.enableSystemNotifications ?? true)
+    setTaskRouting(structuredClone(settings.taskRouting || {}))
     setFetchInfo(null)
     setMigrateMsg(null)
 
@@ -251,13 +309,18 @@ export const SettingsView: React.FC = () => {
     const next: ProviderConfig = {
       id,
       name: preset ? preset.name : `Provider ${providers.length + 1}`,
-      apiKey: '',
+      apiKey: preset?.label.includes('(Local)') ? 'local' : '',
       useCustomBaseUrl: preset ? preset.useCustomBaseUrl : false,
       customBaseUrl: preset ? preset.customBaseUrl : '',
       textApiType: preset ? preset.textApiType : 'responses',
       imageApiType: preset ? preset.imageApiType : 'images',
-      enableTextModels: preset?.imageApiType === 'gemini' ? false : true,
-      enableImageModels: true,
+      enableTextModels:
+        preset?.imageApiType === 'gemini' ||
+        preset?.imageApiType === 'comfyui' ||
+        preset?.imageApiType === 'sd_webui'
+          ? false
+          : true,
+      enableImageModels: preset?.label === 'Ollama (Local)' ? false : true,
       models: preset?.defaultModels ? structuredClone(preset.defaultModels) : []
     }
     setProviders((prev) => [...prev, next])
@@ -288,7 +351,8 @@ export const SettingsView: React.FC = () => {
         {
           apiKey: prov.apiKey.trim(),
           useCustomBaseUrl: prov.useCustomBaseUrl,
-          customBaseUrl: prov.customBaseUrl.trim()
+          customBaseUrl: prov.customBaseUrl.trim(),
+          imageApiType: prov.imageApiType
         },
         fallbackUrl
       )
@@ -382,9 +446,57 @@ export const SettingsView: React.FC = () => {
     showToast(t(locale, 'savedToast'))
   }
 
+  const handleCheckProviderHealth = async (prov: ProviderConfig) => {
+    if (!window.aritsia.openai.checkProviderHealth) return
+    setCheckingHealth(true)
+    setFetchInfo(null)
+    try {
+      const fallbackUrl =
+        prov.imageApiType !== 'images' && prov.imageApiType !== 'responses'
+          ? getDefaultImageBaseUrl(prov.imageApiType)
+          : OFFICIAL_OPENAI_BASE_URL
+      const res = await window.aritsia.openai.checkProviderHealth(
+        {
+          apiKey: prov.apiKey.trim(),
+          useCustomBaseUrl: prov.useCustomBaseUrl,
+          customBaseUrl: prov.customBaseUrl.trim(),
+          imageApiType: prov.imageApiType
+        },
+        fallbackUrl
+      )
+      setFetchInfo({
+        kind: res.ok ? 'ok' : 'err',
+        text: `[${res.status.toUpperCase()}] ${res.message}`
+      })
+    } catch (err) {
+      setFetchInfo({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setCheckingHealth(false)
+    }
+  }
+
   const handleImportMcpb = async () => {
     const filePath = await window.aritsia.dialog.pickMcpbFile()
     if (!filePath) return
+    if (window.aritsia.mcp.inspectMcpb) {
+      try {
+        const info = await window.aritsia.mcp.inspectMcpb(filePath)
+        setPendingMcpbInspect({ filePath, info })
+        return
+      } catch (err) {
+        showToast(
+          t(locale, 'mcpImportError', {
+            error: err instanceof Error ? err.message : String(err)
+          })
+        )
+        return
+      }
+    }
+    await confirmImportMcpb(filePath)
+  }
+
+  const confirmImportMcpb = async (filePath: string) => {
+    setPendingMcpbInspect(null)
     setImportingMcpb(true)
     try {
       const imported = await window.aritsia.mcp.importMcpb(filePath)
@@ -510,7 +622,8 @@ export const SettingsView: React.FC = () => {
         stabilizer: { enabled: stabEnabled, strength: stabStrength },
         applyPsdStylesByDefault: applyStylesDefault,
         minimizeToTray,
-        enableSystemNotifications
+        enableSystemNotifications,
+        taskRouting
       })
     } finally {
       setSaving(false)
@@ -522,6 +635,11 @@ export const SettingsView: React.FC = () => {
     { id: 'defaults', label: t(locale, 'settingsTabApi'), icon: <Sparkles className="w-4 h-4" /> },
     { id: 'providers', label: t(locale, 'settingsTabModels'), icon: <Server className="w-4 h-4" /> },
     { id: 'mcp', label: t(locale, 'settingsTabMcp'), icon: <Plug className="w-4 h-4" /> },
+    {
+      id: 'security',
+      label: locale === 'zh_CN' ? '安全与审计' : 'Security & Audit',
+      icon: <ShieldCheck className="w-4 h-4" />
+    },
     { id: 'storage', label: t(locale, 'settingsTabStorage'), icon: <HardDrive className="w-4 h-4" /> },
     { id: 'editor', label: t(locale, 'settingsTabEditor'), icon: <Sliders className="w-4 h-4" /> },
     { id: 'runtime', label: t(locale, 'settingsTabRuntime'), icon: <Terminal className="w-4 h-4" /> }
@@ -746,6 +864,59 @@ export const SettingsView: React.FC = () => {
                     )}
                   </div>
                 </section>
+
+                {/* F09 & F10: Failover & Task Routing */}
+                <section className="space-y-4">
+                  <h2 className="text-[14px] font-medium text-white">
+                    {locale === 'zh_CN' ? '任务路由与故障自动切换 (Failover)' : 'Task Routing & Failover'}
+                  </h2>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-[12px] text-ag-secondary mb-1.5">
+                        {locale === 'zh_CN' ? '备用生图模型（主模型失败时自动切换）' : 'Failover Backup Image Model'}
+                      </label>
+                      <input
+                        type="text"
+                        value={taskRouting.failoverImage?.model || ''}
+                        onChange={(e) =>
+                          setTaskRouting((prev) => ({
+                            ...prev,
+                            failoverImage: e.target.value.trim()
+                              ? {
+                                  providerId: defaultImageProviderId,
+                                  model: e.target.value.trim()
+                                }
+                              : undefined
+                          }))
+                        }
+                        placeholder="e.g. gpt-image-1 / doubao-seedream-3-0"
+                        className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[12px] text-ag-secondary mb-1.5">
+                        {locale === 'zh_CN' ? '备用文本模型（主模型限流/故障切换）' : 'Failover Backup Text Model'}
+                      </label>
+                      <input
+                        type="text"
+                        value={taskRouting.failoverText?.model || ''}
+                        onChange={(e) =>
+                          setTaskRouting((prev) => ({
+                            ...prev,
+                            failoverText: e.target.value.trim()
+                              ? {
+                                  providerId: defaultTextProviderId,
+                                  model: e.target.value.trim()
+                                }
+                              : undefined
+                          }))
+                        }
+                        placeholder="e.g. gpt-4.1 / deepseek-chat"
+                        className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                      />
+                    </div>
+                  </div>
+                </section>
               </>
             )}
 
@@ -917,6 +1088,8 @@ export const SettingsView: React.FC = () => {
                               <option value="bailian">{t(locale, 'apiTypeBailian')}</option>
                               <option value="scnet">{t(locale, 'apiTypeScnet')}</option>
                               <option value="gemini">{t(locale, 'apiTypeGemini')}</option>
+                              <option value="comfyui">ComfyUI (Local)</option>
+                              <option value="sd_webui">SD WebUI / Forge (Local)</option>
                             </select>
                           )}
                         </div>
@@ -937,18 +1110,47 @@ export const SettingsView: React.FC = () => {
                           />
                         </div>
                         {selectedProvider.useCustomBaseUrl && (
-                          <input
-                            type="text"
-                            value={selectedProvider.customBaseUrl}
-                            onChange={(e) =>
-                              updateSelectedProvider((p) => ({
-                                ...p,
-                                customBaseUrl: e.target.value
-                              }))
-                            }
-                            placeholder={t(locale, 'customBaseUrlPlaceholder')}
-                            className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
-                          />
+                          <div className="space-y-1.5">
+                            <input
+                              type="text"
+                              value={selectedProvider.customBaseUrl}
+                              onChange={(e) =>
+                                updateSelectedProvider((p) => ({
+                                  ...p,
+                                  customBaseUrl: e.target.value
+                                }))
+                              }
+                              placeholder={t(locale, 'customBaseUrlPlaceholder')}
+                              className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                            />
+                            {selectedProvider.customBaseUrl.trim() && (() => {
+                              const check = validateEndpointBaseUrl(selectedProvider.customBaseUrl.trim())
+                              if (!check.ok) {
+                                return (
+                                  <div className="text-[11.5px] text-rose-300 flex items-center gap-1.5">
+                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{check.error}</span>
+                                  </div>
+                                )
+                              }
+                              if (check.isLocalLoopback) {
+                                return (
+                                  <div className="text-[11px] text-emerald-300/90">
+                                    {locale === 'zh_CN'
+                                      ? '本地回环地址（允许 HTTP 离线直连，数据不出本机）'
+                                      : 'Local loopback endpoint (offline HTTP permitted, zero cloud upload)'}
+                                  </div>
+                                )
+                              }
+                              return (
+                                <div className="text-[11px] text-amber-200/80">
+                                  {locale === 'zh_CN'
+                                    ? '自定义 HTTPS 端点：请仅填写可信服务商或企业内网代理，避免凭证泄露'
+                                    : 'Custom HTTPS endpoint: verify you trust this host before sending API keys'}
+                                </div>
+                              )
+                            })()}
+                          </div>
                         )}
                       </div>
                     </section>
@@ -959,15 +1161,32 @@ export const SettingsView: React.FC = () => {
                         <h3 className="text-[13.5px] font-medium text-white">
                           {t(locale, 'providerModelsHeading')}
                         </h3>
-                        <button
-                          type="button"
-                          disabled={fetching || !selectedProvider.apiKey.trim()}
-                          onClick={() => handleFetchProviderModels(selectedProvider)}
-                          className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[12px] text-white flex items-center gap-1.5 disabled:opacity-40 transition"
-                        >
-                          <RefreshCw className={`w-3.5 h-3.5 ${fetching ? 'animate-spin' : ''}`} />
-                          <span>{t(locale, 'providerFetchAllBtn')}</span>
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={checkingHealth}
+                            onClick={() => void handleCheckProviderHealth(selectedProvider)}
+                            className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[12px] text-ag-text flex items-center gap-1.5 disabled:opacity-40 transition"
+                          >
+                            <Activity className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-pulse text-ag-accent' : ''}`} />
+                            <span>{locale === 'zh_CN' ? '连接健康体检' : 'Health Check'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              fetching ||
+                              (!selectedProvider.apiKey.trim() &&
+                                selectedProvider.imageApiType !== 'comfyui' &&
+                                selectedProvider.imageApiType !== 'sd_webui' &&
+                                !validateEndpointBaseUrl(selectedProvider.customBaseUrl || '').isLocalLoopback)
+                            }
+                            onClick={() => handleFetchProviderModels(selectedProvider)}
+                            className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[12px] text-white flex items-center gap-1.5 disabled:opacity-40 transition"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${fetching ? 'animate-spin' : ''}`} />
+                            <span>{t(locale, 'providerFetchAllBtn')}</span>
+                          </button>
+                        </div>
                       </div>
 
                       {fetchInfo && (
@@ -1222,6 +1441,68 @@ export const SettingsView: React.FC = () => {
                                     </div>
 
                                     <div className="pt-3 border-t border-white/[0.07] space-y-3">
+                                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                        <div>
+                                          <label className="block text-[11px] text-ag-muted mb-1">
+                                            {locale === 'zh_CN' ? '输入单价 ($/1M tok)' : 'Input ($/1M tok)'}
+                                          </label>
+                                          <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            value={profile.pricing?.inputPerMillion ?? ''}
+                                            onChange={(e) => {
+                                              const v = e.target.value === '' ? undefined : Number(e.target.value)
+                                              updateModelProfileById(entry.id, (p) => ({
+                                                ...p,
+                                                pricing: { ...(p.pricing || {}), inputPerMillion: v }
+                                              }))
+                                            }}
+                                            placeholder="0.00"
+                                            className="w-full px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[11px] text-ag-muted mb-1">
+                                            {locale === 'zh_CN' ? '输出单价 ($/1M tok)' : 'Output ($/1M tok)'}
+                                          </label>
+                                          <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            value={profile.pricing?.outputPerMillion ?? ''}
+                                            onChange={(e) => {
+                                              const v = e.target.value === '' ? undefined : Number(e.target.value)
+                                              updateModelProfileById(entry.id, (p) => ({
+                                                ...p,
+                                                pricing: { ...(p.pricing || {}), outputPerMillion: v }
+                                              }))
+                                            }}
+                                            placeholder="0.00"
+                                            className="w-full px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[11px] text-ag-muted mb-1">
+                                            {locale === 'zh_CN' ? 'RPM 限流（次/分）' : 'Rate Limit (RPM)'}
+                                          </label>
+                                          <input
+                                            type="number"
+                                            min="1"
+                                            value={profile.rpmLimit ?? ''}
+                                            onChange={(e) => {
+                                              const v = e.target.value === '' ? undefined : Number(e.target.value)
+                                              updateModelProfileById(entry.id, (p) => ({
+                                                ...p,
+                                                rpmLimit: v
+                                              }))
+                                            }}
+                                            placeholder="Unlimited"
+                                            className="w-full px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                                          />
+                                        </div>
+                                      </div>
+
                                       <div className="flex items-center justify-between">
                                         <span className="text-[12.5px] text-white">
                                           {t(locale, 'supportsReasoningLabel')}
@@ -1551,6 +1832,40 @@ export const SettingsView: React.FC = () => {
                                       ))}
                                     </select>
                                   </div>
+                                </div>
+
+                                {/* S07: MCP Trust Level & Package SHA-256 Fingerprint */}
+                                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
+                                  <div className="flex items-center gap-2 text-[12px]">
+                                    <span className="text-ag-secondary">
+                                      {locale === 'zh_CN' ? '信任等级 (S07)' : 'Trust Level'}
+                                    </span>
+                                    <select
+                                      value={srv.trustLevel || 'restricted'}
+                                      onChange={(e) =>
+                                        updateMcpById(srv.id, (s) => ({
+                                          ...s,
+                                          trustLevel: e.target.value as McpTrustLevel
+                                        }))
+                                      }
+                                      className="px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                                    >
+                                      <option value="restricted">
+                                        {locale === 'zh_CN' ? '受限 (默认，敏感工具需审批)' : 'Restricted (Default)'}
+                                      </option>
+                                      <option value="trusted">
+                                        {locale === 'zh_CN' ? '可信 (常规自动放行)' : 'Trusted'}
+                                      </option>
+                                      <option value="untrusted">
+                                        {locale === 'zh_CN' ? '不可信 (禁用执行)' : 'Untrusted (Blocked)'}
+                                      </option>
+                                    </select>
+                                  </div>
+                                  {srv.packageSha256 && (
+                                    <span className="text-[10.5px] font-mono text-ag-muted">
+                                      SHA-256: {srv.packageSha256.slice(0, 16)}…
+                                    </span>
+                                  )}
                                 </div>
 
                                 {srv.userConfigSchema && srv.userConfigSchema.length > 0 && (
@@ -1929,6 +2244,9 @@ export const SettingsView: React.FC = () => {
               </>
             )}
 
+            {/* TAB 4: 安全与审计 (S01/S03/S13/S15/F12/F14/F15/F18) */}
+            {tab === 'security' && <SecurityAuditPanel />}
+
             {/* TAB 6: Python 环境 */}
             {tab === 'runtime' && (
               <section className="space-y-4">
@@ -1971,6 +2289,65 @@ export const SettingsView: React.FC = () => {
           </div>
         </main>
       </div>
+
+      {/* S08: Pre-Import .mcpb Security Inspection Modal */}
+      {pendingMcpbInspect && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-[520px] rounded-2xl bg-[#111216] border border-white/[0.12] shadow-panel p-5 space-y-4 animate-ag-fade-up">
+            <div className="flex items-center gap-2 text-white">
+              <ShieldCheck className="w-4 h-4 text-amber-300" />
+              <h3 className="text-[15px] font-medium">
+                {locale === 'zh_CN' ? '导入 MCP 包前安全审查' : 'Pre-Import MCP Bundle Inspection'}
+              </h3>
+            </div>
+            <div className="space-y-2 text-[12px] text-ag-secondary">
+              <div>
+                <span className="text-ag-muted">Package: </span>
+                <span className="text-white font-medium">{pendingMcpbInspect.info.displayName}</span>
+                <span className="text-ag-muted"> ({pendingMcpbInspect.info.fileName})</span>
+              </div>
+              <div className="font-mono text-[11px] break-all">
+                SHA-256: {pendingMcpbInspect.info.sha256}
+              </div>
+              <div className="p-2.5 rounded-lg bg-ag-bg border border-white/[0.08] font-mono text-[11.5px] text-white break-all">
+                $ {pendingMcpbInspect.info.command} {pendingMcpbInspect.info.args.join(' ')}
+              </div>
+              {pendingMcpbInspect.info.envKeys.length > 0 && (
+                <div>
+                  <span className="text-ag-muted">Env Keys: </span>
+                  <span className="font-mono">{pendingMcpbInspect.info.envKeys.join(', ')}</span>
+                </div>
+              )}
+              {pendingMcpbInspect.info.dangerousWarning && (
+                <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-400/35 text-rose-200">
+                  {pendingMcpbInspect.info.dangerousWarning}
+                </div>
+              )}
+              <div className="text-[11px] text-amber-200/80">
+                {locale === 'zh_CN'
+                  ? '导入后默认标记为「受限 (restricted)」信任等级，敏感调用将要求审批。'
+                  : 'Imported bundles default to Restricted trust level until explicitly elevated.'}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingMcpbInspect(null)}
+                className="px-4 py-1.5 rounded-lg text-[12.5px] text-ag-secondary hover:text-white hover:bg-white/[0.06]"
+              >
+                {t(locale, 'cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmImportMcpb(pendingMcpbInspect.filePath)}
+                className="px-4 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90"
+              >
+                {locale === 'zh_CN' ? '确认安全并导入' : 'Confirm & Import'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

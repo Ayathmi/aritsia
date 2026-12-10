@@ -10,9 +10,12 @@ import {
   Terminal,
   Copy,
   Check,
-  X
+  X,
+  Download,
+  BookmarkCheck
 } from 'lucide-react'
 import type {
+  ExecutionCheckpoint,
   Session,
   SubAgentSession,
   TimelineItem,
@@ -101,6 +104,32 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
   const setActiveSubAgent = useAppStore((s) => s.setActiveSubAgent)
 
   const [zoom, setZoom] = useState(1)
+  const [showCheckpoints, setShowCheckpoints] = useState(false)
+  const [checkpoints, setCheckpoints] = useState<ExecutionCheckpoint[]>([])
+  const showToast = useAppStore((s) => s.showToast)
+
+  const handleExportTrace = async (format: 'json' | 'html') => {
+    const res = await window.aritsia.checkpoint?.exportTrace({
+      sessionId: session.id,
+      format
+    })
+    if (res && !res.canceled && res.outputPath) {
+      showToast(
+        locale === 'zh_CN'
+          ? `已导出脱敏轨迹报告 (${format.toUpperCase()})：${res.outputPath}`
+          : `Exported redacted trace (${format.toUpperCase()}): ${res.outputPath}`
+      )
+    }
+  }
+
+  const handleToggleCheckpoints = async () => {
+    const next = !showCheckpoints
+    setShowCheckpoints(next)
+    if (next && window.aritsia.checkpoint) {
+      const list = await window.aritsia.checkpoint.list(session.id)
+      setCheckpoints(list || [])
+    }
+  }
   const [isCompactScreen, setIsCompactScreen] = useState(
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
   )
@@ -622,6 +651,43 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
 
             <button
               type="button"
+              onClick={() => void handleToggleCheckpoints()}
+              className={`h-8 px-2 sm:px-2.5 rounded-xl border text-[11.5px] flex items-center gap-1 transition shrink-0 whitespace-nowrap ${
+                showCheckpoints
+                  ? 'bg-ag-accent/20 border-ag-accent/40 text-ag-accent'
+                  : 'bg-[#16171d] hover:bg-white/[0.1] border-white/[0.08] text-ag-secondary hover:text-white'
+              }`}
+              title={locale === 'zh_CN' ? '查看执行检查点' : 'Execution Checkpoints'}
+            >
+              <BookmarkCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">{locale === 'zh_CN' ? '检查点' : 'Checkpoints'}</span>
+            </button>
+
+            {window.aritsia.checkpoint && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleExportTrace('json')}
+                  className="h-8 px-2 rounded-xl bg-[#16171d] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-ag-secondary hover:text-white flex items-center gap-1 transition shrink-0"
+                  title={locale === 'zh_CN' ? '导出脱敏 JSON 轨迹' : 'Export Redacted Trace JSON'}
+                >
+                  <Download className="w-3 h-3" />
+                  <span>JSON</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExportTrace('html')}
+                  className="h-8 px-2 rounded-xl bg-[#16171d] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-ag-secondary hover:text-white flex items-center gap-1 transition shrink-0"
+                  title={locale === 'zh_CN' ? '导出独立 HTML 轨迹报告' : 'Export Standalone HTML Report'}
+                >
+                  <Download className="w-3 h-3" />
+                  <span>HTML</span>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
               onClick={() => resetCamera(true)}
               className="h-8 px-2 sm:px-2.5 rounded-xl bg-[#16171d] hover:bg-white/[0.1] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1.5 transition shrink-0 whitespace-nowrap"
               title={t(locale, 'traceResetCamera')}
@@ -675,6 +741,46 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
             <span>{t(locale, 'traceLegendEdge')}</span>
           </span>
         </div>
+
+        {/* F16: Collapsible Execution Checkpoints Panel */}
+        {showCheckpoints && (
+          <div className="px-4 py-2.5 border-b border-white/[0.07] bg-[#12131a] max-h-[160px] overflow-y-auto shrink-0 space-y-1.5">
+            <div className="text-[11.5px] font-medium text-white flex items-center justify-between">
+              <span>
+                {locale === 'zh_CN'
+                  ? `会话执行检查点 (${checkpoints.length})`
+                  : `Session Execution Checkpoints (${checkpoints.length})`}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowCheckpoints(false)}
+                className="text-ag-muted hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {checkpoints.length === 0 ? (
+              <div className="text-[11.5px] text-ag-muted">
+                {locale === 'zh_CN' ? '暂无已记录的执行检查点' : 'No checkpoints recorded for this session yet'}
+              </div>
+            ) : (
+              checkpoints.map((cp) => (
+                <div
+                  key={cp.id}
+                  className="px-2.5 py-1.5 rounded-lg bg-ag-bg border border-white/[0.06] flex items-center justify-between gap-2 text-[11px]"
+                >
+                  <div className="min-w-0 truncate text-ag-secondary">
+                    <span className="text-white font-medium mr-1.5">#{cp.stepIndex} {cp.toolName}</span>
+                    <span>{cp.resultSummary}</span>
+                  </div>
+                  <span className="text-ag-muted shrink-0 font-mono">
+                    {new Date(cp.timestamp).toLocaleTimeString()}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
 
         {/* Main Unbounded Scrollable/Pannable Canvas + Bottom Inspector */}
         <div className="flex-1 min-w-0 min-h-0 flex flex-col p-3 gap-3 overflow-hidden">

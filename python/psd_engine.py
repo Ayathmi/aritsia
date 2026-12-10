@@ -7,7 +7,9 @@ and non-destructive PSD merging (save-as copy or atomic overwrite).
 
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
+import io
 import math
 import os
 import shutil
@@ -17,10 +19,106 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
-from PIL import Image, ImageChops, ImageFilter
+from PIL import Image, ImageChops, ImageCms, ImageFilter
 from psd_tools import PSDImage
 from psd_tools.api.layers import Group, Layer, PixelLayer
-from psd_tools.constants import BlendMode, Compression
+from psd_tools.constants import BlendMode, Compression, Resource
+import security_limits
+
+
+_BLEND_MODE_MAP: Dict[str, BlendMode] = {
+    "NORMAL": BlendMode.NORMAL,
+    "MULTIPLY": BlendMode.MULTIPLY,
+    "SCREEN": BlendMode.SCREEN,
+    "OVERLAY": BlendMode.OVERLAY,
+    "SOFT_LIGHT": BlendMode.SOFT_LIGHT,
+    "HARD_LIGHT": BlendMode.HARD_LIGHT,
+    "DARKEN": BlendMode.DARKEN,
+    "LIGHTEN": BlendMode.LIGHTEN,
+    "COLOR_DODGE": BlendMode.COLOR_DODGE,
+    "COLOR_BURN": BlendMode.COLOR_BURN,
+    "LINEAR_DODGE": BlendMode.LINEAR_DODGE,
+    "DIFFERENCE": BlendMode.DIFFERENCE,
+}
+
+
+def _extract_icc_bytes(psd: PSDImage) -> Optional[bytes]:
+    try:
+        res = getattr(psd, "image_resources", None)
+        if res and Resource.ICC_PROFILE in res:
+            data = res.get_data(Resource.ICC_PROFILE)
+            if isinstance(data, (bytes, bytearray)) and len(data) > 0:
+                return bytes(data)
+    except Exception:
+        pass
+    return None
+
+
+def _describe_icc_profile(icc_bytes: Optional[bytes]) -> str:
+    if not icc_bytes:
+        return "sRGB (default)"
+    try:
+        prof = ImageCms.ImageCmsProfile(io.BytesIO(icc_bytes))
+        desc = ImageCms.getProfileDescription(prof) or ImageCms.getProfileName(prof) or "Embedded ICC"
+        return str(desc).strip()
+    except Exception:
+        return "Embedded ICC"
+
+
+def _normalize_img_to_srgb(img: Image.Image, icc_bytes: Optional[bytes]) -> Image.Image:
+    """Convert RGBA/RGB image with embedded Adobe RGB / Display P3 ICC profile cleanly to sRGB."""
+    rgba = img.convert("RGBA")
+    if not icc_bytes:
+        return rgba
+    try:
+        src_prof = ImageCms.ImageCmsProfile(io.BytesIO(icc_bytes))
+        desc = (ImageCms.getProfileDescription(src_prof) or "").lower()
+        if "srgb" in desc:
+            return rgba
+        dst_prof = ImageCms.createProfile("sRGB")
+        rgb = rgba.convert("RGB")
+        converted = ImageCms.profileToProfile(rgb, src_prof, dst_prof, outputMode="RGB")
+        converted = converted.convert("RGBA")
+        converted.putalpha(rgba.getchannel("A"))
+        return converted
+    except Exception:
+        return rgba
+
+
+def _check_file_unlocked(file_path: str) -> None:
+    if not os.path.exists(file_path):
+        return
+    try:
+        with open(file_path, "r+b"):
+            pass
+    except PermissionError as exc:
+        raise PermissionError(
+            f"Target PSD is locked or open in another application (e.g., Photoshop): {file_path}"
+        ) from exc
+
+
+def _expand_layer_name_template(
+    layer_name: str,
+    name_template: Optional[str] = None,
+    template_vars: Optional[Dict[str, str]] = None,
+) -> str:
+    if not name_template or not name_template.strip():
+        return (layer_name or "Aritsia Generated").strip()
+    tv = template_vars or {}
+    now = datetime.now()
+    subs = {
+        "name": layer_name or "Aritsia",
+        "role": tv.get("role") or tv.get("character") or "Char",
+        "part": tv.get("part") or tv.get("layer") or "Layer",
+        "date": now.strftime("%Y%m%d"),
+        "time": now.strftime("%H%M%S"),
+    }
+    out = name_template
+    for k, v in subs.items():
+        out = out.replace("{" + k + "}", str(v))
+        # Also support Chinese placeholders from audit spec: {角色}/{部位}/{日期}
+    out = out.replace("{角色}", subs["role"]).replace("{部位}", subs["part"]).replace("{日期}", subs["date"])
+    return out.strip() or layer_name or "Aritsia Generated"
 
 
 def _safe_name(name: str) -> str:
@@ -93,9 +191,19 @@ def _find_layer_by_id(psd: PSDImage, node_id: str) -> Optional[Layer]:
     return curr
 
 
-def inspect_psd(psd_path: str, thumb_dir: Optional[str] = None) -> Dict[str, Any]:
-    """Parse PSD header, color mode, full layer hierarchy, and generate preview thumbnail."""
+def inspect_psd(
+    psd_path: str,
+    thumb_dir: Optional[str] = None,
+    lazy_preview: bool = False,
+) -> Dict[str, Any]:
+    """Parse PSD/PSB header, ICC profile, full layer hierarchy, and optional preview thumbnail."""
+    security_limits.validate_file_size(psd_path, security_limits.MAX_PSD_FILE_BYTES, "PSD/PSB")
     psd = PSDImage.open(psd_path)
+    security_limits.validate_psd_limits(psd)
+    icc_bytes = _extract_icc_bytes(psd)
+    icc_desc = _describe_icc_profile(icc_bytes)
+    stat = os.stat(psd_path)
+
     layers: List[Dict[str, Any]] = []
     raw_layers = list(psd)
     total = len(raw_layers)
@@ -104,15 +212,17 @@ def inspect_psd(psd_path: str, thumb_dir: Optional[str] = None) -> Dict[str, Any
         layers.append(_build_layer_node(layer, [orig_idx]))
 
     preview_path: Optional[str] = None
-    if thumb_dir:
+    # F02: For very large PSDs (>80MB or >150 layers) when lazy_preview is requested, skip eager composite
+    skip_composite = bool(lazy_preview and (stat.st_size > 80 * 1024 * 1024 or total > 150))
+    if thumb_dir and not skip_composite:
         os.makedirs(thumb_dir, exist_ok=True)
-        h = hashlib.md5(f"{psd_path}:{os.path.getmtime(psd_path)}".encode("utf-8")).hexdigest()[:12]
+        h = hashlib.md5(f"{psd_path}:{stat.st_mtime}".encode("utf-8")).hexdigest()[:12]
         preview_path = os.path.join(thumb_dir, f"psd_preview_{h}.png")
         if not os.path.exists(preview_path):
             try:
                 comp = psd.composite()
                 if comp is not None:
-                    comp = comp.convert("RGBA")
+                    comp = _normalize_img_to_srgb(comp, icc_bytes)
                     comp.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
                     comp.save(preview_path, "PNG")
             except Exception:
@@ -125,10 +235,44 @@ def inspect_psd(psd_path: str, thumb_dir: Optional[str] = None) -> Dict[str, Any
         "channels": int(psd.channels),
         "depth": int(psd.depth),
         "colorMode": str(psd.color_mode).replace("ColorMode.", ""),
+        "iccProfile": icc_desc,
+        "isPsb": Path(psd_path).suffix.lower() == ".psb" or int(getattr(psd, "version", 1)) == 2,
+        "mtimeMs": int(stat.st_mtime * 1000),
+        "fileSize": int(stat.st_size),
         "layerCount": sum(1 for _ in psd.descendants()),
         "layers": layers,
         "previewPath": preview_path,
     }
+
+
+def render_psd_layer_thumb(
+    psd_path: str,
+    layer_id: str,
+    thumb_dir: str,
+    max_dim: int = 160,
+    max_size: Optional[int] = None,
+) -> Dict[str, Any]:
+    """F02: On-demand lazy thumbnail renderer for a single PSD layer/group."""
+    security_limits.validate_file_size(psd_path, security_limits.MAX_PSD_FILE_BYTES, "PSD/PSB")
+    psd = PSDImage.open(psd_path)
+    layer = _find_layer_by_id(psd, layer_id)
+    if layer is None:
+        raise ValueError(f"Layer not found: {layer_id}")
+    icc_bytes = _extract_icc_bytes(psd)
+    os.makedirs(thumb_dir, exist_ok=True)
+    dim = max(32, min(512, int(max_size if max_size is not None else max_dim)))
+    h = hashlib.md5(f"{psd_path}:{layer_id}:{dim}:{os.path.getmtime(psd_path)}".encode("utf-8")).hexdigest()[:12]
+    out_path = os.path.join(thumb_dir, f"layer_thumb_{h}.png")
+    if not os.path.exists(out_path):
+        img = _render_layer_image(psd, layer, apply_styles=False, keep_canvas_size=False)
+        img = _normalize_img_to_srgb(img, icc_bytes)
+        img.thumbnail((dim, dim), Image.Resampling.LANCZOS)
+        img.save(out_path, "PNG")
+        w, ht = img.size
+    else:
+        with Image.open(out_path) as existing:
+            w, ht = existing.size
+    return {"layerId": layer_id, "previewPath": out_path, "thumbPath": out_path, "width": w, "height": ht}
 
 
 def _extract_rgb_color(color_desc: Any, default: Tuple[int, int, int] = (0, 0, 0)) -> Tuple[int, int, int]:
@@ -306,7 +450,9 @@ def export_psd_layers(
     keep_canvas_size: bool = True,
 ) -> List[Dict[str, Any]]:
     """Export one or more selected layers/groups as individual PNG files."""
+    security_limits.validate_file_size(psd_path, security_limits.MAX_PSD_FILE_BYTES, "PSD/PSB")
     psd = PSDImage.open(psd_path)
+    icc_bytes = _extract_icc_bytes(psd)
     os.makedirs(output_dir, exist_ok=True)
     stem = _safe_name(Path(psd_path).stem)
     results: List[Dict[str, Any]] = []
@@ -322,6 +468,8 @@ def export_psd_layers(
             apply_styles=apply_styles,
             keep_canvas_size=keep_canvas_size,
         )
+        # F02: Normalize ICC color profile (Adobe RGB / Display P3 -> sRGB) to avoid color drift
+        img = _normalize_img_to_srgb(img, icc_bytes)
         style_tag = "styled" if apply_styles else "raw"
         layer_slug = _safe_name(getattr(layer, "name", f"layer_{node_id}"))
         out_name = f"{stem}__{node_id.replace('.', '-')}_{layer_slug}_{style_tag}.png"
@@ -352,6 +500,73 @@ def export_psd_layers(
     return results
 
 
+def _find_parent_and_index(psd: PSDImage, node_id: str) -> Tuple[Any, int, Optional[Layer]]:
+    if not node_id:
+        return psd, len(psd), None
+    parts = [int(p) for p in node_id.split(".") if p != ""]
+    if not parts:
+        return psd, len(psd), None
+    parent: Any = psd
+    for idx in parts[:-1]:
+        if idx < 0 or idx >= len(parent):
+            return psd, len(psd), None
+        parent = parent[idx]
+    last_idx = parts[-1]
+    if last_idx < 0 or last_idx >= len(parent):
+        return parent, len(parent), None
+    return parent, last_idx, parent[last_idx]
+
+
+def list_psd_backups(source_psd_path: str, backup_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+    src_abs = os.path.abspath(source_psd_path)
+    stem = _safe_name(Path(src_abs).stem)
+    bdir = backup_dir or os.path.join(os.path.dirname(src_abs), ".aritsia_psd_backups")
+    if not os.path.isdir(bdir):
+        return []
+    items: List[Dict[str, Any]] = []
+    prefix = f"{stem}__backup_"
+    for name in os.listdir(bdir):
+        if name.startswith(prefix) and name.lower().endswith(".psd"):
+            full = os.path.join(bdir, name)
+            try:
+                st = os.stat(full)
+                items.append({
+                    "path": full,
+                    "name": name,
+                    "size": int(st.st_size),
+                    "mtimeMs": int(st.st_mtime * 1000),
+                })
+            except Exception:
+                pass
+    items.sort(key=lambda x: x["mtimeMs"], reverse=True)
+    return items
+
+
+def restore_psd_backup(
+    backup_path: str,
+    target_psd_path: str,
+    backup_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    if not os.path.isfile(backup_path):
+        raise FileNotFoundError(f"Backup PSD not found: {backup_path}")
+    dst_abs = os.path.abspath(target_psd_path)
+    _check_file_unlocked(dst_abs)
+    pre_backup = None
+    if backup_dir and os.path.isfile(dst_abs):
+        try:
+            pre_backup = _create_timestamped_backup(dst_abs, backup_dir, retention=10)
+        except Exception:
+            pre_backup = None
+    shutil.copy2(backup_path, dst_abs)
+    return {
+        "ok": True,
+        "targetPath": dst_abs,
+        "restoredPath": dst_abs,
+        "fromBackup": os.path.abspath(backup_path),
+        "preRestoreBackup": pre_backup,
+    }
+
+
 def merge_image_into_psd(
     source_psd_path: str,
     image_path: str,
@@ -364,16 +579,42 @@ def merge_image_into_psd(
     target_width: Optional[int] = None,
     target_height: Optional[int] = None,
     opacity: int = 255,
+    target_group_id: Optional[str] = None,
+    target_layer_id: Optional[str] = None,
+    insert_position: str = "top",
+    blend_mode: Optional[str] = None,
+    clipping: bool = False,
+    name_template: Optional[str] = None,
+    template_vars: Optional[Dict[str, str]] = None,
+    role_name: Optional[str] = None,
+    part_name: Optional[str] = None,
+    expected_mtime_ms: Optional[int] = None,
+    backup_dir: Optional[str] = None,
+    backup_retention: int = 5,
 ) -> Dict[str, Any]:
     """
-    Merge a generated image as a new PixelLayer on top of an existing PSD.
-    Supports:
-      - mode="save_as": writes a new PSD copy at target_psd_path without modifying source_psd_path
-      - mode="overwrite": atomically replaces source_psd_path with backup safety
+    F01: Non-destructive precise PSD layer merge with:
+      - Pre-merge lock detection & optional version mtime verification
+      - Timestamped automatic backup retention on overwrite mode
+      - Targeted group/position insertion (top, above_layer, below_layer, replace_layer, clipping_mask)
+      - Inherited coordinates/opacity/blend_mode when replacing an existing layer
+      - Layer naming template expansion (e.g. AI_{角色}_{部位}_{日期})
     """
     src_abs = os.path.abspath(source_psd_path)
     dst_abs = src_abs if mode == "overwrite" else os.path.abspath(target_psd_path)
+    security_limits.validate_file_size(src_abs, security_limits.MAX_PSD_FILE_BYTES, "PSD/PSB")
+    security_limits.validate_file_size(image_path, security_limits.MAX_IMAGE_FILE_BYTES, "Image")
     os.makedirs(os.path.dirname(dst_abs), exist_ok=True)
+
+    # Pre-merge checks (F01 / DeepSeek F03)
+    if mode == "overwrite":
+        _check_file_unlocked(dst_abs)
+        if expected_mtime_ms is not None and os.path.exists(dst_abs):
+            actual_ms = int(os.path.getmtime(dst_abs) * 1000)
+            if abs(actual_ms - int(expected_mtime_ms)) > 2000:
+                raise RuntimeError(
+                    f"Target PSD was modified externally since inspection (expected={expected_mtime_ms}, actual={actual_ms}). Please re-inspect or save as a new copy."
+                )
 
     psd = PSDImage.open(src_abs)
     gen_img = Image.open(image_path).convert("RGBA")
@@ -381,7 +622,44 @@ def merge_image_into_psd(
     psd_w, psd_h = int(psd.width), int(psd.height)
     top, left = int(offset_y), int(offset_x)
 
-    if placement == "fit_canvas":
+    ref_parent: Any = psd
+    ref_index: int = len(psd)
+    ref_layer: Optional[Layer] = None
+
+    if target_layer_id:
+        ref_parent, ref_index, ref_layer = _find_parent_and_index(psd, target_layer_id)
+    elif target_group_id:
+        grp = _find_layer_by_id(psd, target_group_id)
+        if isinstance(grp, Group):
+            ref_parent = grp
+            ref_index = len(grp)
+
+    # Inherit target layer geometry & attributes when replacing a layer in-place
+    effective_opacity = max(0, min(255, int(opacity)))
+    effective_blend = blend_mode
+    effective_clipping = bool(clipping or insert_position == "clipping_mask")
+    merged_vars = dict(template_vars or {})
+    if role_name:
+        merged_vars["role"] = role_name
+        merged_vars["角色"] = role_name
+    if part_name:
+        merged_vars["part"] = part_name
+        merged_vars["部位"] = part_name
+    final_name = _expand_layer_name_template(layer_name, name_template, merged_vars)
+
+    if insert_position == "replace_layer" and ref_layer is not None:
+        rb = getattr(ref_layer, "bbox", (0, 0, psd_w, psd_h))
+        rw = max(1, int(rb[2] - rb[0]))
+        rh = max(1, int(rb[3] - rb[1]))
+        left, top = int(rb[0]), int(rb[1])
+        if gen_img.size != (rw, rh):
+            gen_img = gen_img.resize((rw, rh), Image.Resampling.LANCZOS)
+        if not name_template and (not layer_name or layer_name == "Aritsia Generated"):
+            final_name = str(getattr(ref_layer, "name", final_name))
+        if blend_mode is None:
+            effective_blend = str(getattr(ref_layer, "blend_mode", "NORMAL")).replace("BlendMode.", "")
+        effective_clipping = bool(getattr(ref_layer, "clipping", effective_clipping))
+    elif placement == "fit_canvas":
         if gen_img.size != (psd_w, psd_h):
             gen_img = gen_img.resize((psd_w, psd_h), Image.Resampling.LANCZOS)
         top, left = 0, 0
@@ -391,42 +669,71 @@ def merge_image_into_psd(
     elif placement == "center":
         left = (psd_w - gen_img.width) // 2
         top = (psd_h - gen_img.height) // 2
-    # placement == "original" uses offset_x, offset_y as-is
 
-    # Convert to match PSD color mode if needed while preserving alpha
     if str(psd.color_mode).endswith("GRAYSCALE"):
         gen_img = gen_img.convert("LA")
 
     new_layer = PixelLayer.frompil(
         gen_img,
         psd,
-        name=layer_name or "Aritsia Generated",
+        name=final_name,
         top=top,
         left=left,
         compression=Compression.RLE,
     )
-    new_layer.opacity = max(0, min(255, int(opacity)))
+    new_layer.opacity = effective_opacity
     new_layer.visible = True
-    psd.append(new_layer)
+    if effective_blend and effective_blend.upper() in _BLEND_MODE_MAP:
+        try:
+            new_layer.blend_mode = _BLEND_MODE_MAP[effective_blend.upper()]
+        except Exception:
+            pass
+    if effective_clipping:
+        try:
+            new_layer.clipping = True
+        except Exception:
+            pass
 
-    # Atomic save via temporary file in destination directory
+    # Insert at precise position in PSD/Group (remember PSD order is bottom=0 -> top=len-1)
+    if insert_position == "replace_layer" and ref_layer is not None and 0 <= ref_index < len(ref_parent):
+        ref_parent[ref_index] = new_layer
+    elif insert_position in ("above_layer", "clipping_mask") and ref_layer is not None:
+        ref_parent.insert(min(len(ref_parent), ref_index + 1), new_layer)
+    elif insert_position == "below_layer" and ref_layer is not None:
+        ref_parent.insert(max(0, ref_index), new_layer)
+    else:
+        ref_parent.append(new_layer)
+
+    # Create persistent timestamped backup before overwrite
+    saved_backup_path: Optional[str] = None
+    if mode == "overwrite" and os.path.exists(dst_abs):
+        bdir = backup_dir or os.path.join(os.path.dirname(dst_abs), ".aritsia_psd_backups")
+        os.makedirs(bdir, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        stem = _safe_name(Path(dst_abs).stem)
+        saved_backup_path = os.path.join(bdir, f"{stem}__backup_{stamp}.psd")
+        shutil.copy2(dst_abs, saved_backup_path)
+        # Prune oldest backups beyond retention limit
+        keep = max(1, int(backup_retention or 5))
+        existing_backups = list_psd_backups(dst_abs, bdir)
+        for stale in existing_backups[keep:]:
+            try:
+                os.remove(stale["path"])
+            except Exception:
+                pass
+
     fd, tmp_path = tempfile.mkstemp(prefix=".aritsia_merge_", suffix=".psd", dir=os.path.dirname(dst_abs))
     os.close(fd)
     try:
         psd.save(tmp_path)
-        if mode == "overwrite":
-            backup_path = dst_abs + ".aritsia.bak"
-            shutil.copy2(dst_abs, backup_path)
-            try:
-                shutil.move(tmp_path, dst_abs)
-                os.remove(backup_path)
-            except Exception:
-                # Restore backup if atomic move fails
-                if os.path.exists(backup_path) and not os.path.exists(dst_abs):
-                    shutil.move(backup_path, dst_abs)
-                raise
-        else:
-            shutil.move(tmp_path, dst_abs)
+        shutil.move(tmp_path, dst_abs)
+    except Exception as exc:
+        if mode == "overwrite" and saved_backup_path and os.path.exists(saved_backup_path) and not os.path.exists(dst_abs):
+            shutil.copy2(saved_backup_path, dst_abs)
+        raise RuntimeError(
+            f"PSD merge failed: {exc}. Generated image preserved at: {image_path}"
+            + (f" | Backup preserved at: {saved_backup_path}" if saved_backup_path else "")
+        ) from exc
     finally:
         if os.path.exists(tmp_path):
             try:
@@ -438,6 +745,8 @@ def merge_image_into_psd(
         "outputPath": dst_abs,
         "mode": mode,
         "layerName": new_layer.name,
+        "insertPosition": insert_position,
+        "backupPath": saved_backup_path,
         "canvasWidth": psd_w,
         "canvasHeight": psd_h,
         "layerWidth": int(gen_img.width),

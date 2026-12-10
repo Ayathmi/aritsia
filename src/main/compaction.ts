@@ -1,4 +1,4 @@
-import type { AppSettings, TextApiType, TimelineItem } from '@shared/types'
+import type { AppSettings, CompactionStrategy, TextApiType, TimelineItem } from '@shared/types'
 
 /**
  * Rough cross-language token estimator (works reliably across CJK and Latin text).
@@ -83,19 +83,32 @@ export function shouldAutoCompact(
  * Keeps the most recent working tail verbatim, while pruning verbose older tool logs
  * and offloading distant historical images to lightweight textual markers.
  */
-export function pruneHistoryForPrompt(items: TimelineItem[], tailKeepCount = 6): TimelineItem[] {
+export function pruneHistoryForPrompt(
+  items: TimelineItem[],
+  tailKeepCount = 6,
+  strategy?: Partial<CompactionStrategy>
+): TimelineItem[] {
   const active = getActiveContextSlice(items)
-  if (active.length <= tailKeepCount) return active
+  const keepRecent = Math.max(2, strategy?.keepRecentTurns ?? tailKeepCount)
+  if (active.length <= keepRecent) return active
 
-  const splitIdx = active.length - tailKeepCount
+  const preservePinned = strategy?.preservePinned !== false
+  const preserveImages = strategy?.preserveImages === true
+  const preserveCodeBlocks = strategy?.preserveCodeBlocks === true
+  const splitIdx = active.length - keepRecent
+
   return active.map((item, idx) => {
     if (idx >= splitIdx || item.compactionSummary) return item
+    if (preservePinned && item.pinned) return item
 
-    // Offload old binary images into compact metadata note while keeping text intact
+    // Offload old binary images unless strategy explicitly preserves images
+    const keepItemImages = preserveImages
     const prunedAttachments =
-      item.attachments && item.attachments.length > 0 ? undefined : item.attachments
+      !keepItemImages && item.attachments && item.attachments.length > 0
+        ? undefined
+        : item.attachments
     const offloadNotes: string[] = []
-    if (item.attachments && item.attachments.length > 0) {
+    if (!keepItemImages && item.attachments && item.attachments.length > 0) {
       offloadNotes.push(
         `[Offloaded earlier attachments: ${item.attachments.map((a) => `${a.name}${a.width ? ` (${a.width}x${a.height})` : ''}`).join(', ')}]`
       )
@@ -103,7 +116,7 @@ export function pruneHistoryForPrompt(items: TimelineItem[], tailKeepCount = 6):
 
     const prunedTools = item.toolCalls?.map((tc) => ({
       ...tc,
-      rawCommand: undefined,
+      rawCommand: preserveCodeBlocks ? tc.rawCommand : undefined,
       outputLog: tc.resultSummary ? `[Pruned tool output: ${tc.resultSummary}]` : '[Old tool output cleared]'
     }))
 
@@ -114,7 +127,7 @@ export function pruneHistoryForPrompt(items: TimelineItem[], tailKeepCount = 6):
           ? `${item.content}${item.content ? '\n' : ''}${offloadNotes.join('\n')}`
           : item.content,
       attachments: prunedAttachments,
-      images: undefined,
+      images: keepItemImages ? item.images : undefined,
       toolCalls: prunedTools
     }
   })
@@ -188,14 +201,20 @@ export async function runContextCompaction(params: {
   model: string
   items: TimelineItem[]
   tailKeepCount?: number
+  strategy?: Partial<CompactionStrategy>
   signal?: AbortSignal
 }): Promise<CompactionOutcome | null> {
   const active = getActiveContextSlice(params.items)
-  const tailKeep = Math.max(2, params.tailKeepCount ?? 4)
+  const tailKeep = Math.max(2, params.strategy?.keepRecentTurns ?? params.tailKeepCount ?? 4)
   if (active.length <= tailKeep) return null
 
   const splitIdx = active.length - tailKeep
-  const olderItems = active.slice(0, splitIdx)
+  const rawOlder = active.slice(0, splitIdx)
+  const preservePinned = params.strategy?.preservePinned !== false
+  const pinnedOlder = preservePinned ? rawOlder.filter((it) => it.pinned) : []
+  const olderItems = preservePinned ? rawOlder.filter((it) => !it.pinned) : rawOlder
+  if (olderItems.length === 0) return null
+
   const beforeItemId = active[splitIdx].id
   const beforeTokens = estimateTimelineTokens(olderItems)
   const transcript = buildTranscriptForCompaction(olderItems)
@@ -281,6 +300,29 @@ export async function runContextCompaction(params: {
 
   if (!summary) {
     summary = heuristicFallbackSummary(olderItems)
+  }
+
+  // F14: Always preserve pinned messages verbatim inside the compaction checkpoint!
+  if (pinnedOlder.length > 0) {
+    const pinnedBlock = pinnedOlder
+      .map(
+        (p, idx) =>
+          `[Pinned #${idx + 1} (${p.role})]: ${(p.content || '').trim().slice(0, 2000)}`
+      )
+      .join('\n')
+    summary = `${summary}\n\n### Preserved Pinned Messages\n${pinnedBlock}`
+  }
+
+  // F14: Preserve fenced code blocks from compacted items when preserveCodeBlocks is enabled
+  if (params.strategy?.preserveCodeBlocks) {
+    const codeSnippets: string[] = []
+    for (const it of olderItems) {
+      const matches = (it.content || '').match(/```[\s\S]*?```/g)
+      if (matches) codeSnippets.push(...matches.slice(0, 3))
+    }
+    if (codeSnippets.length > 0) {
+      summary = `${summary}\n\n### Preserved Code Snippets\n${codeSnippets.slice(-5).join('\n\n')}`
+    }
   }
 
   const afterTokens = estimateTokens(summary)

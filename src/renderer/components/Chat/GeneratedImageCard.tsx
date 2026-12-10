@@ -11,7 +11,8 @@ import {
   Wand2,
   Crop,
   CheckCircle2,
-  Loader2
+  Loader2,
+  MapPin
 } from 'lucide-react'
 import type { GeneratedImageItem, TimelineItem } from '@shared/types'
 import { t } from '@shared/i18n'
@@ -24,6 +25,7 @@ interface GeneratedImageCardProps {
   onOpenLightbox: (path: string) => void
   onEditGenerated: (image: GeneratedImageItem) => void
   onMaskGenerated: (image: GeneratedImageItem) => void
+  onAnnotateGenerated?: (image: GeneratedImageItem) => void
 }
 
 /**
@@ -38,7 +40,8 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
   onOpenMerge,
   onOpenLightbox,
   onEditGenerated,
-  onMaskGenerated
+  onMaskGenerated,
+  onAnnotateGenerated
 }) => {
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
   const retryImageResult = useAppStore((s) => s.retryImageResult)
@@ -64,7 +67,9 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
       const res = await window.aritsia.art.exportPng({
         workspaceId,
         imagePath: activeImage.path,
-        suggestedName: suggested
+        suggestedName: suggested,
+        model: item.model,
+        prompt: item.content
       })
       if (!res.canceled) {
         showToast(t(locale, 'imageSavedToast', { path: res.outputPath || suggested }))
@@ -120,6 +125,16 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
                 <Crop className="w-3.5 h-3.5" />
                 <span>{t(locale, 'drawMaskScopeBtn')}</span>
               </button>
+              {onAnnotateGenerated && (
+                <button
+                  type="button"
+                  onClick={() => onAnnotateGenerated(activeImage)}
+                  className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-white hover:bg-white/[0.06] flex items-center gap-1 transition"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>{locale === 'zh_CN' ? '圈注反馈' : 'Annotate'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onEditGenerated(activeImage)}

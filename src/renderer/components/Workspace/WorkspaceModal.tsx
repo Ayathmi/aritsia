@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
-import { FolderPlus, Trash2, X } from 'lucide-react'
+import { FolderPlus, Trash2, X, ChevronDown, ChevronRight, Sliders } from 'lucide-react'
+import type { ControlMode } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 
@@ -22,6 +23,13 @@ export const WorkspaceModal: React.FC = () => {
   const [folders, setFolders] = useState<string[]>([])
   const [primaryFolder, setPrimaryFolder] = useState<string>('')
   const [name, setName] = useState<string>('')
+  const [showPresets, setShowPresets] = useState<boolean>(false)
+  const [systemPrompt, setSystemPrompt] = useState<string>('')
+  const [artStyleGuide, setArtStyleGuide] = useState<string>('')
+  const [glossary, setGlossary] = useState<string>('')
+  const [defaultControlMode, setDefaultControlMode] = useState<ControlMode | ''>('')
+  const [defaultImageSize, setDefaultImageSize] = useState<string>('')
+  const [maxImagesPerTask, setMaxImagesPerTask] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -30,12 +38,29 @@ export const WorkspaceModal: React.FC = () => {
       setFolders(editing.folders)
       setPrimaryFolder(editing.primaryFolder)
       const autoName = folderBaseName(editing.primaryFolder)
-      // If stored name equals auto primary name, leave empty so placeholder displays gray auto-detected name cleanly
       setName(editing.name === autoName ? '' : editing.name)
+      setSystemPrompt(editing.systemPrompt || '')
+      setArtStyleGuide(editing.artStyleGuide || '')
+      setGlossary(editing.glossary || '')
+      setDefaultControlMode(editing.defaultControlMode || '')
+      setDefaultImageSize(editing.defaultImageSize || '')
+      setMaxImagesPerTask(
+        editing.budgetLimits?.maxImagesPerTask ? String(editing.budgetLimits.maxImagesPerTask) : ''
+      )
+      setShowPresets(
+        Boolean(editing.systemPrompt || editing.artStyleGuide || editing.glossary || editing.defaultControlMode)
+      )
     } else {
       setFolders([])
       setPrimaryFolder('')
       setName('')
+      setSystemPrompt('')
+      setArtStyleGuide('')
+      setGlossary('')
+      setDefaultControlMode('')
+      setDefaultImageSize('')
+      setMaxImagesPerTask('')
+      setShowPresets(false)
     }
     setError(null)
   }, [open, editing])
@@ -104,24 +129,45 @@ export const WorkspaceModal: React.FC = () => {
       }
     }
     const finalName = name.trim() || folderBaseName(effectivePrimary)
+    const presetPatch = {
+      systemPrompt: systemPrompt.trim() || undefined,
+      artStyleGuide: artStyleGuide.trim() || undefined,
+      glossary: glossary.trim() || undefined,
+      defaultControlMode: (defaultControlMode || undefined) as ControlMode | undefined,
+      defaultImageSize: defaultImageSize.trim() || undefined,
+      budgetLimits: maxImagesPerTask.trim()
+        ? { maxImagesPerTask: Math.max(1, Number(maxImagesPerTask) || 4) }
+        : undefined
+    }
     if (editing) {
       await updateWorkspace(editing.id, {
         name: finalName,
         folders: effectiveFolders,
-        primaryFolder: effectivePrimary
+        primaryFolder: effectivePrimary,
+        ...presetPatch
       })
     } else {
-      await createWorkspace({
+      const created = await createWorkspace({
         name: finalName,
         folders: effectiveFolders,
         primaryFolder: effectivePrimary
       })
+      if (
+        presetPatch.systemPrompt ||
+        presetPatch.artStyleGuide ||
+        presetPatch.glossary ||
+        presetPatch.defaultControlMode ||
+        presetPatch.defaultImageSize ||
+        presetPatch.budgetLimits
+      ) {
+        await updateWorkspace(created.id, presetPatch)
+      }
     }
   }
 
   return (
     <div className="fixed inset-0 z-50 bg-black/72 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[544px] rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel p-5 animate-ag-fade-up">
+      <div className="w-full max-w-[580px] max-h-[88vh] overflow-y-auto rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel p-5 animate-ag-fade-up">
         <div className="flex items-center justify-between mb-5">
           <h3 className="text-[17px] font-medium text-white">
             {editing ? t(locale, 'editWorkspaceTitle') : t(locale, 'createWorkspaceTitle')}
@@ -237,6 +283,120 @@ export const WorkspaceModal: React.FC = () => {
               placeholder={detectedPrimaryName || t(locale, 'workspaceNamePlaceholder')}
               className="w-full px-3.5 py-2.5 rounded-xl bg-ag-bg border border-ag-border text-[13.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-white/30"
             />
+          </div>
+
+          {/* F13: Project-Level Art Presets, Style Guide & SubAgent Inherited Instructions */}
+          <div className="pt-1 border-t border-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => setShowPresets((v) => !v)}
+              className="flex items-center gap-1.5 text-[12.5px] text-ag-secondary hover:text-white transition"
+            >
+              {showPresets ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              <Sliders className="w-3.5 h-3.5 text-ag-accent" />
+              <span>
+                {locale === 'zh_CN'
+                  ? '项目级艺术规范、术语表与默认预设（子 Agent 自动继承）'
+                  : 'Project Presets, Art Style Guide & Glossary (SubAgents inherit)'}
+              </span>
+            </button>
+
+            {showPresets && (
+              <div className="mt-3 space-y-3 p-3.5 rounded-xl bg-ag-bg/75 border border-ag-border">
+                <div>
+                  <label className="block text-[11.5px] text-ag-secondary mb-1">
+                    {locale === 'zh_CN' ? '项目系统指令 (System Prompt)' : 'Workspace System Prompt'}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={systemPrompt}
+                    onChange={(e) => setSystemPrompt(e.target.value)}
+                    placeholder={
+                      locale === 'zh_CN'
+                        ? '例：这是二次元 RPG 项目，输出提示词需始终保持赛璐璐厚涂风格与干净边缘。'
+                        : 'e.g. Stylized cel-shaded RPG art project...'
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11.5px] text-ag-secondary mb-1">
+                    {locale === 'zh_CN' ? '美术风格指南 (Art Style Guide)' : 'Art Style Guide'}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={artStyleGuide}
+                    onChange={(e) => setArtStyleGuide(e.target.value)}
+                    placeholder={
+                      locale === 'zh_CN'
+                        ? '色彩基调、光影规范、透视/头身比、线稿粗细等...'
+                        : 'Palette, lighting, proportions, linework...'
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11.5px] text-ag-secondary mb-1">
+                    {locale === 'zh_CN' ? '专有术语表 / 角色映射 (Glossary)' : 'Project Glossary'}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={glossary}
+                    onChange={(e) => setGlossary(e.target.value)}
+                    placeholder={
+                      locale === 'zh_CN'
+                        ? '例：星辉徽章=silver eight-pointed star emblem'
+                        : 'Term mappings...'
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-ag-muted mb-1">
+                      {locale === 'zh_CN' ? '默认权限档位' : 'Default Mode'}
+                    </label>
+                    <select
+                      value={defaultControlMode}
+                      onChange={(e) => setDefaultControlMode(e.target.value as ControlMode | '')}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
+                    >
+                      <option value="">{locale === 'zh_CN' ? '跟随全局' : 'Global Default'}</option>
+                      <option value="read_only">{locale === 'zh_CN' ? '只读' : 'Read Only'}</option>
+                      <option value="fill_prompt">{locale === 'zh_CN' ? '帮我填写' : 'Fill Prompt'}</option>
+                      <option value="auto_generate">{locale === 'zh_CN' ? '自动生成' : 'Auto Generate'}</option>
+                      <option value="accelerate">{locale === 'zh_CN' ? '加速模式' : 'Accelerate'}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-ag-muted mb-1">
+                      {locale === 'zh_CN' ? '默认画布尺寸' : 'Default Canvas'}
+                    </label>
+                    <input
+                      type="text"
+                      value={defaultImageSize}
+                      onChange={(e) => setDefaultImageSize(e.target.value)}
+                      placeholder="1024x1024"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-ag-muted mb-1">
+                      {locale === 'zh_CN' ? '单次生图上限' : 'Max Imgs/Turn'}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={maxImagesPerTask}
+                      onChange={(e) => setMaxImagesPerTask(e.target.value)}
+                      placeholder="4"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {error && <p className="text-[12px] text-red-400">{error}</p>}

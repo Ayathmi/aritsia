@@ -7,15 +7,18 @@ import {
   net,
   Notification,
   protocol,
+  session as electronSession,
   shell,
   Tray
 } from 'electron'
 import path from 'path'
 import { pathToFileURL } from 'url'
+import { isSafeExternalUrl } from '@shared/security'
 import { StorageManager } from './storage'
 import { UsageStore } from './usage-store'
 import { PythonRuntimeManager } from './python-runtime'
 import { McpClientManager } from './mcp-manager'
+import { AuditLogManager } from './audit-log'
 import { SubAgentManager, buildRunningAgentTreeItems } from './subagent-manager'
 import { registerIpcHandlers } from './ipc'
 
@@ -178,6 +181,7 @@ function createMainWindow(storage: StorageManager): BrowserWindow {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      webSecurity: true,
       sandbox: false
     }
   })
@@ -208,10 +212,21 @@ function createMainWindow(storage: StorageManager): BrowserWindow {
   })
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://') || url.startsWith('http://')) {
-      shell.openExternal(url)
+    if (isSafeExternalUrl(url)) {
+      void shell.openExternal(url)
     }
     return { action: 'deny' }
+  })
+
+  // S11/S12: Block unauthorized top-level navigations away from bundled app UI
+  win.webContents.on('will-navigate', (ev, targetUrl) => {
+    const devUrl = process.env.ELECTRON_RENDERER_URL
+    if (devUrl && targetUrl.startsWith(devUrl)) return
+    if (targetUrl.startsWith('file://')) return
+    ev.preventDefault()
+    if (isSafeExternalUrl(targetUrl)) {
+      void shell.openExternal(targetUrl)
+    }
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -236,12 +251,36 @@ if (!gotLock) {
       app.setAppUserModelId('com.aritsia.client')
     }
 
+    // S11: Enforce Content-Security-Policy on packaged renderer HTML responses
+    electronSession.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      const isDev = Boolean(process.env.ELECTRON_RENDERER_URL)
+      if (!isDev && details.url.startsWith('file://')) {
+        const csp = [
+          "default-src 'self' aritsia-file: data: blob:",
+          "script-src 'self'",
+          "worker-src 'self' blob:",
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' aritsia-file: data: blob: https:",
+          "font-src 'self' data:",
+          "connect-src 'self' aritsia-file: data: blob: https: http://localhost:* http://127.0.0.1:*"
+        ].join('; ')
+        callback({
+          responseHeaders: {
+            ...details.responseHeaders,
+            'Content-Security-Policy': [csp]
+          }
+        })
+        return
+      }
+      callback({ responseHeaders: details.responseHeaders })
+    })
+
     // aritsia-file://local?path=<encodedAbsolutePath>
     protocol.handle('aritsia-file', (request) => {
       const urlObj = new URL(request.url)
       const filePath = urlObj.searchParams.get('path')
-      if (!filePath) {
-        return new Response('Missing path', { status: 400 })
+      if (!filePath || filePath.includes('\0')) {
+        return new Response('Missing or invalid path', { status: 400 })
       }
       const fileUrl = pathToFileURL(path.resolve(filePath)).toString()
       return net.fetch(fileUrl)
@@ -249,6 +288,7 @@ if (!gotLock) {
 
     const storage = new StorageManager()
     const usageStore = new UsageStore(() => storage.getUsageFilePath())
+    const auditLog = new AuditLogManager(() => storage.getAuditLogPath())
     pythonRuntime = new PythonRuntimeManager()
     mcpManager = new McpClientManager()
     let refreshTrayMenu: (() => void) | null = null
@@ -291,7 +331,15 @@ if (!gotLock) {
       })
     }
 
-    registerIpcHandlers(storage, usageStore, pythonRuntime, mcpManager, subAgentManager, notifyUser)
+    registerIpcHandlers(
+      storage,
+      usageStore,
+      pythonRuntime,
+      mcpManager,
+      subAgentManager,
+      notifyUser,
+      auditLog
+    )
     mainWindow = createMainWindow(storage)
     refreshTrayMenu = createAppTray(storage, subAgentManager)
 

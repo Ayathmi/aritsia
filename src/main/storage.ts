@@ -6,12 +6,14 @@ import type {
   AppSettings,
   ProviderConfig,
   ProviderModelEntry,
+  SecretProtectionStatus,
   Session,
   Workspace,
   WorkspaceFileEntry
 } from '@shared/types'
 import { isImageModelId, isSupportedArtFile } from '@shared/models'
 import { recoverInterruptedSession } from '@shared/session-recovery'
+import { SecretStoreManager } from './secret-store'
 
 interface BootstrapConfig {
   storageRoot: string
@@ -75,7 +77,29 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
     mcpServers: [],
     cachedTextModels: [],
     cachedImageModels: [],
-    modelProfiles: {}
+    modelProfiles: {},
+    themeMode: 'system',
+    resetControlModeOnRestart: true,
+    unrestrictedAllowedDirs: [],
+    dryRunHighRiskTools: false,
+    twoPhaseWorkspaceWrites: false,
+    psdBackupRetention: 5,
+    maxCacheMb: 1024,
+    maxConcurrentTasks: 3,
+    budgetLimits: {
+      maxToolCallsPerTask: 30,
+      maxImagesPerTask: 10
+    },
+    compactionStrategy: {
+      keepRecentTurns: 6,
+      preserveImages: true,
+      preserveCodeBlocks: true,
+      preservePinned: true
+    },
+    promptTemplates: [],
+    embedAiProvenanceMetadata: true,
+    watermarkExportedImages: false,
+    redactPathsInLogs: false
   }
 }
 
@@ -251,6 +275,7 @@ export function rewritePathStringsDeep<T>(obj: T, oldRoot: string, newRoot: stri
 export class StorageManager {
   private bootstrapPath: string
   private storageRoot: string
+  private secretStore: SecretStoreManager
   private settings: AppSettings
   private workspaces: Workspace[] = []
   private sessions = new Map<string, Session>()
@@ -275,6 +300,7 @@ export class StorageManager {
     this.storageRoot = path.resolve(root)
     this.ensureDirectories()
     this.saveBootstrap()
+    this.secretStore = new SecretStoreManager(() => path.join(this.storageRoot, 'secrets.enc.json'))
 
     this.settings = this.loadSettingsFromDisk()
     this.workspaces = this.loadWorkspacesFromDisk()
@@ -345,6 +371,32 @@ export class StorageManager {
     return dir
   }
 
+  public getAuditLogPath(): string {
+    return path.join(this.storageRoot, 'audit.jsonl')
+  }
+
+  public getGenerationHistoryPath(): string {
+    return path.join(this.storageRoot, 'generation-history.json')
+  }
+
+  public getWorkflowTemplatesPath(): string {
+    return path.join(this.storageRoot, 'workflows.json')
+  }
+
+  public getStagingDir(): string {
+    const dir = path.join(this.storageRoot, 'cache', 'staging')
+    fs.mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  public getSecretProtectionStatus(): SecretProtectionStatus {
+    return this.secretStore.getProtectionStatus()
+  }
+
+  public deleteProviderSecret(providerId: string): void {
+    this.secretStore.deleteProviderSecret(providerId)
+  }
+
   // --- Settings ---
   private loadSettingsFromDisk(): AppSettings {
     const cfgPath = path.join(this.storageRoot, 'config.json')
@@ -361,12 +413,34 @@ export class StorageManager {
         textApi: { ...defaults.textApi, ...(parsed.textApi || {}) },
         imageApi: { ...defaults.imageApi, ...(parsed.imageApi || {}) },
         stabilizer: { ...defaults.stabilizer, ...(parsed.stabilizer || {}) },
+        compactionStrategy: {
+          ...defaults.compactionStrategy!,
+          ...(parsed.compactionStrategy || {})
+        },
+        budgetLimits: {
+          ...(defaults.budgetLimits || {}),
+          ...(parsed.budgetLimits || {})
+        },
         modelProfiles: { ...(parsed.modelProfiles || {}) },
         providers: Array.isArray(parsed.providers) ? parsed.providers : [],
         mcpServers: Array.isArray(parsed.mcpServers) ? parsed.mcpServers : [],
         storageRoot: this.storageRoot
       }
-      return normalizeProvidersOnSettings(merged)
+
+      // S03: Auto-downgrade 'unrestricted' mode back to 'read_only' on restart unless explicitly disabled
+      if (merged.resetControlModeOnRestart !== false && merged.controlMode === 'unrestricted') {
+        merged.controlMode = 'read_only'
+      }
+
+      const { hydrated, migratedLegacyPlaintext } = this.secretStore.hydrateSettingsSecrets(merged)
+      const normalized = normalizeProvidersOnSettings(hydrated)
+
+      // S01: Migrate any legacy plaintext API keys out of config.json into secrets.enc.json immediately
+      if (migratedLegacyPlaintext) {
+        const diskSafe = this.secretStore.extractAndPersistSecrets(normalized)
+        this.writeJsonAtomic(cfgPath, diskSafe)
+      }
+      return normalized
     } catch {
       return defaults
     }
@@ -415,7 +489,8 @@ export class StorageManager {
       }
     }
     this.settings = normalizeProvidersOnSettings(next)
-    this.writeJsonAtomic(path.join(this.storageRoot, 'config.json'), this.settings)
+    const diskSafe = this.secretStore.extractAndPersistSecrets(this.settings)
+    this.writeJsonAtomic(path.join(this.storageRoot, 'config.json'), diskSafe)
     return this.getSettings()
   }
 
@@ -440,7 +515,18 @@ export class StorageManager {
     fs.mkdirSync(newRoot, { recursive: true })
 
     // Copy all managed items from oldRoot -> newRoot
-    const managedItems = ['chat', 'generated', 'cache', 'config.json', 'workspaces.json', 'usage.jsonl']
+    const managedItems = [
+      'chat',
+      'generated',
+      'cache',
+      'config.json',
+      'secrets.enc.json',
+      'workspaces.json',
+      'usage.jsonl',
+      'audit.jsonl',
+      'generation-history.json',
+      'workflows.json'
+    ]
     for (const item of managedItems) {
       const src = path.join(oldRoot, item)
       const dst = path.join(newRoot, item)
@@ -457,7 +543,10 @@ export class StorageManager {
     this.storageRoot = newRoot
     this.ensureDirectories()
     this.settings.storageRoot = newRoot
-    this.writeJsonAtomic(path.join(newRoot, 'config.json'), this.settings)
+    // S01: Re-encrypt secret vault at the new storage root & write disk-safe config.json
+    this.secretStore.reprotectVaultAt(path.join(newRoot, 'secrets.enc.json'), this.settings)
+    const diskSafe = this.secretStore.extractAndPersistSecrets(this.settings)
+    this.writeJsonAtomic(path.join(newRoot, 'config.json'), diskSafe)
     this.saveBootstrap()
 
     for (const [sid, session] of this.sessions.entries()) {
@@ -552,7 +641,7 @@ export class StorageManager {
 
   public updateWorkspace(
     id: string,
-    patch: { name?: string; folders?: string[]; primaryFolder?: string }
+    patch: Partial<Omit<Workspace, 'id' | 'createdAt'>>
   ): Workspace {
     const ws = this.workspaces.find((w) => w.id === id)
     if (!ws) throw new Error(`Workspace not found: ${id}`)
@@ -565,6 +654,26 @@ export class StorageManager {
       ws.primaryFolder = path.resolve(patch.primaryFolder)
       if (!ws.folders.includes(ws.primaryFolder)) {
         ws.folders.unshift(ws.primaryFolder)
+      }
+    }
+    // F13: Copy optional workspace-level project presets & instructions
+    const presetFields: Array<keyof Omit<Workspace, 'id' | 'createdAt' | 'name' | 'folders' | 'primaryFolder' | 'updatedAt'>> = [
+      'systemPrompt',
+      'artStyleGuide',
+      'glossary',
+      'defaultTextProviderId',
+      'defaultTextModel',
+      'defaultImageProviderId',
+      'defaultImageModel',
+      'defaultImageSize',
+      'defaultImageBackground',
+      'defaultControlMode',
+      'allowedMcpTools',
+      'budgetLimits'
+    ]
+    for (const key of presetFields) {
+      if (key in patch) {
+        ;(ws as unknown as Record<string, unknown>)[key] = (patch as Record<string, unknown>)[key]
       }
     }
     if (patch.name && patch.name.trim() && patch.name.trim() !== ws.name) {
