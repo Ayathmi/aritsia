@@ -63,6 +63,7 @@ export async function withAutoRetry<T>(
     signal?: AbortSignal
     delaysMs?: readonly number[]
     onRetry?: (attempt: number, delayMs: number, error: Error) => void
+    shouldRetry?: (error: Error) => boolean
   } = {}
 ): Promise<{ result: T; retriesUsed: number }> {
   const delays = options.delaysMs ?? AUTO_RETRY_DELAYS_MS
@@ -78,7 +79,7 @@ export async function withAutoRetry<T>(
     } catch (err) {
       if (isAbortError(err)) throw err
       lastError = err instanceof Error ? err : new Error(String(err))
-      if (attempt >= delays.length) {
+      if (options.signal?.aborted || attempt >= delays.length || options.shouldRetry?.(lastError) === false) {
         throw lastError
       }
       const delayMs = delays[attempt]

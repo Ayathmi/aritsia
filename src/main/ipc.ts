@@ -67,6 +67,7 @@ import {
 } from './openai-service'
 import { executeSafeAgentTool, type AgentToolContext } from './agent-executor'
 import { isAbortError } from './retry'
+import { canFailoverTextTurn } from '../core/text-turn'
 
 const activeAbortControllers = new Map<string, AbortController>()
 
@@ -772,6 +773,7 @@ export function registerIpcHandlers(
             reasoningEffort: payload.reasoningEffort,
             controlMode,
             allowSubAgents: true,
+            maxToolCalls: (ws?.budgetLimits || settings.budgetLimits)?.maxToolCallsPerTask,
             systemPromptOverride: wsSystemPrompt
               ? `${wsSystemPrompt}\n\n(You are Aritsia, a professional digital art & game art AI assistant.)`
               : undefined,
@@ -792,7 +794,7 @@ export function registerIpcHandlers(
         try {
           outcome = await executeTextAttempt(payload.providerId, payload.model)
         } catch (primaryErr) {
-          if (isAbortError(primaryErr)) throw primaryErr
+          if (!canFailoverTextTurn(primaryErr)) throw primaryErr
           // Item 37: Walk ordered custom failover backup text model list sequentially
           const backups: Array<{ providerId?: string; model?: string }> = []
           if (Array.isArray(settings.taskRouting?.failoverTextList)) {
@@ -811,7 +813,7 @@ export function registerIpcHandlers(
               recovered = await executeTextAttempt(b.providerId, bm)
               break
             } catch (e) {
-              if (isAbortError(e)) throw e
+              if (!canFailoverTextTurn(e)) throw e
               lastErr = e
             }
           }

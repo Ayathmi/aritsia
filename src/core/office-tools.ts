@@ -1,7 +1,8 @@
 import { OFFICE_READ_TOOLS, OFFICE_WRITE_TOOLS } from '../shared/agent-tools'
 import { isOfficeDocFile } from '../shared/models'
+import { OFFICE_EDITING_GUIDES } from '../shared/office-editing-guide'
 import { wrapUntrustedContent } from '../shared/security'
-import type { OfficeDocInfo, OfficeRenderResult, TimelineItem, ToolCallRecord } from '../shared/types'
+import type { AttachmentItem, OfficeDocInfo, OfficeRenderResult, TimelineItem, ToolCallRecord } from '../shared/types'
 
 const OFFICE_TOOLS = new Set<string>([...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS])
 
@@ -11,6 +12,10 @@ export function isOfficeAgentTool(toolName: string): boolean {
 
 export function isOfficeWriteTool(toolName: string): boolean {
   return OFFICE_WRITE_TOOLS.some((name) => name === toolName)
+}
+
+export function isOfficeContentReadTool(toolName: string): boolean {
+  return toolName !== 'get_office_editing_guide' && OFFICE_READ_TOOLS.some((name) => name === toolName)
 }
 
 function officeCopyId(tool: ToolCallRecord): string | undefined {
@@ -59,6 +64,30 @@ export function resolveOfficeAttachment(history: TimelineItem[], id: string): st
   throw new Error('Office attachment ID was not found in a user message in this conversation.')
 }
 
+function officeImagePath(attachment: AttachmentItem): string | undefined {
+  if (!['image', 'psd_layer', 'gif_frame', 'selection'].includes(attachment.kind)) return
+  const path = attachment.selection?.extractedPath || attachment.path
+  if (path && /\.(png|jpe?g|webp|gif|bmp)$/i.test(path)) return path
+}
+
+function resolveOfficeImageSources(operations: unknown, history: TimelineItem[]): Record<string, string> {
+  if (!Array.isArray(operations) || operations.length > 100) return {}
+  const sources = new Map<string, string>()
+  for (const operation of operations) {
+    if (!operation || typeof operation !== 'object' || !('image_attachment_id' in operation)) continue
+    const id = operation.image_attachment_id
+    if (typeof id !== 'string' || !id.length || id.length > 160) throw new Error('Invalid Office image attachment ID.')
+    if (sources.has(id)) continue
+    const attachment = history
+      .find((item) => item.role === 'user' && item.attachments?.some((entry) => entry.id === id))
+      ?.attachments?.find((entry) => entry.id === id)
+    const path = attachment && officeImagePath(attachment)
+    if (!path) throw new Error('Select a supported image attachment from a user message in this conversation.')
+    sources.set(id, path)
+  }
+  return Object.fromEntries(sources)
+}
+
 interface OfficeContext {
   workspaceRoot?: string
   history: TimelineItem[]
@@ -105,7 +134,11 @@ async function callOfficeWorker<T>(
   try {
     return await ctx.callPython<T>(method, params)
   } catch (error) {
-    throw withoutOfficePaths(error, [params.file_path, params.source_path, params.output_dir, params.workspace_root])
+    const images = params.image_sources as Record<string, string> | undefined
+    throw withoutOfficePaths(error, [
+      params.file_path, params.source_path, params.output_dir, params.workspace_root,
+      ...Object.values(images || {})
+    ])
   }
 }
 
@@ -142,6 +175,36 @@ export async function executeOfficeAgentTool(
   args: Record<string, unknown>,
   ctx: OfficeContext
 ): Promise<OfficeToolResult> {
+  if (toolName === 'get_office_editing_guide') {
+    const format = String(args.format || '')
+    if (!Object.prototype.hasOwnProperty.call(OFFICE_EDITING_GUIDES, format)) {
+      throw new Error('Choose docx, xlsx, pptx, or pdf.')
+    }
+    const attachments = ctx.history
+      .filter((item) => item.role === 'user')
+      .flatMap((item) => item.attachments || [])
+      .filter((attachment) => attachment.kind === 'office' || officeImagePath(attachment))
+      .slice(-40)
+      .map(({ id, name, kind }) => ({ id, name: name.slice(0, 160), kind }))
+    return {
+      ok: true,
+      summary: `Office editing guide for ${format.toUpperCase()}`,
+      payload: {
+        ok: true, format, ...OFFICE_EDITING_GUIDES[format],
+        attachments: wrapUntrustedContent('office_document', 'Conversation attachment names', JSON.stringify(attachments))
+      }
+    }
+  }
+
+  if (toolName === 'create_office_document') {
+    const result = await callOfficeWorker<{ name: string }>(ctx, 'create_office_working_document', {
+      workspace_root: workspaceRoot(ctx),
+      file_format: args.format,
+      name: args.name
+    })
+    return { ok: true, summary: `Created ${result.name}`, payload: { ok: true, ...result } }
+  }
+
   if (toolName === 'copy_office_document') {
     if ('working_copy_id' in args) throw new Error('Copy from a user attachment or workspace file.')
     const root = workspaceRoot(ctx)
@@ -162,7 +225,9 @@ export async function executeOfficeAgentTool(
     const params = { workspace_root: workspaceRoot(ctx), working_copy_id: args.working_copy_id }
     if (editing) {
       const result = await callOfficeWorker<Record<string, unknown>>(ctx, 'edit_office_working_document', {
-        ...params, operations: args.operations
+        ...params,
+        operations: args.operations,
+        image_sources: resolveOfficeImageSources(args.operations, ctx.history)
       })
       return { ok: true, summary: `Edited ${result.name}`, payload: { ok: true, ...result } }
     }
@@ -192,6 +257,27 @@ export async function executeOfficeAgentTool(
 
   const source = await resolveDocument(args, ctx)
   const isPdf = source.toLowerCase().endsWith('.pdf')
+  if (toolName === 'read_office_structure') {
+    const result = await callOfficeWorker<Record<string, unknown>>(ctx, 'read_office_structure', {
+      file_path: source,
+      selector: args.selector,
+      limit: args.limit
+    })
+    const content = JSON.stringify(result)
+    const limit = 24_000
+    return {
+      ok: true,
+      summary: 'Read Office structure',
+      payload: {
+        ok: true,
+        structure: wrapUntrustedContent('office_document', 'Requested document region', content.slice(0, limit)),
+        truncated: content.length > limit,
+        next_offset: content.length <= limit ? result.next_offset : undefined,
+        ...(content.length > limit ? { note: 'Read a smaller range or use a lower limit for the same selector.' } : {})
+      }
+    }
+  }
+
   if (toolName === 'inspect_office_doc') {
     const document = await callOfficeWorker<OfficeDocInfo>(
       ctx,

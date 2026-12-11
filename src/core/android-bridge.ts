@@ -42,7 +42,7 @@ import { getAllowedToolNames } from '@shared/agent-tools'
 import { evaluateToolAuthorization } from '@shared/capability-policy'
 import { redactSensitiveText, validateEndpointBaseUrl } from '@shared/security'
 import { importSafeConfigTemplate, stripSecretsForExport } from '@shared/safe-config'
-import { executeOfficeAgentTool, isOfficeAgentTool, isOfficeWriteTool, officeMaxPages } from './office-tools'
+import { executeOfficeAgentTool, isOfficeAgentTool, isOfficeContentReadTool, isOfficeWriteTool, officeMaxPages } from './office-tools'
 import { renderPdfOfficeScreenshotsAndroid } from './android-pdf-screenshots'
 import {
   buildStatsOverview,
@@ -114,6 +114,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
   const secretStore = new AndroidSecretStore()
   const audit = new AndroidAuditStore(async () => (await getEnv()).storageRoot)
   let initialSettings: Promise<AppSettings> | null = null
+  let initialWorkspaces: Promise<Workspace[]> | null = null
   let lastSettingsWrite: Promise<unknown> = Promise.resolve()
 
   const logAudit = (event: Omit<AuditLogEntry, 'id' | 'timestamp' | 'prevHash' | 'hash'>) =>
@@ -426,8 +427,11 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
     return write
   }
 
-  const loadWorkspaces = async (): Promise<Workspace[]> => {
-    if (workspacesCache) return structuredClone(workspacesCache)
+  const ensureWorkspaceDirectories = async (folders: string[]): Promise<void> => {
+    await Promise.all([...new Set(folders)].map((path) => invokeNative('workspace.ensureDirectory', { path })))
+  }
+
+  const readWorkspaces = async (): Promise<Workspace[]> => {
     const env = await getEnv()
     const raw = await invokeNative<string | null>('fs.readText', {
       path: joinPath(env.storageRoot, 'workspaces.json')
@@ -435,16 +439,14 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
     if (raw) {
       try {
         const arr = JSON.parse(raw)
-        if (Array.isArray(arr)) {
-          workspacesCache = arr
-          return structuredClone(arr)
-        }
+        if (Array.isArray(arr)) return arr
       } catch {
         // ignore
       }
     }
     // Create a clean default local Art Studio workspace on first launch on Android
     const defaultDir = joinPath(env.storageRoot, 'workspaces', 'default')
+    await ensureWorkspaceDirectories([defaultDir])
     const now = Date.now()
     const initial: Workspace = {
       id: `ws_default_${now}`,
@@ -454,12 +456,23 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
       createdAt: now,
       updatedAt: now
     }
-    workspacesCache = [initial]
+    const workspaces = [initial]
     await invokeNative('fs.writeText', {
       path: joinPath(env.storageRoot, 'workspaces.json'),
-      content: JSON.stringify(workspacesCache, null, 2)
+      content: JSON.stringify(workspaces, null, 2)
     })
-    return structuredClone(workspacesCache)
+    return workspaces
+  }
+
+  const loadWorkspaces = async (): Promise<Workspace[]> => {
+    if (workspacesCache) return structuredClone(workspacesCache)
+    initialWorkspaces ??= readWorkspaces()
+      .then((workspaces) => {
+        workspacesCache = workspaces
+        return workspaces
+      })
+      .finally(() => { initialWorkspaces = null })
+    return structuredClone(await initialWorkspaces)
   }
 
   const persistWorkspaces = async () => {
@@ -916,9 +929,17 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           })
           if (reply.skipped || reply.answer !== approve) throw new Error('Office operation was declined.')
         }
-        if (!isOfficeWriteTool(toolName)) ctx.officeContentRead = true
+        const workspaceRoot = ws?.primaryFolder
+        const writesOfficeDocument = isOfficeWriteTool(toolName)
+        // v1.0.11 stored some Android workspace paths before creating the directories.
+        const needsWorkspaceDirectory = writesOfficeDocument ||
+          args.workspace_file !== undefined || args.working_copy_id !== undefined
+        if (workspaceRoot && needsWorkspaceDirectory) {
+          await ensureWorkspaceDirectories([workspaceRoot])
+        }
+        if (isOfficeContentReadTool(toolName)) ctx.officeContentRead = true
         const rendered = await executeOfficeAgentTool(toolName, args, {
-          workspaceRoot: ws?.primaryFolder,
+          workspaceRoot,
           history: ctx.officeAttachmentHistory || ctx.history,
           callPython,
           outputDir: joinPath(env.cacheDir, 'office_renders', `${Date.now()}_${Math.random().toString(36).slice(2)}`),
@@ -1251,6 +1272,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
             model: ctx.textModel,
             controlMode: ctx.controlMode,
             allowSubAgents: depth + 1 < 4,
+            maxToolCalls: (ws?.budgetLimits || ctx.settings.budgetLimits)?.maxToolCallsPerTask,
             systemPromptOverride: `You are SubAgent "${title}" (${role}). Complete your parent agent's task clearly and concisely.`,
             history: [userItem],
             generatedDir: ctx.generatedDir,
@@ -1612,6 +1634,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         const fallbackDir = joinPath(env.storageRoot, 'workspaces', id)
         const primary = input.primaryFolder || input.folders?.[0] || fallbackDir
         const folders = input.folders && input.folders.length > 0 ? input.folders : [primary]
+        await ensureWorkspaceDirectories([primary, ...folders])
         const ws: Workspace = {
           id,
           name: (input.name || basename(primary) || 'Workspace').trim(),
@@ -1629,6 +1652,9 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         const idx = list.findIndex((w) => w.id === id)
         if (idx < 0) throw new Error(`Workspace not found: ${id}`)
         const updated: Workspace = { ...list[idx], ...patch, updatedAt: Date.now() }
+        if (patch.primaryFolder !== undefined || patch.folders !== undefined) {
+          await ensureWorkspaceDirectories([updated.primaryFolder, ...updated.folders])
+        }
         list[idx] = updated
         workspacesCache = list
         await persistWorkspaces()
@@ -1801,6 +1827,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
 
       sendText: async (payload) => {
         const settings = await loadSettings()
+        const workspace = (await loadWorkspaces()).find((item) => item.id === payload.workspaceId)
         const env = await getEnv()
         const generatedDir = joinPath(env.generatedDir, sanitizeFsName(payload.workspaceId, 'ws'))
         const activeAgentId = payload.agentId || payload.sessionId
@@ -1920,6 +1947,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
             reasoningEffort: payload.reasoningEffort,
             controlMode,
             allowSubAgents: true,
+            maxToolCalls: (workspace?.budgetLimits || settings.budgetLimits)?.maxToolCallsPerTask,
             activeGoal: payload.activeGoal ?? null,
             history: effectiveHistory,
             generatedDir,

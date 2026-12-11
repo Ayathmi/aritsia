@@ -67,6 +67,35 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
       additionalProperties: false
     }
   },
+  get_office_editing_guide: {
+    name: 'get_office_editing_guide',
+    description: 'Get the exact structured read selectors, editing operations, and available attachment IDs for an Office format.',
+    parameters: {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: ['docx', 'xlsx', 'pptx', 'pdf'] }
+      },
+      required: ['format'],
+      additionalProperties: false
+    }
+  },
+  read_office_structure: {
+    name: 'read_office_structure',
+    description: 'Read an addressable, paginated part of a DOCX, XLSX, or PPTX. This exposes section/paragraph/table/run indexes, A1 ranges and formulas, or stable slide/shape IDs. Use get_office_editing_guide for selectors and next_offset for pagination.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ...OFFICE_DOCUMENT_REFERENCE,
+        selector: {
+          type: 'object',
+          description: 'Format-specific query, such as {kind:"paragraphs",include_runs:true}, {sheet:"Sheet1",range:"A1:D20"}, or {slide:1}.',
+          additionalProperties: true
+        },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Maximum number of records in this read; default 30.' }
+      },
+      additionalProperties: false
+    }
+  },
   render_office_screenshots: {
     name: 'render_office_screenshots',
     description:
@@ -106,10 +135,23 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
       additionalProperties: false
     }
   },
+  create_office_document: {
+    name: 'create_office_document',
+    description: 'Create an empty DOCX, XLSX, or PPTX as a new workspace working copy. Use its ID with edit_office_document and export_office_document.',
+    parameters: {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: ['docx', 'xlsx', 'pptx'] },
+        name: { type: 'string', description: 'Optional filename or stem, with no directory components.' }
+      },
+      required: ['format'],
+      additionalProperties: false
+    }
+  },
   edit_office_document: {
     name: 'edit_office_document',
     description:
-      'Edit only the workspace copy identified by working_copy_id. Each call applies all operations atomically. Use 1-based indexes and Office inspection to find content.',
+      'Apply all operations atomically to the workspace working copy. Use read_office_structure for addresses and get_office_editing_guide for exact operation fields. After edits, verify the result and export it if requested.',
     parameters: {
       type: 'object',
       properties: {
@@ -118,31 +160,14 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
           type: 'array',
           minItems: 1,
           maxItems: 100,
-          description: 'DOCX: append_paragraph(text, optional style), set_paragraph(paragraph, text), set_table_cell(table, row, column, text). XLSX: add_sheet(sheet), set_cell(sheet, cell, value), set_formula(sheet, cell, formula), clear_cell(sheet, cell). PPTX: append_slide(title, text), set_shape_text(slide, shape, text), set_notes(slide, text). PDF: rotate_page(page, degrees), add_text_annotation(page, rect [left, bottom, right, top] in points, text), set_form_field(page, field, text).',
+          description: 'Ordered format-specific actions. DOCX supports paragraph/run/section/table/style edits; XLSX supports range/formula/style/chart edits; PPTX supports slide/shape/table/chart edits. Use image_attachment_id to embed a user-provided image.',
           items: {
             type: 'object',
             properties: {
-              action: { type: 'string' },
-              text: { type: 'string' },
-              style: { type: 'string' },
-              paragraph: { type: 'integer' },
-              table: { type: 'integer' },
-              row: { type: 'integer' },
-              column: { type: 'integer' },
-              sheet: { type: 'string' },
-              cell: { type: 'string' },
-              value: { type: ['string', 'number', 'boolean', 'null'] },
-              formula: { type: 'string' },
-              title: { type: 'string' },
-              slide: { type: 'integer' },
-              shape: { type: 'integer' },
-              page: { type: 'integer' },
-              degrees: { type: 'integer' },
-              rect: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4 },
-              field: { type: 'string' }
+              action: { type: 'string', description: 'An action listed in the editing guide for this format.' }
             },
             required: ['action'],
-            additionalProperties: false
+            additionalProperties: true
           }
         }
       },
@@ -587,8 +612,13 @@ export const ADOBE_WRITE_TOOLS = [
   'adobe_place_image'
 ] as const
 
-export const OFFICE_READ_TOOLS = ['inspect_office_doc', 'render_office_screenshots'] as const
-export const OFFICE_WRITE_TOOLS = ['copy_office_document', 'edit_office_document', 'export_office_document'] as const
+export const OFFICE_READ_TOOLS = [
+  'inspect_office_doc', 'get_office_editing_guide', 'read_office_structure', 'render_office_screenshots'
+] as const
+export const OFFICE_WRITE_TOOLS = [
+  'create_office_document', 'copy_office_document', 'edit_office_document', 'export_office_document'
+] as const
+const OFFICE_TOOL_NAMES = new Set<string>([...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS])
 
 interface AgentToolOptions {
   enableAdobeTools?: boolean
@@ -657,7 +687,9 @@ export function getResponsesApiTools(
       type: 'function',
       name: spec.name,
       description: spec.description,
-      parameters: spec.parameters
+      parameters: spec.parameters,
+      // These tools accept format-specific fields and alternative references.
+      ...(OFFICE_TOOL_NAMES.has(name) ? { strict: false } : {})
     }
   })
 

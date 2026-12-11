@@ -19,7 +19,7 @@ import { getAllowedToolNames } from '@shared/agent-tools'
 import { attenuateSubAgentMode, evaluateToolAuthorization } from '@shared/capability-policy'
 import { isOfficeDocFile } from '@shared/models'
 import { analyzeJsxRisks, redactSensitiveText, wrapUntrustedContent } from '@shared/security'
-import { executeOfficeAgentTool, isOfficeAgentTool, isOfficeWriteTool } from '../core/office-tools'
+import { executeOfficeAgentTool, isOfficeAgentTool, isOfficeContentReadTool, isOfficeWriteTool } from '../core/office-tools'
 import type { renderPdfOfficeScreenshots } from './pdf-screenshots'
 import type { StorageManager } from './storage'
 import type { UsageStore } from './usage-store'
@@ -640,7 +640,7 @@ export async function executeSafeAgentTool(
         }
       }
     } else if (isOfficeAgentTool(toolName)) {
-      if (!isOfficeWriteTool(toolName)) ctx.taintedByUntrustedData = true
+      if (isOfficeContentReadTool(toolName)) ctx.taintedByUntrustedData = true
       output = await executeOfficeAgentTool(toolName, args, {
         workspaceRoot: ws?.primaryFolder,
         history: ctx.officeAttachmentHistory || ctx.history,

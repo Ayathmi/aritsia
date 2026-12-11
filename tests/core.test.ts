@@ -1290,6 +1290,54 @@ describe('2024+ multi-vendor text model context auto-fill & app interruption rec
     })).toBe(`[Office working_copy_id: ${copyId}]`)
   })
 
+  it('exposes Office selectors and resolves image IDs without accepting model-supplied file paths', async () => {
+    const imagePath = 'C:\\Private Workspace\\Concept.png'
+    const documentPath = 'C:\\Private Workspace\\Deck.pptx'
+    const copyId = 'b'.repeat(32)
+    const reference = { attachment_id: 'deck' }
+    const context = {
+      workspaceRoot: 'C:\\Private Workspace',
+      outputDir: '/cache',
+      history: [{
+        id: 'user', role: 'user', mode: 'text', content: 'Use the attached concept', createdAt: 1,
+        attachments: [
+          { id: 'concept', kind: 'image', name: 'Concept.png', path: imagePath, sourcePath: imagePath, mimeType: 'image/png' },
+          { id: 'deck', kind: 'office', name: 'Deck.pptx', path: documentPath, sourcePath: documentPath, mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }
+        ]
+      }] satisfies TimelineItem[],
+      saveToDevice: async () => true,
+      renderPdf: async () => { throw new Error('Unexpected PDF operation') },
+      callPython: async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+        if (method === 'read_office_structure') {
+          expect(params.file_path).toBe(documentPath)
+          expect(params.selector).toEqual({ slide: 1 })
+          return { slides: [{ id: 256 }], next_offset: 1 } as T
+        }
+        expect(method).toBe('edit_office_working_document')
+        expect(params.image_sources).toEqual({ concept: imagePath })
+        return { workingCopyId: copyId, name: 'Deck.pptx' } as T
+      }
+    }
+    const responseTools = getResponsesApiTools('auto_generate', { enableOfficeTools: true })
+    expect(responseTools.find((tool) => tool.name === 'edit_office_document')).toMatchObject({ strict: false })
+    const guide = await executeOfficeAgentTool('get_office_editing_guide', { format: 'pptx' }, context)
+    expect(JSON.stringify(guide.payload)).toContain('replace_chart_data')
+    expect(guide.payload.attachments).toEqual(expect.stringContaining('concept'))
+    expect(guide.payload.attachments).not.toContain('Private Workspace')
+    const structure = await executeOfficeAgentTool('read_office_structure', { ...reference, selector: { slide: 1 } }, context)
+    expect(structure.payload).toMatchObject({ next_offset: 1, structure: expect.stringContaining('256') })
+    const edit = await executeOfficeAgentTool('edit_office_document', {
+      working_copy_id: copyId,
+      operations: [{ action: 'add_image', image_attachment_id: 'concept' }],
+      image_sources: { concept: 'C:\\Other\\Image.png' }
+    }, context)
+    expect(edit.payload.workingCopyId).toBe(copyId)
+    await expect(executeOfficeAgentTool('edit_office_document', {
+      working_copy_id: copyId,
+      operations: [{ action: 'add_image', image_attachment_id: 'C:\\Other\\Image.png' }]
+    }, context)).rejects.toThrow(/supported image attachment/)
+  })
+
   it('renders full GFM Markdown, syntax-highlighted code blocks, KaTeX math, and streaming fences', () => {
     const sample = [
       '## 构图分析',

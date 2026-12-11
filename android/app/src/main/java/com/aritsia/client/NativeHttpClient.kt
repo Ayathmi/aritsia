@@ -28,6 +28,9 @@ class NativeHttpClient {
 
     companion object {
         private const val TAG = "AritsiaHttp"
+        private val RESPONSE_TERMINAL_EVENTS = setOf(
+            "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "error"
+        )
     }
 
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -115,6 +118,7 @@ class NativeHttpClient {
         val headersObj = params.optJSONObject("headers")
         val multipartObj = params.optJSONObject("multipart")
         val bodyStr = params.optString("body", "")
+        val textProtocol = params.optString("textProtocol", "")
 
         val builder = Request.Builder().url(url)
         var contentTypeHeader = "application/json; charset=utf-8"
@@ -172,21 +176,45 @@ class NativeHttpClient {
 
                 BufferedReader(InputStreamReader(body.byteStream(), StandardCharsets.UTF_8)).use { reader ->
                     var currentEvent: String? = null
+                    var chatFinished = false
                     val dataLines = mutableListOf<String>()
 
-                    fun flushEvent() {
-                        if (dataLines.isNotEmpty()) {
-                            val joined = dataLines.joinToString("\n")
-                            onEvent(currentEvent, joined)
-                            dataLines.clear()
+                    fun flushEvent(): Boolean {
+                        if (dataLines.isEmpty()) {
+                            currentEvent = null
+                            return false
                         }
+                        val joined = dataLines.joinToString("\n")
+                        val eventName = currentEvent
+                        dataLines.clear()
                         currentEvent = null
+                        onEvent(eventName, joined)
+                        if (textProtocol.isBlank()) return false
+                        if (joined.trim() == "[DONE]") return true
+                        if (textProtocol == "responses") {
+                            val kind = eventName?.takeIf { it.startsWith("response.") || it == "error" }
+                                ?: runCatching { JSONObject(joined).optString("type") }.getOrDefault("")
+                            return kind in RESPONSE_TERMINAL_EVENTS
+                        }
+                        if (textProtocol == "chat_completions" &&
+                            (chatFinished || joined.contains("\"finish_reason\"") || joined.contains("\"error\""))) {
+                            val chunk = runCatching { JSONObject(joined) }.getOrNull() ?: return false
+                            if (!chunk.isNull("error")) return true
+                            val choice = chunk.optJSONArray("choices")?.optJSONObject(0)
+                            if (!chatFinished && choice != null && !choice.isNull("finish_reason") && choice.optString("finish_reason").isNotBlank()) {
+                                chatFinished = true
+                                // The finish message is terminal; only wait briefly for optional usage and [DONE].
+                                body.source().timeout().deadline(2, TimeUnit.SECONDS)
+                            }
+                            return chatFinished && chunk.optJSONObject("usage") != null
+                        }
+                        return false
                     }
 
                     while (true) {
                         val line = reader.readLine() ?: break
                         if (line.isEmpty()) {
-                            flushEvent()
+                            if (flushEvent()) break
                         } else if (line.startsWith(":")) {
                             // SSE heartbeat comment — ignore
                         } else if (line.startsWith("event:")) {

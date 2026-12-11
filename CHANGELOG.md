@@ -2,6 +2,15 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## Unreleased
+
+- Expand Office Agent editing with blank working copies, structured reads, and format-specific tools for DOCX, XLSX, and PPTX.
+- Continue conversations after repeated tool calls. When the tool budget is exhausted, generate a final text response. Retry interrupted requests only when the current round can be replayed safely.
+
+## v1.0.12
+
+- Create Android workspace folders when registering them and repair missing folders in existing workspaces before Office tools use them.
+
 ## v1.0.11
 
 - Report credential encryption failures and retain the warning until a key is protected successfully. Android now records audit events and supports importing and exporting credential-free configurations.

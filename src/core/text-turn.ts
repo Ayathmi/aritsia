@@ -1,0 +1,544 @@
+import { redactSensitiveText } from '@shared/security'
+import type { GeneratedImageItem, TextStreamEvent, TokenUsageInfo, TraceEvent } from '@shared/types'
+import { computeStepUsageMetrics, isAbortError, withAutoRetry } from './pure-engine'
+
+type Data = Record<string, unknown>
+export type TextProtocol = 'responses' | 'chat_completions'
+export type TextSseEvent = { event?: string; data: string }
+export type TextFrameDisposition = 'reading' | 'finished' | 'stop'
+
+const DEFAULT_TOOL_CALL_LIMIT = 30
+const HARD_TOOL_CALL_LIMIT = 128
+const FINAL_ANSWER_INSTRUCTION = 'The tool call limit for this turn was reached. Give the user a final answer using the results already available. Identify anything still incomplete. Do not call another tool.'
+
+export class TextRequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
+}
+
+class StreamProtocolError extends Error {
+  constructor(message: string, readonly retryable = false) { super(message) }
+}
+
+type TurnFailure = Error & { partialUsage?: TokenUsageInfo; textTurnHasProgress?: boolean }
+
+export function canFailoverTextTurn(error: unknown): boolean {
+  return !isAbortError(error) && !(error as TurnFailure | undefined)?.textTurnHasProgress
+}
+
+function asData(input: unknown): Data {
+  return input && typeof input === 'object' && !Array.isArray(input) ? input as Data : {}
+}
+
+function string(input: unknown): string {
+  return typeof input === 'string' ? input : ''
+}
+
+function tokenCount(input: unknown): number {
+  const count = Number(input)
+  return Number.isFinite(count) && count > 0 ? count : 0
+}
+
+interface FunctionCall { id: string; name: string; arguments: string }
+interface RoundUsage { input: number; output: number; reasoning: number }
+interface RoundOutcome {
+  finished: boolean
+  visible: boolean
+  assistantText: string
+  reasoningContent?: string
+  calls: FunctionCall[]
+  responseId?: string
+  responseStored: boolean
+  output: Data[]
+  usage: RoundUsage
+  finishTrace: (includeUsage: boolean) => void
+  consume: (frame: TextSseEvent) => TextFrameDisposition
+  consumeJson: (text: string) => void
+  validate: () => void
+}
+
+export interface TextTurnOptions {
+  protocol: TextProtocol
+  model: string
+  requestId: string
+  sessionId: string
+  agentId?: string
+  itemId: string
+  initialInput: Data[]
+  tools: unknown[]
+  requestFields: Data
+  fallbackInputTokens: number
+  maxToolCalls?: number
+  preferPreviousResponseId?: boolean
+  signal: AbortSignal
+  emit: (event: TextStreamEvent) => void
+  onTrace?: (event: TraceEvent) => void
+  executeTool?: (id: string, name: string, args: string) => Promise<{ payload: Data }>
+  request: (body: Data, requestId: string, consume: (event: TextSseEvent) => TextFrameDisposition) => Promise<string | undefined>
+  saveInlineImage?: (base64: string) => Promise<string> | string
+}
+
+export interface TextTurnOutcome {
+  text: string
+  reasoning: string
+  responseId?: string
+  usage: TokenUsageInfo
+  inlineImages: GeneratedImageItem[]
+}
+
+function isRetryable(error: Error): boolean {
+  if (error instanceof StreamProtocolError) return error.retryable
+  if (!(error instanceof TextRequestError)) return true
+  return [0, 408, 409, 425, 429].includes(error.status) || error.status >= 500
+}
+
+function isRetryableTransportFailure(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof TextRequestError && error.status === 0)
+}
+
+function isPreviousResponseRejection(error: unknown): boolean {
+  return error instanceof TextRequestError && [400, 404, 422].includes(error.status) &&
+    /previous.response|response.*(?:not found|unknown|does not exist)/i.test(error.message)
+}
+
+function isUnsupportedParameter(error: unknown, pattern: RegExp): boolean {
+  return error instanceof TextRequestError && [400, 422].includes(error.status) &&
+    pattern.test(error.message) && /unknown|unsupported|unrecognized|unexpected|not permitted|not supported|extra/i.test(error.message)
+}
+
+function checkAbort(signal: AbortSignal): void {
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+}
+
+function errorMessage(data: Data, fallback: string): string {
+  return redactSensitiveText(string(data.message) || fallback)
+}
+
+function toolLimit(configured?: number): number {
+  if (configured === undefined || !Number.isFinite(configured)) return DEFAULT_TOOL_CALL_LIMIT
+  return configured > 0 ? Math.min(HARD_TOOL_CALL_LIMIT, Math.max(1, Math.floor(configured))) : HARD_TOOL_CALL_LIMIT
+}
+
+export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOutcome> {
+  const input = [...options.initialInput]
+  const responses = options.protocol === 'responses'
+  const inlineImages: GeneratedImageItem[] = []
+  const toolResults = new Map<string, { call: FunctionCall; output: string }>()
+  const limit = toolLimit(options.maxToolCalls)
+  let callsUsed = 0
+  let responseId: string | undefined
+  let previousResponseId: string | undefined
+  let pendingResults: Data[] = []
+  let usePreviousResponseId = Boolean(options.preferPreviousResponseId)
+  let useChatReasoning = true
+  let useStreamOptions = true
+  let useResponsesReasoning = true
+  let hasProgress = false
+  let text = ''
+  let reasoning = ''
+  let activeOutputDurationMs = 0
+  let finishedUsage: RoundUsage = { input: 0, output: 0, reasoning: 0 }
+
+  const emit = (event: Omit<TextStreamEvent, 'requestId' | 'sessionId' | 'agentId' | 'itemId'>) => {
+    options.emit({
+      requestId: options.requestId, sessionId: options.sessionId, agentId: options.agentId, itemId: options.itemId, ...event
+    })
+  }
+  const usage = (current?: RoundUsage) => computeStepUsageMetrics({
+    serverInputTokens: Math.max(finishedUsage.input, current?.input || 0),
+    fallbackInputTokens: options.fallbackInputTokens,
+    serverOutputTokens: finishedUsage.output + (current?.output || 0),
+    serverReasoningTokens: finishedUsage.reasoning + (current?.reasoning || 0),
+    fullReasoningChars: reasoning.length,
+    fullTextChars: text.length,
+    activeOutputDurationMs
+  })
+  const reportUsage = (current?: RoundUsage) => {
+    const result = usage(current)
+    emit({ type: 'usage', usage: result, tokensPerSecond: result.tokensPerSecond })
+    return result
+  }
+
+  const newRound = (): RoundOutcome => {
+    const responseItems = new Map<number, Data>()
+    const pendingCalls = new Map<string, { index: number; item: Data }>()
+    const chatCalls = new Map<number, FunctionCall>()
+    let problem: Error | undefined
+    let finishReason = ''
+    let span: { phase: 'thinking' | 'output'; start: number; cursor: number; detail: string; paragraphLength: number } | undefined
+    let round: RoundOutcome
+
+    const closeSpan = (includeUsage = true) => {
+      if (!span) return
+      const now = Date.now()
+      const current = span
+      span = undefined
+      activeOutputDurationMs += Math.max(1, now - current.cursor)
+      options.onTrace?.({
+        id: `tr_${current.phase}_${now}_${Math.random().toString(36).slice(2, 5)}`,
+        kind: 'span', agentId: options.agentId || options.sessionId, phase: current.phase,
+        startAt: current.start, endAt: Math.max(current.start + 50, now),
+        label: `${current.phase === 'thinking' ? 'Thinking' : 'Output'} (${options.model})`,
+        detail: current.detail.trim().slice(0, 16_000) || undefined
+      })
+      if (current.phase === 'thinking') emit({ type: 'reasoning_done' })
+      if (includeUsage) reportUsage(round.usage)
+    }
+
+    const addDelta = (phase: 'thinking' | 'output', delta: string) => {
+      if (!delta) return
+      hasProgress = round.visible = true
+      const now = Date.now()
+      if (span?.phase !== phase) {
+        closeSpan()
+        span = { phase, start: now, cursor: now, detail: '', paragraphLength: 0 }
+        if (phase === 'thinking') emit({ type: 'reasoning_start' })
+      }
+      span.detail += delta
+      if (phase === 'thinking') {
+        reasoning += delta
+        emit({ type: 'reasoning_delta', delta })
+        span.paragraphLength += delta.length
+        if (delta.includes('\n\n') && span.paragraphLength >= 60) {
+          activeOutputDurationMs += Math.max(1, now - span.cursor)
+          span.cursor = now
+          span.paragraphLength = 0
+          reportUsage(round.usage)
+        }
+      } else {
+        round.assistantText += delta
+        text += delta
+        emit({ type: 'text_delta', delta })
+      }
+    }
+
+    const applyUsage = (value: unknown) => {
+      const server = asData(value)
+      const counts = asData(responses ? server.output_tokens_details : server.completion_tokens_details)
+      const provided = {
+        input: tokenCount(responses ? server.input_tokens : server.prompt_tokens),
+        output: tokenCount(responses ? server.output_tokens : server.completion_tokens),
+        reasoning: tokenCount(counts.reasoning_tokens)
+      }
+      round.usage = {
+        input: Math.max(round.usage.input, provided.input), output: Math.max(round.usage.output, provided.output),
+        reasoning: Math.max(round.usage.reasoning, provided.reasoning)
+      }
+    }
+
+    const responseOutput = (nodes: Data[]) => {
+      round.output = nodes
+      if (round.assistantText) return
+      const outputText = nodes.flatMap((item) =>
+        item.type === 'message' && Array.isArray(item.content) ? item.content.map(asData) : []
+      ).map((part) => string(part.text || part.refusal)).join('')
+      addDelta('output', outputText)
+    }
+
+    const completeResponse = (response: Data) => {
+      round.responseId = string(response.id) || round.responseId
+      round.responseStored = response.store !== false
+      applyUsage(response.usage)
+      const responseStatus = string(response.status)
+      if (responseStatus && responseStatus !== 'completed') {
+        const reason = string(asData(response.incomplete_details).reason)
+        problem = new StreamProtocolError(errorMessage(asData(response.error), `Responses API ended with ${responseStatus}${reason ? ` (${reason})` : ''}.`))
+      }
+      if (Array.isArray(response.output) && response.output.length > 0) {
+        responseOutput(response.output.map(asData))
+      }
+      round.finished = true
+    }
+
+    const consumeResponses = (ev: Data, event?: string): boolean => {
+      const type = string(ev.type) || event
+      if (type === 'response.created') {
+        round.responseId = string(asData(ev.response).id) || round.responseId
+      } else if (type === 'response.output_item.added') {
+        const item = asData(ev.item)
+        if (item.type === 'function_call') {
+          pendingCalls.set(string(item.id || item.call_id), { index: Number(ev.output_index ?? responseItems.size), item: { ...item } })
+        }
+      } else if (type === 'response.function_call_arguments.delta' || type === 'response.function_call_arguments.done') {
+        const id = string(ev.item_id)
+        const pending = pendingCalls.get(id) || { index: Number(ev.output_index ?? responseItems.size), item: { type: 'function_call', id } }
+        if (type.endsWith('.done')) {
+          pending.item.arguments = string(ev.arguments) || string(pending.item.arguments)
+          if (ev.name) pending.item.name = ev.name
+          responseItems.set(pending.index, pending.item)
+        } else {
+          pending.item.arguments = string(pending.item.arguments) + string(ev.delta)
+        }
+        pendingCalls.set(id, pending)
+      } else if (type === 'response.output_item.done') {
+        const item = asData(ev.item)
+        const pending = pendingCalls.get(string(item.id || item.call_id))
+        const index = Number(ev.output_index ?? pending?.index ?? responseItems.size)
+        const completeItem = item.type === 'function_call' && pending
+          ? { ...pending.item, ...item, arguments: string(item.arguments) || pending.item.arguments }
+          : item
+        responseItems.set(index, completeItem)
+        if (item.type === 'reasoning' && span?.phase === 'thinking') closeSpan()
+      } else if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') {
+        addDelta('thinking', string(ev.delta))
+      } else if (type === 'response.reasoning_summary_text.done' || type === 'response.reasoning_summary_part.done') {
+        if (span?.phase === 'thinking') closeSpan()
+      } else if (type === 'response.output_text.delta' || type === 'response.text.delta' || type === 'response.refusal.delta') {
+        addDelta('output', string(ev.delta))
+      } else if (type === 'response.output_text.done' && !round.assistantText) {
+        addDelta('output', string(ev.text))
+      } else if (type === 'response.completed' || type === 'response.done') {
+        completeResponse(asData(ev.response))
+        return true
+      } else if (type === 'response.incomplete' || type === 'response.failed' || type === 'response.cancelled') {
+        const data = asData(ev.response)
+        completeResponse({ ...data, status: data.status || type.slice('response.'.length) })
+        return true
+      } else if (type === 'error') {
+        problem = new StreamProtocolError(errorMessage(asData(ev.error || ev), 'Responses stream failed.'))
+        return true
+      }
+      return false
+    }
+
+    const consumeChat = (chunk: Data) => {
+      if (chunk.error) {
+        problem = new StreamProtocolError(errorMessage(asData(chunk.error), 'Chat Completions stream failed.'))
+        return
+      }
+      applyUsage(chunk.usage)
+      const choice = asData(Array.isArray(chunk.choices) ? chunk.choices[0] : undefined)
+      finishReason = string(choice.finish_reason) || finishReason
+      if (finishReason) round.finished = true
+      const delta = asData(choice.delta || choice.message)
+      const providerReasoning = string(delta.reasoning_content)
+      if (typeof delta.reasoning_content === 'string') round.reasoningContent = (round.reasoningContent || '') + providerReasoning
+      addDelta('thinking', providerReasoning || string(delta.reasoning))
+      addDelta('output', string(delta.content) || string(delta.refusal))
+      if (Array.isArray(delta.tool_calls)) {
+        for (const [index, value] of delta.tool_calls.entries()) {
+          const part = asData(value)
+          const fn = asData(part.function)
+          const key = Number(part.index ?? index)
+          const call = chatCalls.get(key) || { id: '', name: '', arguments: '' }
+          call.id = string(part.id) || call.id
+          call.name += string(fn.name)
+          call.arguments += string(fn.arguments)
+          chatCalls.set(key, call)
+        }
+      }
+    }
+
+    round = {
+      finished: false, visible: false, assistantText: '', calls: [], responseStored: true,
+      output: [], usage: { input: 0, output: 0, reasoning: 0 }, finishTrace: closeSpan,
+      consume: (frame) => {
+        if (problem || (responses && round.finished)) return 'stop'
+        if (frame.data.trim() === '[DONE]') {
+          round.finished = true
+          return 'stop'
+        }
+        let data: Data
+        try { data = asData(JSON.parse(frame.data)) } catch { return 'reading' }
+        if (responses) return consumeResponses(data, frame.event) ? 'stop' : 'reading'
+        consumeChat(data)
+        if (problem || (round.finished && data.usage && typeof data.usage === 'object')) return 'stop'
+        return round.finished ? 'finished' : 'reading'
+      },
+      consumeJson: (json) => {
+        let data: Data
+        try { data = asData(JSON.parse(json)) } catch { throw new StreamProtocolError('Invalid text API response.') }
+        if (responses) {
+          if (!Array.isArray(data.output) && !data.error) throw new StreamProtocolError('Responses API returned no output.')
+          completeResponse({ ...data, status: data.status || (data.error ? 'failed' : 'completed') })
+        } else {
+          consumeChat(data)
+        }
+      },
+      validate: () => {
+        if (problem) throw problem
+        if (!round.finished) throw new StreamProtocolError('The text stream closed before the provider finished its response.', true)
+        if (finishReason === 'length' || finishReason === 'content_filter') {
+          throw new StreamProtocolError(`Chat Completions did not finish the answer (${finishReason}).`)
+        }
+        if (responses) {
+          if (!round.output.length) responseOutput([...responseItems].sort(([a], [b]) => a - b).map(([, item]) => item))
+          const calls = round.output.filter((item) => item.type === 'function_call')
+          round.calls = calls.map((item) => ({ id: string(item.call_id), name: string(item.name), arguments: string(item.arguments) }))
+          const completeIds = new Set(calls.flatMap((item) => [item.id, item.call_id].map(string)))
+          if ([...pendingCalls.keys()].some((id) => id && !completeIds.has(id))) {
+            throw new StreamProtocolError('Responses API ended without completing its tool calls.', true)
+          }
+        } else {
+          round.calls = [...chatCalls].sort(([a], [b]) => a - b).map(([, call]) => call)
+          if (finishReason === 'tool_calls' && !round.calls.length) {
+            throw new StreamProtocolError('Chat Completions did not include its announced tool calls.', true)
+          }
+        }
+        if (round.calls.some((call) => !call.id || !call.name)) {
+          throw new StreamProtocolError('The provider returned an incomplete tool call identifier or name.', true)
+        }
+        if (new Set(round.calls.map((call) => call.id)).size !== round.calls.length) {
+          throw new StreamProtocolError('The provider included a duplicate tool call ID.')
+        }
+        if (!round.calls.length && !round.assistantText && !round.output.some((item) =>
+          item.type === 'image_generation_call' && typeof item.result === 'string' && item.result.length > 0)) {
+          throw new StreamProtocolError('The provider ended the turn without an answer or a tool call.', true)
+        }
+      }
+    }
+    return round
+  }
+
+  const toolOutput = async (call: FunctionCall): Promise<string> => {
+    checkAbort(options.signal)
+    const existing = toolResults.get(call.id)
+    if (existing) {
+      if (existing.call.name !== call.name || existing.call.arguments !== call.arguments) {
+        throw new StreamProtocolError('The provider reused a tool call ID with different arguments.')
+      }
+      return existing.output
+    }
+    let payload: Data = { ok: false, error: 'Tool call limit reached. Use the results already available.' }
+    if (callsUsed < limit && options.executeTool) {
+      callsUsed += 1
+      try {
+        const value = JSON.parse(call.arguments || '{}')
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
+      } catch {
+        payload = { ok: false, error: 'Tool arguments must be a complete JSON object.' }
+        const output = JSON.stringify(payload)
+        toolResults.set(call.id, { call, output })
+        return output
+      }
+      hasProgress = true
+      try {
+        payload = (await options.executeTool(call.id, call.name, call.arguments || '{}')).payload
+      } catch (error) {
+        if (options.signal.aborted || isAbortError(error)) throw error
+        payload = { ok: false, error: errorMessage(asData(error), 'Tool execution failed.') }
+      }
+    }
+    let output: string
+    try { output = JSON.stringify(payload) || '{}' } catch {
+      output = JSON.stringify({ ok: false, error: 'Tool output could not be serialized.' })
+    }
+    toolResults.set(call.id, { call, output })
+    return output
+  }
+
+  emit({ type: 'start' })
+  let activeRound: RoundOutcome | undefined
+  try {
+    for (let index = 0; ; index++) {
+      const finalAnswer = callsUsed >= limit || index >= limit
+      await withAutoRetry(async (attempt) => {
+        const round = activeRound = newRound()
+        let safeFallback = 0
+        while (true) {
+          const priorId = responses && usePreviousResponseId ? previousResponseId : undefined
+          const finalInstruction: Data | undefined = finalAnswer ? {
+            role: responses ? 'developer' : 'system', content: FINAL_ANSWER_INSTRUCTION
+          } : undefined
+          const messages = priorId ? pendingResults : input
+          const outbound = finalInstruction ? [...messages, finalInstruction] : messages
+          const body: Data = {
+            ...options.requestFields, stream: true, model: options.model,
+            [responses ? 'input' : 'messages']: !responses && !useChatReasoning
+              ? outbound.map(({ reasoning_content: _ignored, ...message }) => message) : outbound
+          }
+          if (!useStreamOptions) delete body.stream_options
+          if (!useResponsesReasoning) delete body.reasoning
+          if (options.tools.length && options.executeTool && !finalAnswer) body.tools = options.tools
+          if (priorId) body.previous_response_id = priorId
+          try {
+            const json = await options.request(body, `${options.requestId}_r${index}_a${attempt}_f${safeFallback}`, round.consume)
+            if (json !== undefined) round.consumeJson(json)
+            checkAbort(options.signal)
+            round.validate()
+            return
+          } catch (error) {
+            if (round.finished && !options.signal.aborted && !isAbortError(error) && isRetryableTransportFailure(error)) {
+              round.validate()
+              return
+            }
+            if (!round.visible && priorId && isPreviousResponseRejection(error)) {
+              usePreviousResponseId = false
+            } else if (!round.visible && !responses && useChatReasoning && isUnsupportedParameter(error, /reasoning_content/i)) {
+              useChatReasoning = false
+            } else if (!round.visible && body.stream_options && isUnsupportedParameter(error, /stream_options|include_usage/i)) {
+              useStreamOptions = false
+            } else if (!round.visible && body.reasoning && isUnsupportedParameter(error, /summary|reasoning/i)) {
+              useResponsesReasoning = false
+            } else {
+              throw error
+            }
+            safeFallback += 1
+          }
+        }
+      }, {
+        signal: options.signal,
+        shouldRetry: (error) => !activeRound?.visible && isRetryable(error),
+        onRetry: (retryAttempt, retryDelayMs, error) => emit({
+          type: 'retry', retryAttempt, retryDelayMs, error: redactSensitiveText(error.message)
+        })
+      })
+      const round = activeRound!
+      round.finishTrace(false)
+      finishedUsage = {
+        input: Math.max(finishedUsage.input, round.usage.input),
+        output: finishedUsage.output + round.usage.output,
+        reasoning: finishedUsage.reasoning + round.usage.reasoning
+      }
+      activeRound = undefined
+      reportUsage()
+      responseId = round.responseId || responseId
+      if (options.saveInlineImage) {
+        for (const item of round.output) {
+          if (item.type !== 'image_generation_call' || typeof item.result !== 'string') continue
+          checkAbort(options.signal)
+          hasProgress = true
+          const imagePath = await options.saveInlineImage(item.result)
+          const revisedPrompt = string(item.revised_prompt) || undefined
+          inlineImages.push({ id: `img_${Date.now()}_${inlineImages.length}`, path: imagePath, revisedPrompt })
+          emit({ type: 'inline_image', imagePath, revisedPrompt })
+        }
+      }
+      if (!round.calls.length) break
+      if (!options.executeTool || finalAnswer) {
+        throw new StreamProtocolError('The provider requested more tools after the tool calls ended and did not return a final answer.')
+      }
+      // Keep each provider's assistant reply and tool results together in the continuation.
+      if (responses) {
+        input.push(...round.output)
+      } else {
+        input.push({
+          role: 'assistant', content: round.assistantText || null,
+          ...(round.reasoningContent !== undefined ? { reasoning_content: round.reasoningContent } : {}),
+          tool_calls: round.calls.map((call) => ({
+            id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments || '{}' }
+          }))
+        })
+      }
+      pendingResults = []
+      for (const call of round.calls) {
+        const output = await toolOutput(call)
+        pendingResults.push(responses
+          ? { type: 'function_call_output', call_id: call.id, output }
+          : { role: 'tool', tool_call_id: call.id, content: output })
+      }
+      input.push(...pendingResults)
+      previousResponseId = round.responseStored ? round.responseId : undefined
+      if (text && !text.endsWith('\n')) {
+        text += '\n\n'
+        emit({ type: 'text_delta', delta: '\n\n' })
+      }
+    }
+  } catch (error) {
+    activeRound?.finishTrace(false)
+    const failure: TurnFailure = error instanceof Error ? error : new Error(String(error))
+    failure.textTurnHasProgress = hasProgress
+    failure.partialUsage = reportUsage(activeRound?.usage)
+    throw failure
+  }
+  return { text, reasoning, responseId, usage: usage(), inlineImages }
+}

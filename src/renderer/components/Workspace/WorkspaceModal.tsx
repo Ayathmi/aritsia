@@ -424,7 +424,11 @@ export const WorkspaceModal: React.FC = () => {
               {t(locale, 'cancel')}
             </button>
             <button
-              onClick={handleSave}
+              onClick={() => {
+                void handleSave().catch((cause: unknown) =>
+                  setError(cause instanceof Error ? cause.message : String(cause))
+                )
+              }}
               className="px-5 py-2 rounded-full bg-white text-[#09090b] font-medium text-[13px] hover:bg-white/90 transition"
             >
               {t(locale, 'confirm')}

@@ -1,9 +1,20 @@
-import { describe, it, expect, afterAll } from 'vitest'
+import { describe, it, expect, afterAll, vi } from 'vitest'
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import readline from 'readline'
+import { createAndroidAritsiaBridge } from '../src/core/android-bridge'
+import { runTextStreamNativeWithRetry } from '../src/core/android-openai'
+import type { NativeEnvInfo } from '../src/core/native-protocol'
+import { executeOfficeAgentTool } from '../src/core/office-tools'
+import { runTextTurn, TextRequestError } from '../src/core/text-turn'
+import { getChatCompletionsTools } from '../src/shared/agent-tools'
+
+vi.mock('../src/core/android-openai', async (load) => ({
+  ...await load<typeof import('../src/core/android-openai')>(),
+  runTextStreamNativeWithRetry: vi.fn()
+}))
 
 const rootDir = path.resolve(__dirname, '..')
 const pythonExe =
@@ -63,6 +74,147 @@ describe('Bundled offline Python JSON-RPC worker', () => {
 
   afterAll(() => {
     proc?.kill()
+  })
+
+  const stubAndroidHost = (storageRoot: string) => {
+    const env: NativeEnvInfo = {
+      storageRoot: storageRoot.replaceAll('\\', '/'),
+      cacheDir: path.join(storageRoot, 'cache'),
+      generatedDir: path.join(storageRoot, 'generated'),
+      psdLayerCacheDir: path.join(storageRoot, 'cache', 'psd_layers'),
+      apiLevel: 35,
+      deviceModel: 'Test Android'
+    }
+    const dispatch = async (method: string, params: Record<string, unknown>): Promise<unknown> => {
+      const file = String(params.path)
+      switch (method) {
+        case 'env.getInfo':
+          return env
+        case 'workspace.ensureDirectory':
+          expect(path.dirname(path.resolve(file))).toBe(path.join(storageRoot, 'workspaces'))
+          fs.mkdirSync(file, { recursive: true })
+          return true
+        case 'fs.readText':
+          return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null
+        case 'fs.writeText':
+        case 'fs.appendText':
+          fs.mkdirSync(path.dirname(file), { recursive: true })
+          fs.writeFileSync(file, String(params.content), { flag: method === 'fs.appendText' ? 'a' : 'w' })
+          return true
+        case 'service.setRunningTasks':
+          return true
+        case 'python.call':
+          try {
+            const result = await rpc(String(params.method), params.params as Record<string, unknown>)
+            return { ok: true, result }
+          } catch (error) {
+            return { ok: false, error: (error as Error).message }
+          }
+        default:
+          throw new Error(`Unexpected Android call: ${method}`)
+      }
+    }
+    const host: Pick<Window, 'AritsiaNative' | '__aritsiaNativeResolve'> = {
+      AritsiaNative: {
+        invoke(id, method, json) {
+          void dispatch(method, JSON.parse(json)).then(
+            (value) => host.__aritsiaNativeResolve?.(id, true, JSON.stringify(value)),
+            (error) => host.__aritsiaNativeResolve?.(id, false, JSON.stringify({ error: error.message }))
+          )
+        }
+      }
+    }
+    vi.stubGlobal('window', host)
+    return createAndroidAritsiaBridge()
+  }
+
+  it('materializes Android default and user-created workspaces before returning them', async () => {
+    const storageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-android-workspaces-'))
+    try {
+      const bridge = stubAndroidHost(storageRoot)
+      const [first, second] = await Promise.all([bridge.workspace.list(), bridge.workspace.list()])
+      expect(first).toEqual(second)
+      expect(fs.statSync(first[0].primaryFolder).isDirectory()).toBe(true)
+
+      const customDir = path.join(storageRoot, 'workspaces', '美术工作区')
+      const custom = await bridge.workspace.create({ name: '美术工作区', primaryFolder: customDir, folders: [customDir] })
+      expect(fs.statSync(customDir).isDirectory()).toBe(true)
+      const importedDir = path.join(storageRoot, 'workspaces', 'Imported')
+      fs.mkdirSync(importedDir)
+      const original = path.join(importedDir, 'keep.txt')
+      fs.writeFileSync(original, 'original')
+      await bridge.workspace.update(custom.id, { primaryFolder: importedDir, folders: [importedDir] })
+      expect(fs.readFileSync(original, 'utf8')).toBe('original')
+    } finally {
+      vi.unstubAllGlobals()
+      fs.rmSync(storageRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('repairs a saved Android workspace before Agent Office copy and edit', async () => {
+    const storageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-android-office-'))
+    try {
+      const workspaceRoot = path.join(storageRoot, 'workspaces', 'default').replaceAll('\\', '/')
+      const workspace = {
+        id: 'ws_legacy', name: 'Android Art Studio', folders: [workspaceRoot],
+        primaryFolder: workspaceRoot, createdAt: 1, updatedAt: 1
+      }
+      fs.writeFileSync(path.join(storageRoot, 'workspaces.json'), JSON.stringify([workspace]))
+      fs.writeFileSync(path.join(storageRoot, 'config.json'), JSON.stringify({
+        enableOfficeTools: true, enableSystemNotifications: false, locale: 'en_US'
+      }))
+      const { docx } = await rpc<{ docx: string }>('create_sample_office_docs', {
+        output_dir: path.join(storageRoot, 'imports')
+      })
+      const original = fs.readFileSync(docx)
+      await expect(rpc('copy_office_working_document', {
+        workspace_root: workspaceRoot, source_path: docx
+      })).rejects.toThrow(/^An existing workspace directory is required\.$/)
+
+      const bridge = stubAndroidHost(storageRoot)
+      expect(await bridge.workspace.list()).toEqual([workspace])
+      expect(fs.existsSync(workspaceRoot)).toBe(false)
+      const session = await bridge.session.create({ workspaceId: workspace.id, kind: 'chat' })
+      bridge.openai.onTextEvent((event) => {
+        const ask = event.type === 'ask_prompt' ? event.ask : undefined
+        if (ask) queueMicrotask(() => void bridge.agent.answerAsk({
+          askId: ask.askId, answer: 'Approve once', skipped: false
+        }))
+      })
+      vi.mocked(runTextStreamNativeWithRetry).mockImplementationOnce(async ({ executeTool }) => {
+        if (!executeTool) throw new Error('Office tools were not available')
+        const copy = await executeTool('copy', 'copy_office_document', JSON.stringify({ attachment_id: 'doc' }))
+        expect(copy).toMatchObject({ ok: true, payload: { workingCopyId: expect.any(String) } })
+        const edit = await executeTool('edit', 'edit_office_document', JSON.stringify({
+          working_copy_id: copy.payload.workingCopyId,
+          operations: [{ action: 'append_paragraph', text: 'Edited from Android' }]
+        }))
+        expect(edit.ok).toBe(true)
+        const edited = await rpc('inspect_office_doc', {
+          file_path: path.join(workspaceRoot, String(copy.payload.relativePath)), render_preview: false
+        })
+        expect(JSON.stringify(edited)).toContain('Edited from Android')
+        return {
+          text: 'Done', reasoning: '', inlineImages: [],
+          usage: { inputTokens: 1, outputTokens: 1, reasoningTokens: 0, totalTokens: 2 }
+        }
+      })
+      expect(await bridge.openai.sendText({
+        requestId: 'request', sessionId: session.id, workspaceId: workspace.id, itemId: 'reply',
+        model: 'test-model', controlMode: 'auto_generate',
+        history: [{
+          id: 'message', role: 'user', mode: 'text', createdAt: 1, content: 'Edit the attachment',
+          attachments: [{
+            id: 'doc', kind: 'office', name: path.basename(docx), mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            path: docx, sourcePath: docx
+          }]
+        }]
+      })).toEqual({ ok: true })
+      expect(fs.readFileSync(docx)).toEqual(original)
+    } finally {
+      vi.unstubAllGlobals()
+      fs.rmSync(storageRoot, { recursive: true, force: true })
+    }
   })
 
   it('starts offline embedded Python 3.12 with Pillow and psd-tools', async () => {
@@ -315,6 +467,154 @@ describe('Bundled offline Python JSON-RPC worker', () => {
       })).rejects.toThrow(/identifier/)
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('creates a workbook and edits native XLSX ranges, formulas, styles, validation, tables and charts', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-xlsx-agent-'))
+    try {
+      const working = await rpc<{ workingCopyId: string; relativePath: string }>(
+        'create_office_working_document', { workspace_root: workspace, file_format: 'xlsx', name: 'Assets' }
+      )
+      const params = { workspace_root: workspace, working_copy_id: working.workingCopyId }
+      const file = path.join(workspace, working.relativePath)
+      const sheet = 'Assets'
+      await rpc('edit_office_working_document', {
+        ...params,
+        operations: [
+          { action: 'rename_sheet', sheet: 'Sheet', name: sheet },
+          { action: 'set_range', sheet, range: 'A1:C4', values: [
+            ['Asset', 'Count', 'Cost'], ['Sword', 2, 5], ['Shield', 3, 7], ['Potion', 1, 2]
+          ] },
+          { action: 'fill_formula', sheet, range: 'D2:D4', formula: '=B2*C2' },
+          { action: 'format_range', sheet, range: 'D2:D4', style: { number_format: '0.00', font: { bold: true } } },
+          { action: 'set_cell_comment', sheet, cell: 'B2', text: 'Confirmed by art' },
+          { action: 'add_table', sheet, name: 'AssetTable', range: 'A1:C4' },
+          { action: 'add_validation', sheet, range: 'E2:E4', kind: 'list', choices: ['Draft', 'Approved'] },
+          { action: 'add_conditional_format', sheet, range: 'D2:D4', kind: 'color_scale' },
+          { action: 'add_chart', sheet, kind: 'column', range: 'B1:B4', categories: 'A2:A4', target: 'G2', header: true },
+          { action: 'define_name', sheet, range: 'D2:D4', name: 'AssetCosts' },
+          { action: 'set_view', sheet, freeze_panes: 'B2', show_grid_lines: false }
+        ]
+      })
+      const cells = await rpc<{ rows: Array<Array<{ value: unknown }>>; next_offset: number }>('read_office_structure', {
+        file_path: file, selector: { sheet, range: 'B2:D4', include_styles: true, include_comments: true }, limit: 1
+      })
+      expect(cells).toMatchObject({
+        next_offset: 1,
+        rows: [[{ value: 2, comment: 'Confirmed by art' }, { value: 5 }, { value: '=B2*C2', number_format: '0.00', bold: true }]]
+      })
+      expect(await rpc('read_office_structure', { file_path: file, selector: { kind: 'sheet', sheet } }))
+        .toMatchObject({ charts: 1, freeze_panes: 'B2', features: expect.arrayContaining([
+          { kind: 'table', value: { name: 'AssetTable', range: 'A1:C4' } },
+          { kind: 'validation', value: { range: 'E2:E4', kind: 'list', operator: null } },
+          { kind: 'conditional_format', value: 'D2:D4' }
+        ]) })
+      expect(await rpc('read_office_structure', { file_path: file, selector: { kind: 'names' } }))
+        .toMatchObject({ names: [{ name: 'AssetCosts', reference: "'Assets'!$D$2:$D$4" }] })
+      const before = fs.readFileSync(file)
+      await expect(rpc('edit_office_working_document', {
+        ...params,
+        operations: [
+          { action: 'set_cell', sheet, cell: 'A2', value: 'Should roll back' },
+          { action: 'set_formula', sheet, cell: 'D2', formula: '=WEBSERVICE("https://example.test")' }
+        ]
+      })).rejects.toThrow(/local workbook/)
+      expect(fs.readFileSync(file)).toEqual(before)
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps workbook references in sync when inserting rows, renaming sheets, and copying formulas', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-xlsx-refs-'))
+    try {
+      const working = await rpc<{ workingCopyId: string; relativePath: string }>(
+        'create_office_working_document', { workspace_root: workspace, file_format: 'xlsx' }
+      )
+      const file = path.join(workspace, working.relativePath)
+      await rpc('edit_office_working_document', {
+        workspace_root: workspace,
+        working_copy_id: working.workingCopyId,
+        operations: [
+          { action: 'set_range', sheet: 'Sheet', range: 'A1:A3', values: [[1], [2], [3]] },
+          { action: 'set_formula', sheet: 'Sheet', cell: 'B1', formula: '=SUM($A$1:$A$3)' },
+          { action: 'add_sheet', sheet: 'Summary' },
+          { action: 'set_formula', sheet: 'Summary', cell: 'A1', formula: '=Sheet!A2' },
+          { action: 'insert_rows', sheet: 'Sheet', index: 2, count: 1 },
+          { action: 'rename_sheet', sheet: 'Sheet', name: 'Asset Data' },
+          { action: 'copy_range', sheet: 'Asset Data', range: 'B1', target: 'C1' },
+          { action: 'copy_range', sheet: 'Asset Data', range: 'A3', target: 'A4', overwrite: true },
+          { action: 'set_cell', sheet: 'Summary', cell: 'A2', value: '=this is literal text' }
+        ]
+      })
+      expect(await rpc('read_office_structure', {
+        file_path: file, selector: { sheet: 'Summary', range: 'A1:A2' }
+      })).toMatchObject({ rows: [[{ value: "='Asset Data'!A3", type: 'f' }], [{ value: '=this is literal text', type: 's' }]] })
+      expect(await rpc('read_office_structure', {
+        file_path: file, selector: { sheet: 'Asset Data', range: 'B1:C1' }
+      })).toMatchObject({ rows: [[{ value: '=SUM($A$1:$A$4)' }, { value: '=SUM($A$1:$A$4)' }]] })
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('continues a real DOCX edit after a retried connection and more than ten tool rounds', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-office-multi-turn-'))
+    try {
+      const context = {
+        workspaceRoot: workspace, history: [], callPython: rpc, outputDir: workspace,
+        saveToDevice: async () => false,
+        renderPdf: async () => { throw new Error('Unexpected PDF operation') }
+      }
+      let round = 0
+      let retries = 0
+      const toolCount = 12
+      const mockResponse = (message: object, finishReason: string) =>
+        JSON.stringify({ choices: [{ message, finish_reason: finishReason }] })
+      const reply = await runTextTurn({
+        protocol: 'chat_completions', model: 'offline-office-model',
+        requestId: 'request', sessionId: 'session', itemId: 'reply',
+        initialInput: [{ role: 'user', content: 'Create and edit a twelve-paragraph document.' }],
+        tools: getChatCompletionsTools('auto_generate', { enableOfficeTools: true }),
+        requestFields: {}, fallbackInputTokens: 0, signal: new AbortController().signal, emit: () => {},
+        executeTool: (_, name, args) => executeOfficeAgentTool(name, JSON.parse(args), context),
+        request: async (body) => {
+          const messages = body.messages as Array<{ role: string; content: string }>
+          if (round === 6 && retries++ === 0) throw new TextRequestError(0, 'Simulated disconnect')
+          const current = round++
+          if (current > toolCount) {
+            return mockResponse({ role: 'assistant', content: 'All twelve paragraphs are saved.' }, 'stop')
+          }
+          const workingCopyId = current > 0
+            ? JSON.parse(messages.find((message) => message.role === 'tool')!.content).workingCopyId
+            : undefined
+          const action = current === 0
+            ? { name: 'create_office_document', arguments: JSON.stringify({ format: 'docx', name: 'Storyboard' }) }
+            : {
+                name: 'edit_office_document',
+                arguments: JSON.stringify({
+                  working_copy_id: workingCopyId,
+                  operations: [{ action: 'append_paragraph', text: `Panel ${current}` }]
+                })
+              }
+          return mockResponse({
+            role: 'assistant', content: null, tool_calls: [{ id: `tool_${current}`, type: 'function', function: action }]
+          }, 'tool_calls')
+        }
+      })
+      expect(reply.text).toBe('All twelve paragraphs are saved.')
+      const workRoot = path.join(workspace, 'Aritsia Office')
+      const [id] = fs.readdirSync(workRoot)
+      expect(fs.readdirSync(workRoot)).toHaveLength(1)
+      const document = await rpc<{ items: Array<{ text: string }> }>('read_office_structure', {
+        file_path: path.join(workRoot, id, 'Storyboard.docx'), selector: { kind: 'paragraphs' }
+      })
+      expect(document.items.map(({ text }) => text)).toEqual(
+        Array.from({ length: toolCount }, (_, index) => `Panel ${index + 1}`)
+      )
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true })
     }
   })
 

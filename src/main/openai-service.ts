@@ -47,6 +47,7 @@ import {
 } from '@shared/security'
 import { downgradeUnsupportedImageParams } from '@shared/model-capabilities'
 import { buildOfficeWorkingCopyContext } from '../core/office-tools'
+import { runTextTurn, TextRequestError, type TextFrameDisposition, type TextSseEvent } from '../core/text-turn'
 
 function guessMimeType(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase()
@@ -78,17 +79,37 @@ async function parseErrorResponse(res: Response): Promise<string> {
 
 async function* iterateSseEvents(
   body: ReadableStream<Uint8Array>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  drainSignal?: AbortSignal
 ): AsyncGenerator<{ event?: string; data: string }> {
   const reader = body.getReader()
   const decoder = new TextDecoder('utf-8')
   let buffer = ''
+  let reachedEof = false
+  const finishDrain = () => { void reader.cancel().catch(() => {}) }
+  drainSignal?.addEventListener('abort', finishDrain, { once: true })
+
+  const parseBlock = (block: string): TextSseEvent | undefined => {
+    let event: string | undefined
+    const data: string[] = []
+    for (const line of block.split(/\r\n|\r|\n/)) {
+      if (line.startsWith('event:')) event = line.slice(6).trim()
+      if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
+    }
+    return data.length ? { event, data: data.join('\n') } : undefined
+  }
 
   try {
     while (true) {
       if (signal?.aborted) break
       const { value, done } = await reader.read()
-      if (done) break
+      if (done) {
+        reachedEof = true
+        buffer += decoder.decode()
+        const last = parseBlock(buffer)
+        if (last) yield last
+        break
+      }
       buffer += decoder.decode(value, { stream: true })
 
       let sepIdx: number
@@ -97,21 +118,13 @@ async function* iterateSseEvents(
         const match = buffer.slice(sepIdx).match(/^\r?\n\r?\n/)
         buffer = buffer.slice(sepIdx + (match ? match[0].length : 2))
 
-        let eventName: string | undefined
-        const dataLines: string[] = []
-        for (const line of rawBlock.split(/\r?\n/)) {
-          if (line.startsWith('event:')) {
-            eventName = line.slice(6).trim()
-          } else if (line.startsWith('data:')) {
-            dataLines.push(line.slice(5).trimStart())
-          }
-        }
-        if (dataLines.length > 0) {
-          yield { event: eventName, data: dataLines.join('\n') }
-        }
+        const event = parseBlock(rawBlock)
+        if (event) yield event
       }
     }
   } finally {
+    drainSignal?.removeEventListener('abort', finishDrain)
+    if (!reachedEof) void reader.cancel().catch(() => {})
     reader.releaseLock()
   }
 }
@@ -518,6 +531,7 @@ export interface StreamTextParams {
   reasoningEffort?: string
   controlMode?: ControlMode
   allowSubAgents?: boolean
+  maxToolCalls?: number
   systemPromptOverride?: string
   activeGoal?: IterationGoal | null
   mcpTools?: McpToolInfo[]
@@ -547,37 +561,42 @@ export async function runTextStreamWithRetry(params: StreamTextParams): Promise<
     throw new Error('Text API key is not configured')
   }
 
-  const emitWrapped = (ev: TextStreamEvent) =>
-    params.emit({
-      ...ev,
-      agentId: ev.agentId ?? params.agentId
-    })
-  const wrappedParams: StreamTextParams = { ...params, emit: emitWrapped }
+  if (cfg.apiType === 'responses') return executeResponsesTextStream(params, cfg.baseUrl, cfg.apiKey)
+  return executeChatCompletionsStream(params, cfg.baseUrl, cfg.apiKey)
+}
 
-  const { result } = await withAutoRetry(
-    async () => {
-      if (cfg.apiType === 'responses') {
-        return await executeResponsesTextStream(wrappedParams, cfg.baseUrl, cfg.apiKey)
-      }
-      return await executeChatCompletionsStream(wrappedParams, cfg.baseUrl, cfg.apiKey)
+async function fetchTextStream(
+  url: string,
+  apiKey: string,
+  signal: AbortSignal,
+  body: Record<string, unknown>,
+  consume: (event: TextSseEvent) => TextFrameDisposition
+): Promise<string | undefined> {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + apiKey,
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/json'
     },
-    {
-      signal: params.signal,
-      onRetry: (attempt, delayMs, error) => {
-        emitWrapped({
-          requestId: params.requestId,
-          sessionId: params.sessionId,
-          itemId: params.itemId,
-          type: 'retry',
-          retryAttempt: attempt,
-          retryDelayMs: delayMs,
-          error: error.message
-        })
-      }
+    body: JSON.stringify(body),
+    signal
+  })
+  if (!response.ok) throw new TextRequestError(response.status, await parseErrorResponse(response))
+  if (!response.body) throw new TextRequestError(0, 'Empty streaming response body')
+  if (response.headers.get('Content-Type')?.includes('application/json')) return response.text()
+  const drain = new AbortController()
+  let drainTimer: ReturnType<typeof setTimeout> | undefined
+  try {
+    for await (const event of iterateSseEvents(response.body, signal, drain.signal)) {
+      const disposition = consume(event)
+      if (disposition === 'stop') break
+      if (disposition === 'finished') drainTimer ??= setTimeout(() => drain.abort(), 2_000)
     }
-  )
-
-  return result
+  } finally {
+    clearTimeout(drainTimer)
+  }
+  return undefined
 }
 
 async function executeResponsesTextStream(
@@ -588,7 +607,6 @@ async function executeResponsesTextStream(
   const mode: ControlMode = params.controlMode || 'read_only'
   const basePrompt = params.systemPromptOverride || ART_SYSTEM_PROMPT
   const systemText = `${basePrompt}\n\n${UNTRUSTED_CONTENT_SYSTEM_RULE}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
-  const traceAgentId = params.agentId || params.sessionId
 
   const inputMessages: Array<Record<string, unknown>> = [
     {
@@ -669,414 +687,24 @@ async function executeResponsesTextStream(
     mcpTools: params.mcpTools
   })
 
-  params.emit({
-    requestId: params.requestId,
-    sessionId: params.sessionId,
-    itemId: params.itemId,
-    type: 'start'
+  const requestFields: Record<string, unknown> = {}
+  if (profile.maxOutputTokens > 0) requestFields.max_output_tokens = profile.maxOutputTokens
+  if (profile.supportsReasoning && effectiveEffort && effectiveEffort !== 'off') {
+    requestFields.reasoning = { effort: effectiveEffort, summary: 'auto' }
+  }
+  return runTextTurn({
+    ...params,
+    protocol: 'responses',
+    initialInput: inputMessages,
+    requestFields,
+    tools,
+    fallbackInputTokens: estimateTimelineTokens(prunedHistory),
+    maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
+    preferPreviousResponseId: new URL(baseUrl).hostname === 'api.openai.com',
+    saveInlineImage: (base64) => saveBase64Image(base64, params.generatedDir, 'resp_img'),
+    request: (body, _requestId, consume) =>
+      fetchTextStream(baseUrl + '/responses', apiKey, params.signal, body, consume)
   })
-
-  const fallbackInputTokens = estimateTimelineTokens(prunedHistory)
-  let fullText = ''
-  let fullReasoning = ''
-  let responseId: string | undefined
-  const inlineImages: GeneratedImageItem[] = []
-  let totalInputTokens = 0
-  let totalOutputTokens = 0
-  let totalReasoningTokens = 0
-  let activeOutputDurationMs = 0
-
-  const buildCurrentUsage = (): TokenUsageInfo =>
-    computeStepUsageMetrics({
-      serverInputTokens: totalInputTokens,
-      fallbackInputTokens,
-      serverOutputTokens: totalOutputTokens,
-      serverReasoningTokens: totalReasoningTokens,
-      fullReasoningChars: fullReasoning.length,
-      fullTextChars: fullText.length,
-      activeOutputDurationMs
-    })
-
-  const emitStepUsage = (): TokenUsageInfo => {
-    const u = buildCurrentUsage()
-    params.emit({
-      requestId: params.requestId,
-      sessionId: params.sessionId,
-      itemId: params.itemId,
-      type: 'usage',
-      usage: u,
-      tokensPerSecond: u.tokensPerSecond
-    })
-    return u
-  }
-
-  const MAX_TOOL_ROUNDS = 10
-
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const body: Record<string, unknown> = {
-      model: params.model,
-      input: inputMessages,
-      stream: true
-    }
-
-    if (tools.length > 0) {
-      body.tools = tools
-    }
-    if (profile.maxOutputTokens > 0) {
-      body.max_output_tokens = profile.maxOutputTokens
-    }
-    if (profile.supportsReasoning && effectiveEffort && effectiveEffort !== 'off') {
-      body.reasoning = {
-        effort: effectiveEffort,
-        summary: 'auto'
-      }
-    }
-
-    let res: Response
-    try {
-      res = await fetch(`${baseUrl}/responses`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(body),
-        signal: params.signal
-      })
-
-      // Fallback: if reasoning.summary is rejected by a model/org tier, retry once without reasoning block
-      if (!res.ok && res.status === 400 && body.reasoning) {
-        const errText = await res.clone().text().catch(() => '')
-        if (errText.toLowerCase().includes('summary') || errText.toLowerCase().includes('reasoning')) {
-          delete body.reasoning
-          res = await fetch(`${baseUrl}/responses`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${apiKey}`,
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(body),
-            signal: params.signal
-          })
-        }
-      }
-
-      if (!res.ok) {
-        throw new Error(await parseErrorResponse(res))
-      }
-      if (!res.body) {
-        throw new Error('Empty streaming response body')
-      }
-    } catch (err) {
-      if (fullReasoning.length > 0 || fullText.length > 0 || totalOutputTokens > 0) {
-        const partial = emitStepUsage()
-        ;(err as Error & { partialUsage?: TokenUsageInfo }).partialUsage = partial
-      }
-      throw err
-    }
-
-    let reasoningOpen = false
-    let reasoningSpanStart: number | null = null
-    let reasoningActiveCursor: number | null = null
-    let reasoningSpanText = ''
-    let reasoningStepChars = 0
-    let outputSpanStart: number | null = null
-    let outputActiveCursor: number | null = null
-    let outputSpanText = ''
-
-    const flushReasoningSpan = (emitUsageNow = true) => {
-      const now = Date.now()
-      if (reasoningActiveCursor !== null) {
-        activeOutputDurationMs += Math.max(1, now - reasoningActiveCursor)
-        reasoningActiveCursor = null
-      }
-      if (reasoningSpanStart !== null) {
-        params.onTrace?.({
-          id: `tr_thk_${now}_${Math.random().toString(36).slice(2, 5)}`,
-          kind: 'span',
-          agentId: traceAgentId,
-          phase: 'thinking',
-          startAt: reasoningSpanStart,
-          endAt: Math.max(reasoningSpanStart + 50, now),
-          label: `Thinking (${params.model})`,
-          detail: reasoningSpanText.trim().slice(0, 16_000) || undefined
-        })
-        reasoningSpanStart = null
-        reasoningSpanText = ''
-        reasoningStepChars = 0
-        if (emitUsageNow) emitStepUsage()
-      }
-    }
-    const flushOutputSpan = (emitUsageNow = true) => {
-      const now = Date.now()
-      if (outputActiveCursor !== null) {
-        activeOutputDurationMs += Math.max(1, now - outputActiveCursor)
-        outputActiveCursor = null
-      }
-      if (outputSpanStart !== null) {
-        params.onTrace?.({
-          id: `tr_out_${now}_${Math.random().toString(36).slice(2, 5)}`,
-          kind: 'span',
-          agentId: traceAgentId,
-          phase: 'output',
-          startAt: outputSpanStart,
-          endAt: Math.max(outputSpanStart + 50, now),
-          label: `Output (${params.model})`,
-          detail: outputSpanText.trim().slice(0, 16_000) || undefined
-        })
-        outputSpanStart = null
-        outputSpanText = ''
-        if (emitUsageNow) emitStepUsage()
-      }
-    }
-    const fnCallByItemId = new Map<
-      string,
-      { call_id: string; name: string; arguments: string }
-    >()
-    const completedFnCalls: Array<{ call_id: string; name: string; arguments: string }> = []
-
-    try {
-      for await (const sse of iterateSseEvents(res.body, params.signal)) {
-        if (sse.data === '[DONE]') break
-        let ev: Record<string, unknown>
-        try {
-          ev = JSON.parse(sse.data)
-        } catch {
-          continue
-        }
-
-        const evType = String(ev.type || sse.event || '')
-
-        if (evType === 'response.created') {
-          const resp = ev.response as Record<string, unknown> | undefined
-          if (resp?.id) responseId = String(resp.id)
-        } else if (evType === 'response.output_item.added') {
-          const item = ev.item as Record<string, unknown> | undefined
-          if (item?.type === 'reasoning') {
-            flushOutputSpan()
-            reasoningOpen = true
-            if (reasoningSpanStart === null) reasoningSpanStart = Date.now()
-            params.emit({
-              requestId: params.requestId,
-              sessionId: params.sessionId,
-              itemId: params.itemId,
-              type: 'reasoning_start'
-            })
-          } else if (item?.type === 'function_call') {
-            const itemIdKey = String(item.id || item.call_id || `fc_${fnCallByItemId.size}`)
-            fnCallByItemId.set(itemIdKey, {
-              call_id: String(item.call_id || itemIdKey),
-              name: String(item.name || ''),
-              arguments: String(item.arguments || '')
-            })
-          }
-        } else if (evType === 'response.function_call_arguments.delta') {
-          const itemIdKey = String(ev.item_id || '')
-          const entry = fnCallByItemId.get(itemIdKey)
-          if (entry && typeof ev.delta === 'string') {
-            entry.arguments += ev.delta
-          }
-        } else if (evType === 'response.function_call_arguments.done') {
-          const itemIdKey = String(ev.item_id || '')
-          const entry = fnCallByItemId.get(itemIdKey)
-          if (entry && typeof ev.arguments === 'string') {
-            entry.arguments = ev.arguments
-          }
-        } else if (
-          evType === 'response.reasoning_summary_text.delta' ||
-          evType === 'response.reasoning_text.delta'
-        ) {
-          if (!reasoningOpen) {
-            flushOutputSpan()
-            reasoningOpen = true
-            if (reasoningSpanStart === null) reasoningSpanStart = Date.now()
-            params.emit({
-              requestId: params.requestId,
-              sessionId: params.sessionId,
-              itemId: params.itemId,
-              type: 'reasoning_start'
-            })
-          }
-          const delta = String(ev.delta || '')
-          if (delta) {
-            const now = Date.now()
-            if (reasoningActiveCursor === null) reasoningActiveCursor = now
-            fullReasoning += delta
-            reasoningSpanText += delta
-            reasoningStepChars += delta.length
-            params.emit({
-              requestId: params.requestId,
-              sessionId: params.sessionId,
-              itemId: params.itemId,
-              type: 'reasoning_delta',
-              delta
-            })
-            // Account context & output rate once per reasoning step (paragraph boundary)
-            if (delta.includes('\n\n') && reasoningStepChars >= 60) {
-              activeOutputDurationMs += Math.max(1, now - reasoningActiveCursor)
-              reasoningActiveCursor = now
-              reasoningStepChars = 0
-              emitStepUsage()
-            }
-          }
-        } else if (
-          evType === 'response.reasoning_summary_part.done' ||
-          evType === 'response.reasoning_summary_text.done'
-        ) {
-          if (reasoningOpen) {
-            reasoningOpen = false
-            flushReasoningSpan()
-            params.emit({
-              requestId: params.requestId,
-              sessionId: params.sessionId,
-              itemId: params.itemId,
-              type: 'reasoning_done'
-            })
-          }
-        } else if (evType === 'response.output_item.done') {
-          const item = ev.item as Record<string, unknown> | undefined
-          if (item?.type === 'reasoning' && reasoningOpen) {
-            reasoningOpen = false
-            flushReasoningSpan()
-            params.emit({
-              requestId: params.requestId,
-              sessionId: params.sessionId,
-              itemId: params.itemId,
-              type: 'reasoning_done'
-            })
-          } else if (item?.type === 'function_call') {
-            const itemIdKey = String(item.id || item.call_id || '')
-            const cached = fnCallByItemId.get(itemIdKey)
-            completedFnCalls.push({
-              call_id: String(item.call_id || cached?.call_id || itemIdKey),
-              name: String(item.name || cached?.name || ''),
-              arguments: String(item.arguments || cached?.arguments || '{}')
-            })
-          } else if (item?.type === 'image_generation_call' && typeof item.result === 'string') {
-            const saved = saveBase64Image(item.result, params.generatedDir, 'resp_img')
-            const imgEntry: GeneratedImageItem = {
-              id: `img_${Date.now()}_${inlineImages.length}`,
-              path: saved,
-              revisedPrompt: item.revised_prompt ? String(item.revised_prompt) : undefined
-            }
-            inlineImages.push(imgEntry)
-            params.emit({
-              requestId: params.requestId,
-              sessionId: params.sessionId,
-              itemId: params.itemId,
-              type: 'inline_image',
-              imagePath: saved,
-              revisedPrompt: imgEntry.revisedPrompt
-            })
-          }
-        } else if (evType === 'response.output_text.delta' || evType === 'response.text.delta') {
-          if (reasoningOpen) {
-            reasoningOpen = false
-            flushReasoningSpan()
-            params.emit({
-              requestId: params.requestId,
-              sessionId: params.sessionId,
-              itemId: params.itemId,
-              type: 'reasoning_done'
-            })
-          }
-          const delta = String(ev.delta || '')
-          if (delta) {
-            const now = Date.now()
-            if (outputSpanStart === null) outputSpanStart = now
-            if (outputActiveCursor === null) outputActiveCursor = now
-            fullText += delta
-            outputSpanText += delta
-            params.emit({
-              requestId: params.requestId,
-              sessionId: params.sessionId,
-              itemId: params.itemId,
-              type: 'text_delta',
-              delta
-            })
-          }
-        } else if (evType === 'response.completed') {
-          const resp = (ev.response || {}) as Record<string, unknown>
-          if (resp.id) responseId = String(resp.id)
-          const u = (resp.usage || {}) as Record<string, unknown>
-          const outDetails = (u.output_tokens_details || {}) as Record<string, unknown>
-          totalInputTokens = Math.max(totalInputTokens, Number(u.input_tokens || 0))
-          totalOutputTokens += Number(u.output_tokens || 0)
-          totalReasoningTokens += Number(outDetails.reasoning_tokens || 0)
-        } else if (evType === 'response.failed' || evType === 'error') {
-          const errObj = (ev.error ||
-            (ev.response as Record<string, unknown> | undefined)?.error ||
-            {}) as Record<string, unknown>
-          throw new Error(String(errObj.message || 'OpenAI Responses stream failed'))
-        }
-      }
-
-      if (params.signal.aborted) {
-        throw new DOMException('Aborted', 'AbortError')
-      }
-    } catch (err) {
-      flushReasoningSpan(false)
-      flushOutputSpan(false)
-      const partial = emitStepUsage()
-      ;(err as Error & { partialUsage?: TokenUsageInfo }).partialUsage = partial
-      throw err
-    }
-
-    if (reasoningOpen) {
-      flushReasoningSpan(false)
-      params.emit({
-        requestId: params.requestId,
-        sessionId: params.sessionId,
-        itemId: params.itemId,
-        type: 'reasoning_done'
-      })
-    }
-    flushOutputSpan(false)
-    emitStepUsage()
-
-    // If no function calls or no tool executor, we're done!
-    if (completedFnCalls.length === 0 || !params.executeTool) {
-      break
-    }
-
-    // Execute every safe tool call and feed function_call + function_call_output into next round
-    for (const fc of completedFnCalls) {
-      const toolOut = await params.executeTool(fc.call_id, fc.name, fc.arguments)
-      inputMessages.push({
-        type: 'function_call',
-        call_id: fc.call_id,
-        name: fc.name,
-        arguments: fc.arguments
-      })
-      inputMessages.push({
-        type: 'function_call_output',
-        call_id: fc.call_id,
-        output: JSON.stringify(toolOut.payload)
-      })
-    }
-
-    // Separate assistant prose between tool rounds cleanly if text was already streamed
-    if (fullText.length > 0 && !fullText.endsWith('\n')) {
-      fullText += '\n\n'
-      params.emit({
-        requestId: params.requestId,
-        sessionId: params.sessionId,
-        itemId: params.itemId,
-        type: 'text_delta',
-        delta: '\n\n'
-      })
-    }
-  }
-
-  const usage = buildCurrentUsage()
-
-  return {
-    text: fullText,
-    reasoning: fullReasoning,
-    responseId,
-    usage,
-    inlineImages
-  }
 }
 
 async function executeChatCompletionsStream(
@@ -1087,7 +715,6 @@ async function executeChatCompletionsStream(
   const mode: ControlMode = params.controlMode || 'read_only'
   const basePrompt = params.systemPromptOverride || ART_SYSTEM_PROMPT
   const systemText = `${basePrompt}\n\n${UNTRUSTED_CONTENT_SYSTEM_RULE}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
-  const traceAgentId = params.agentId || params.sessionId
 
   const messages: Array<Record<string, unknown>> = [{ role: 'system', content: systemText }]
 
@@ -1155,323 +782,22 @@ async function executeChatCompletionsStream(
     mcpTools: params.mcpTools
   })
 
-  params.emit({
-    requestId: params.requestId,
-    sessionId: params.sessionId,
-    itemId: params.itemId,
-    type: 'start'
+  const requestFields: Record<string, unknown> = { stream_options: { include_usage: true } }
+  if (profile.maxOutputTokens > 0) requestFields.max_completion_tokens = profile.maxOutputTokens
+  if (profile.supportsReasoning && effectiveEffort && effectiveEffort !== 'off') {
+    requestFields.reasoning_effort = effectiveEffort
+  }
+  return runTextTurn({
+    ...params,
+    protocol: 'chat_completions',
+    initialInput: messages,
+    requestFields,
+    tools,
+    fallbackInputTokens: estimateTimelineTokens(prunedHistory),
+    maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
+    request: (body, _requestId, consume) =>
+      fetchTextStream(baseUrl + '/chat/completions', apiKey, params.signal, body, consume)
   })
-
-  const fallbackInputTokens = estimateTimelineTokens(prunedHistory)
-  let fullText = ''
-  let fullReasoning = ''
-  let totalInputTokens = 0
-  let totalOutputTokens = 0
-  let totalReasoningTokens = 0
-  let activeOutputDurationMs = 0
-
-  const buildCurrentUsage = (): TokenUsageInfo =>
-    computeStepUsageMetrics({
-      serverInputTokens: totalInputTokens,
-      fallbackInputTokens,
-      serverOutputTokens: totalOutputTokens,
-      serverReasoningTokens: totalReasoningTokens,
-      fullReasoningChars: fullReasoning.length,
-      fullTextChars: fullText.length,
-      activeOutputDurationMs
-    })
-
-  const emitStepUsage = (): TokenUsageInfo => {
-    const u = buildCurrentUsage()
-    params.emit({
-      requestId: params.requestId,
-      sessionId: params.sessionId,
-      itemId: params.itemId,
-      type: 'usage',
-      usage: u,
-      tokensPerSecond: u.tokensPerSecond
-    })
-    return u
-  }
-
-  const MAX_TOOL_ROUNDS = 10
-
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const body: Record<string, unknown> = {
-      model: params.model,
-      messages,
-      stream: true,
-      stream_options: { include_usage: true }
-    }
-    if (tools.length > 0) {
-      body.tools = tools
-    }
-    if (profile.maxOutputTokens > 0) {
-      body.max_completion_tokens = profile.maxOutputTokens
-    }
-    if (profile.supportsReasoning && effectiveEffort && effectiveEffort !== 'off') {
-      body.reasoning_effort = effectiveEffort
-    }
-
-    let res: Response
-    try {
-      res = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(body),
-        signal: params.signal
-      })
-
-      if (!res.ok) {
-        throw new Error(await parseErrorResponse(res))
-      }
-      if (!res.body) {
-        throw new Error('Empty streaming response body')
-      }
-    } catch (err) {
-      if (fullReasoning.length > 0 || fullText.length > 0 || totalOutputTokens > 0) {
-        const partial = emitStepUsage()
-        ;(err as Error & { partialUsage?: TokenUsageInfo }).partialUsage = partial
-      }
-      throw err
-    }
-
-    let reasoningOpen = false
-    let reasoningSpanStart: number | null = null
-    let reasoningActiveCursor: number | null = null
-    let reasoningSpanText = ''
-    let reasoningStepChars = 0
-    let outputSpanStart: number | null = null
-    let outputActiveCursor: number | null = null
-    let outputSpanText = ''
-
-    const flushReasoningSpan = (emitUsageNow = true) => {
-      const now = Date.now()
-      if (reasoningActiveCursor !== null) {
-        activeOutputDurationMs += Math.max(1, now - reasoningActiveCursor)
-        reasoningActiveCursor = null
-      }
-      if (reasoningSpanStart !== null) {
-        params.onTrace?.({
-          id: `tr_thk_${now}_${Math.random().toString(36).slice(2, 5)}`,
-          kind: 'span',
-          agentId: traceAgentId,
-          phase: 'thinking',
-          startAt: reasoningSpanStart,
-          endAt: Math.max(reasoningSpanStart + 50, now),
-          label: `Thinking (${params.model})`,
-          detail: reasoningSpanText.trim().slice(0, 16_000) || undefined
-        })
-        reasoningSpanStart = null
-        reasoningSpanText = ''
-        reasoningStepChars = 0
-        if (emitUsageNow) emitStepUsage()
-      }
-    }
-    const flushOutputSpan = (emitUsageNow = true) => {
-      const now = Date.now()
-      if (outputActiveCursor !== null) {
-        activeOutputDurationMs += Math.max(1, now - outputActiveCursor)
-        outputActiveCursor = null
-      }
-      if (outputSpanStart !== null) {
-        params.onTrace?.({
-          id: `tr_out_${now}_${Math.random().toString(36).slice(2, 5)}`,
-          kind: 'span',
-          agentId: traceAgentId,
-          phase: 'output',
-          startAt: outputSpanStart,
-          endAt: Math.max(outputSpanStart + 50, now),
-          label: `Output (${params.model})`,
-          detail: outputSpanText.trim().slice(0, 16_000) || undefined
-        })
-        outputSpanStart = null
-        outputSpanText = ''
-        if (emitUsageNow) emitStepUsage()
-      }
-    }
-    let roundText = ''
-    const toolCallsByIdx = new Map<
-      number,
-      { id: string; type: 'function'; function: { name: string; arguments: string } }
-    >()
-
-    try {
-      for await (const sse of iterateSseEvents(res.body, params.signal)) {
-        if (sse.data === '[DONE]') break
-        let chunk: Record<string, unknown>
-        try {
-          chunk = JSON.parse(sse.data)
-        } catch {
-          continue
-        }
-
-        const choices = (chunk.choices || []) as Array<Record<string, unknown>>
-        const delta = (choices[0]?.delta || {}) as Record<string, unknown>
-
-        const reasoningDelta = String(delta.reasoning_content || delta.reasoning || '')
-        if (reasoningDelta) {
-          if (!reasoningOpen) {
-            flushOutputSpan()
-            reasoningOpen = true
-            if (reasoningSpanStart === null) reasoningSpanStart = Date.now()
-            params.emit({
-              requestId: params.requestId,
-              sessionId: params.sessionId,
-              itemId: params.itemId,
-              type: 'reasoning_start'
-            })
-          }
-          const now = Date.now()
-          if (reasoningActiveCursor === null) reasoningActiveCursor = now
-          fullReasoning += reasoningDelta
-          reasoningSpanText += reasoningDelta
-          reasoningStepChars += reasoningDelta.length
-          params.emit({
-            requestId: params.requestId,
-            sessionId: params.sessionId,
-            itemId: params.itemId,
-            type: 'reasoning_delta',
-            delta: reasoningDelta
-          })
-          // Account context & output rate once per reasoning step (paragraph boundary)
-          if (reasoningDelta.includes('\n\n') && reasoningStepChars >= 60) {
-            activeOutputDurationMs += Math.max(1, now - reasoningActiveCursor)
-            reasoningActiveCursor = now
-            reasoningStepChars = 0
-            emitStepUsage()
-          }
-        }
-
-        const contentDelta = typeof delta.content === 'string' ? delta.content : ''
-        if (contentDelta) {
-          if (reasoningOpen) {
-            reasoningOpen = false
-            flushReasoningSpan()
-            params.emit({
-              requestId: params.requestId,
-              sessionId: params.sessionId,
-              itemId: params.itemId,
-              type: 'reasoning_done'
-            })
-          }
-          const now = Date.now()
-          if (outputSpanStart === null) outputSpanStart = now
-          if (outputActiveCursor === null) outputActiveCursor = now
-          roundText += contentDelta
-          fullText += contentDelta
-          outputSpanText += contentDelta
-          params.emit({
-            requestId: params.requestId,
-            sessionId: params.sessionId,
-            itemId: params.itemId,
-            type: 'text_delta',
-            delta: contentDelta
-          })
-        }
-
-        const deltaTools = delta.tool_calls as Array<Record<string, unknown>> | undefined
-        if (Array.isArray(deltaTools)) {
-          for (const tc of deltaTools) {
-            const idx = Number(tc.index ?? 0)
-            const fn = (tc.function || {}) as Record<string, unknown>
-            let existing = toolCallsByIdx.get(idx)
-            if (!existing) {
-              existing = {
-                id: String(tc.id || `call_${round}_${idx}`),
-                type: 'function',
-                function: {
-                  name: String(fn.name || ''),
-                  arguments: String(fn.arguments || '')
-                }
-              }
-              toolCallsByIdx.set(idx, existing)
-            } else {
-              if (tc.id) existing.id = String(tc.id)
-              if (fn.name) existing.function.name += String(fn.name)
-              if (fn.arguments) existing.function.arguments += String(fn.arguments)
-            }
-          }
-        }
-
-        if (chunk.usage && typeof chunk.usage === 'object') {
-          const u = chunk.usage as Record<string, unknown>
-          const compDetails = (u.completion_tokens_details || {}) as Record<string, unknown>
-          totalInputTokens = Math.max(totalInputTokens, Number(u.prompt_tokens || 0))
-          totalOutputTokens += Number(u.completion_tokens || 0)
-          totalReasoningTokens += Number(compDetails.reasoning_tokens || 0)
-        }
-      }
-
-      if (params.signal.aborted) {
-        throw new DOMException('Aborted', 'AbortError')
-      }
-    } catch (err) {
-      flushReasoningSpan(false)
-      flushOutputSpan(false)
-      const partial = emitStepUsage()
-      ;(err as Error & { partialUsage?: TokenUsageInfo }).partialUsage = partial
-      throw err
-    }
-
-    if (reasoningOpen) {
-      flushReasoningSpan(false)
-      params.emit({
-        requestId: params.requestId,
-        sessionId: params.sessionId,
-        itemId: params.itemId,
-        type: 'reasoning_done'
-      })
-    }
-    flushOutputSpan(false)
-    emitStepUsage()
-
-    const completedToolCalls = Array.from(toolCallsByIdx.entries())
-      .sort((a, b) => a[0] - b[0])
-      .map(([, v]) => v)
-
-    if (completedToolCalls.length === 0 || !params.executeTool) {
-      break
-    }
-
-    messages.push({
-      role: 'assistant',
-      content: roundText || null,
-      tool_calls: completedToolCalls
-    })
-
-    for (const tc of completedToolCalls) {
-      const toolOut = await params.executeTool(tc.id, tc.function.name, tc.function.arguments)
-      messages.push({
-        role: 'tool',
-        tool_call_id: tc.id,
-        content: JSON.stringify(toolOut.payload)
-      })
-    }
-
-    if (fullText.length > 0 && !fullText.endsWith('\n')) {
-      fullText += '\n\n'
-      params.emit({
-        requestId: params.requestId,
-        sessionId: params.sessionId,
-        itemId: params.itemId,
-        type: 'text_delta',
-        delta: '\n\n'
-      })
-    }
-  }
-
-  const usage = buildCurrentUsage()
-
-  return {
-    text: fullText,
-    reasoning: fullReasoning,
-    usage,
-    inlineImages: []
-  }
 }
 
 function saveBase64Image(

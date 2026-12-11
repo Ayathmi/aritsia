@@ -6,10 +6,11 @@ import os
 import re
 import shutil
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from security_limits import MAX_OFFICE_FILE_BYTES, validate_file_size, validate_zip_archive
+from security_limits import MAX_IMAGE_FILE_BYTES, MAX_OFFICE_FILE_BYTES, validate_file_size, validate_image_dimensions, validate_zip_archive
 
 EDITABLE_EXTENSIONS = {".docx", ".xlsx", ".pptx", ".pdf"}
 LEGACY_EXTENSIONS = {".doc", ".xls", ".ppt"}
@@ -19,7 +20,10 @@ RESERVED_FILE_STEMS = {"CON", "PRN", "AUX", "NUL", *(f"{kind}{i}" for kind in ("
 
 
 def _workspace(workspace_root):
-    root = Path(workspace_root).resolve(strict=True)
+    try:
+        root = Path(workspace_root).resolve(strict=True)
+    except FileNotFoundError:
+        raise ValueError("An existing workspace directory is required.") from None
     if not root.is_dir():
         raise ValueError("An existing workspace directory is required.")
     return root
@@ -107,28 +111,59 @@ def _copy_exclusive(source, target):
             raise
 
 
-def copy_office_working_document(workspace_root, source_path, convert_legacy=False):
-    root = _workspace(workspace_root)
-    source = Path(source_path)
-    suffix = _validate_document(source)
-    name = _safe_name(source.name, suffix)
+@contextmanager
+def _new_working_entry(root):
     directory = _inside_directory(root / WORKING_DIRECTORY, root)
     directory.mkdir(exist_ok=True)
     copy_id = uuid4().hex
     entry = _inside_directory(directory / copy_id, directory)
     entry.mkdir()
     try:
+        yield copy_id, entry
+    except BaseException:
+        shutil.rmtree(entry)
+        raise
+
+
+def copy_office_working_document(workspace_root, source_path, convert_legacy=False):
+    root = _workspace(workspace_root)
+    source = Path(source_path)
+    suffix = _validate_document(source)
+    name = _safe_name(source.name, suffix)
+    with _new_working_entry(root) as (copy_id, entry):
         target = _inside_directory(entry / name, entry)
         _copy_exclusive(source, target)
         if convert_legacy and suffix in LEGACY_EXTENSIONS:
             target = _convert_legacy_document(target)
-    except BaseException:
-        shutil.rmtree(entry)
-        raise
     return {
         **_copy_result(target, copy_id),
         "convertedFrom": suffix[1:] if target.suffix != suffix else None,
     }
+
+
+def create_office_working_document(workspace_root, file_format, name=None):
+    root = _workspace(workspace_root)
+    suffix = "." + file_format if isinstance(file_format, str) else ""
+    if suffix == ".docx":
+        from docx import Document
+        create = Document
+    elif suffix == ".xlsx":
+        from openpyxl import Workbook
+        create = Workbook
+    elif suffix == ".pptx":
+        from pptx import Presentation
+        create = Presentation
+    else:
+        raise ValueError("Create a DOCX, XLSX, or PPTX working copy.")
+    filename = _safe_name(name if name is not None else "Untitled", suffix)
+    with _new_working_entry(root) as (copy_id, entry):
+        target = _inside_directory(entry / filename, entry)
+        document = create()
+        document.save(target)
+        if hasattr(document, "close"):
+            document.close()
+        _validate_document(target)
+    return _copy_result(target, copy_id)
 
 
 def resolve_office_working_document(workspace_root, working_copy_id):
@@ -230,113 +265,6 @@ def _index(operation, key, length):
     return value - 1
 
 
-def _set_paragraph_text(paragraph, text):
-    if paragraph.runs:
-        paragraph.runs[0].text = text
-        for run in paragraph.runs[1:]:
-            run.text = ""
-    else:
-        paragraph.add_run(text)
-
-
-def _edit_word(source, dest, operations):
-    from docx import Document
-
-    document = Document(source)
-    for operation in operations:
-        action = operation.get("action")
-        if action == "append_paragraph":
-            text = _text(operation, "text")
-            if "style" in operation:
-                document.add_paragraph(text, style=_text(operation, "style", nonempty=True))
-            else:
-                document.add_paragraph(text)
-        elif action == "set_paragraph":
-            # Keep indexes aligned with the nonempty paragraphs returned by Office inspection.
-            paragraphs = [paragraph for paragraph in document.paragraphs if paragraph.text.strip()]
-            paragraph = paragraphs[_index(operation, "paragraph", len(paragraphs))]
-            _set_paragraph_text(paragraph, _text(operation, "text"))
-        elif action == "set_table_cell":
-            table = document.tables[_index(operation, "table", len(document.tables))]
-            row = table.rows[_index(operation, "row", len(table.rows))]
-            cell = row.cells[_index(operation, "column", len(row.cells))]
-            cell.text = _text(operation, "text")
-        else:
-            raise ValueError("Unknown Word operation.")
-    document.save(dest)
-
-
-def _edit_excel(source, dest, operations):
-    from openpyxl import load_workbook
-    from openpyxl.utils.cell import coordinate_from_string, column_index_from_string
-
-    workbook = load_workbook(source, keep_links=False)
-    try:
-        for operation in operations:
-            action = operation.get("action")
-            if action == "add_sheet":
-                sheet_name = _text(operation, "sheet", nonempty=True)
-                if len(sheet_name) > 31 or sheet_name in workbook.sheetnames:
-                    raise ValueError("Choose a unique sheet name of up to 31 characters.")
-                workbook.create_sheet(sheet_name)
-                continue
-            if action not in {"set_cell", "set_formula", "clear_cell"}:
-                raise ValueError("Unknown Excel operation.")
-            sheet = workbook[_text(operation, "sheet", nonempty=True)]
-            coordinate = _text(operation, "cell", nonempty=True)
-            col_letter, row = coordinate_from_string(coordinate)
-            column = column_index_from_string(col_letter)
-            if column > 16384 or row > 1048576:
-                raise ValueError("The Excel cell address is outside the worksheet bounds.")
-            cell = sheet.cell(row=row, column=column)
-            if action == "clear_cell":
-                cell.value = None
-            elif action == "set_formula":
-                formula = _text(operation, "formula", nonempty=True)
-                if not formula.startswith("=") or re.search(r"[\[\]|]|\b(?:WEBSERVICE|RTD|HYPERLINK)\s*\(", formula, re.I):
-                    raise ValueError("Formulas must start with '=' and reference only local workbook data.")
-                cell.value = formula
-            else:
-                value = operation.get("value")
-                if value is not None and not isinstance(value, (str, bool, int, float)):
-                    raise ValueError("An Excel cell value must be text, a number, boolean or null.")
-                if isinstance(value, str):
-                    value = _text(operation, "value")
-                cell.value = value
-                if cell.data_type == "f":
-                    cell.data_type = "s"
-        workbook.save(dest)
-    finally:
-        workbook.close()
-
-
-def _edit_powerpoint(source, dest, operations):
-    from pptx import Presentation
-
-    document = Presentation(source)
-    for operation in operations:
-        action = operation.get("action")
-        if action == "append_slide":
-            slide = document.slides.add_slide(document.slide_layouts[1])
-            slide.shapes.title.text = _text(operation, "title")
-            slide.placeholders[1].text = _text(operation, "text")
-        elif action == "set_shape_text":
-            slide = document.slides[_index(operation, "slide", len(document.slides))]
-            shape = slide.shapes[_index(operation, "shape", len(slide.shapes))]
-            if not shape.has_text_frame:
-                raise ValueError("The selected slide shape does not have a text frame.")
-            shape.text_frame.text = _text(operation, "text")
-        elif action == "set_notes":
-            slide = document.slides[_index(operation, "slide", len(document.slides))]
-            notes = slide.notes_slide.notes_text_frame
-            if notes is None:
-                raise ValueError("The slide has no notes text frame.")
-            notes.text = _text(operation, "text")
-        else:
-            raise ValueError("Unknown PowerPoint operation.")
-    document.save(dest)
-
-
 def _edit_pdf(source, dest, operations):
     from pypdf import PdfReader, PdfWriter
     from pypdf.annotations import FreeText
@@ -382,23 +310,76 @@ def _edit_pdf(source, dest, operations):
             writer.write(handle)
 
 
-def edit_office_working_document(workspace_root, working_copy_id, operations):
+def _ooxml_handlers(suffix):
+    if suffix == ".docx":
+        from office_edit_word import edit_word, read_word
+        return edit_word, read_word
+    if suffix == ".xlsx":
+        from office_edit_excel import edit_excel, read_excel
+        return edit_excel, read_excel
+    if suffix == ".pptx":
+        from office_edit_powerpoint import edit_powerpoint, read_powerpoint
+        return edit_powerpoint, read_powerpoint
+    raise ValueError("Select a DOCX, XLSX, or PPTX file. Copy and convert a legacy Office file first.")
+
+
+def read_office_structure(file_path, selector=None, limit=30):
+    source = Path(file_path)
+    suffix = _validate_document(source)
+    if selector is not None and not isinstance(selector, dict):
+        raise ValueError("Supply a structured-read selector object.")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("A structured read can return between 1 and 100 items.")
+    _, read = _ooxml_handlers(suffix)
+    return read(source, selector if selector is not None else {}, limit)
+
+
+def _prepare_images(sources, directory):
+    from PIL import Image, ImageOps
+
+    normalized = {}
+    if not isinstance(sources, dict) or len(sources) > 16:
+        raise ValueError("An Office edit batch can embed up to 16 distinct image attachments.")
+    for index, (key, raw) in enumerate(sources.items()):
+        path = Path(raw)
+        if not path.is_absolute() or not path.is_file() or path.is_symlink():
+            raise ValueError("An Office image attachment was not found.")
+        validate_file_size(str(path), MAX_IMAGE_FILE_BYTES, "Office image attachment")
+        output = directory / f"{index}.png"
+        with Image.open(path) as image:
+            validate_image_dimensions(image.width, image.height)
+            if image.width * image.height > 32_000_000:
+                raise ValueError("Office image attachments are limited to 32 megapixels.")
+            image = ImageOps.exif_transpose(image)
+            image.thumbnail((4096, 4096))
+            image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB").save(output)
+        normalized[key] = str(output)
+    return normalized
+
+
+def edit_office_working_document(workspace_root, working_copy_id, operations, image_sources=None):
     source = _working_copy(workspace_root, working_copy_id)
-    edit = {
-        ".docx": _edit_word, ".xlsx": _edit_excel, ".pptx": _edit_powerpoint, ".pdf": _edit_pdf
-    }.get(source.suffix.lower())
-    if not edit:
-        raise ValueError("Copy this legacy document again with convert_legacy enabled to edit it.")
+    suffix = source.suffix.lower()
     if not isinstance(operations, list) or not 1 <= len(operations) <= 100:
         raise ValueError("Supply between 1 and 100 Office edit operations.")
-    if not all(isinstance(operation, dict) for operation in operations):
-        raise ValueError("Each Office edit operation must be an object.")
+    if not all(isinstance(operation, dict) and isinstance(operation.get("action"), str) for operation in operations):
+        raise ValueError("Each Office edit operation must have an action.")
     with tempfile.NamedTemporaryFile(dir=source.parent, suffix=".tmp", delete=False) as temp:
         dest = Path(temp.name)
     try:
         before = source.stat()
-        edit(source, dest, operations)
+        if suffix == ".pdf":
+            _edit_pdf(source, dest, operations)
+        else:
+            edit, _ = _ooxml_handlers(suffix)
+            if image_sources:
+                with tempfile.TemporaryDirectory(dir=source.parent) as assets:
+                    edit(source, dest, operations, _prepare_images(image_sources, Path(assets)))
+            else:
+                edit(source, dest, operations, {})
         validate_file_size(str(dest), MAX_OFFICE_FILE_BYTES, "Edited Office document")
+        if suffix != ".pdf":
+            validate_zip_archive(str(dest))
         after = source.stat()
         if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
             raise ValueError("The working copy changed during this operation. Inspect it and try again.")

@@ -58,6 +58,8 @@ METHODS: Dict[str, Callable[..., Any]] = {
     "render_office_screenshots": office_engine.render_office_screenshots,
     "create_sample_office_docs": office_engine.create_sample_office_docs,
     "copy_office_working_document": office_edit.copy_office_working_document,
+    "create_office_working_document": office_edit.create_office_working_document,
+    "read_office_structure": office_edit.read_office_structure,
     "resolve_office_working_document": office_edit.resolve_office_working_document,
     "resolve_workspace_office_document": office_edit.resolve_workspace_office_document,
     "edit_office_working_document": office_edit.edit_office_working_document,

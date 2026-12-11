@@ -109,6 +109,22 @@ class AritsiaNativeBridge(
         }
     }
 
+    private fun ensureWorkspaceDirectory(path: String) {
+        val requested = File(path)
+        val workspaceRoot = File(storageRoot.canonicalFile, "workspaces")
+        val directory = File(workspaceRoot, requested.name)
+        require(
+            requested.isAbsolute && requested.name.isNotBlank() && requested.name !in setOf(".", "..") &&
+                workspaceRoot.canonicalFile == workspaceRoot &&
+                requested.parentFile?.canonicalFile == workspaceRoot &&
+                requested.canonicalFile == directory
+        ) { "Choose a folder inside Aritsia's Android workspaces." }
+        if (!directory.isDirectory) directory.mkdirs()
+        check(directory.isDirectory) {
+            "Aritsia could not create the workspace folder."
+        }
+    }
+
     private suspend fun dispatch(method: String, params: JSONObject): Any? {
         return when (method) {
             "env.getInfo" -> {
@@ -126,6 +142,11 @@ class AritsiaNativeBridge(
             }
 
             // --- File System ---
+            "workspace.ensureDirectory" -> {
+                ensureWorkspaceDirectory(params.getString("path"))
+                true
+            }
+
             "fs.exists" -> {
                 val p = params.optString("path")
                 p.isNotBlank() && File(p).exists()
