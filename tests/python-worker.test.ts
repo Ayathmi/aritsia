@@ -219,8 +219,13 @@ describe('Bundled offline Python JSON-RPC worker', () => {
   })
 
   it('copies a newly generated image and reuses the workspace file for image and Office edits on Android', async () => {
-    const storageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-android-image-workflow-'))
+    const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-android-image-workflow-'))
+    const storageRoot = path.join(fixtureRoot, 'android-data')
     try {
+      const backingDir = path.join(fixtureRoot, 'data')
+      fs.mkdirSync(backingDir)
+      // Exercise a workspace path alias even when the host temp directory is canonical.
+      fs.symlinkSync(backingDir, storageRoot, process.platform === 'win32' ? 'junction' : 'dir')
       fs.writeFileSync(path.join(storageRoot, 'config.json'), JSON.stringify({
         enableOfficeTools: true, enableSystemNotifications: false,
         dryRunHighRiskTools: false, twoPhaseWorkspaceWrites: false
@@ -233,35 +238,36 @@ describe('Bundled offline Python JSON-RPC worker', () => {
       const savedPath = path.join(workspace.primaryFolder, 'poster.png')
       fs.mkdirSync(path.dirname(generatedPath), { recursive: true })
       fs.writeFileSync(generatedPath, png)
-      vi.mocked(runImageGenerationNativeWithRetry)
+      const generateImage = vi.mocked(runImageGenerationNativeWithRetry)
+      generateImage
         .mockResolvedValueOnce([{ id: 'img_poster', path: generatedPath }])
-        .mockImplementationOnce(async ({ params }) => {
-          expect(params.attachments).toEqual([expect.objectContaining({ path: savedPath, mimeType: 'image/png' })])
-          return [{ id: 'img_revised', path: generatedPath }]
-        })
+        .mockResolvedValueOnce([{ id: 'img_revised', path: generatedPath }])
       vi.mocked(runTextStreamNativeWithRetry).mockImplementationOnce(async ({ executeTool }) => {
         if (!executeTool) throw new Error('Agent tools were not available')
-        const call = (tool: string, args: Record<string, unknown>) => executeTool(tool, tool, JSON.stringify(args))
+        const call = async (tool: string, args: Record<string, unknown>) => {
+          const result = await executeTool(tool, tool, JSON.stringify(args))
+          if (!result.ok) throw new Error(`${tool}: ${result.payload.error || result.summary}`)
+          return result.payload
+        }
         const generated = await call('generate_image', { prompt: 'A game poster' })
-        expect(generated.payload.images).toEqual([expect.objectContaining({ image_id: 'img_poster' })])
+        expect(generated.images).toEqual([expect.objectContaining({ image_id: 'img_poster' })])
         const copy = await call('copy_generated_image_to_workspace', { image_id: 'img_poster', output_name: 'poster' })
-        expect(copy.payload).toMatchObject({ ok: true, relativePath: 'poster.png' })
+        expect(copy.relativePath).toBe('poster.png')
         expect(fs.readFileSync(savedPath)).toEqual(png)
 
         for (const format of ['docx', 'pptx']) {
           const doc = await call('create_office_document', { format })
-          expect(doc.ok).toBe(true)
           const operations = format === 'docx'
-            ? [{ action: 'insert_image', workspace_image: copy.payload.relativePath }]
+            ? [{ action: 'insert_image', workspace_image: copy.relativePath }]
             : [{ action: 'append_slide', layout: 7 }, {
                 action: 'add_image', slide: 1, image_id: 'img_poster', left_pt: 12, top_pt: 12, width_pt: 120
               }]
-          const edited = await call('edit_office_document', { working_copy_id: doc.payload.workingCopyId, operations })
-          if (!edited.ok) throw new Error(`${format} image edit: ${edited.payload.error}`)
-          const officeBytes = fs.readFileSync(path.join(workspace.primaryFolder, String(doc.payload.relativePath)))
+          await call('edit_office_document', { working_copy_id: doc.workingCopyId, operations })
+          const officeBytes = fs.readFileSync(path.join(workspace.primaryFolder, String(doc.relativePath)))
           expect(officeBytes.includes(`${format === 'docx' ? 'word' : 'ppt'}/media/image1.png`)).toBe(true)
         }
-        expect((await call('generate_image', { prompt: 'Change the palette', workspace_image_files: [copy.payload.relativePath] })).ok).toBe(true)
+        const revised = await call('generate_image', { prompt: 'Change the palette', workspace_image_files: [copy.relativePath] })
+        expect(revised.images).toEqual([expect.objectContaining({ image_id: 'img_revised' })])
         return {
           text: 'Done', reasoning: '', inlineImages: [],
           usage: { inputTokens: 1, outputTokens: 1, reasoningTokens: 0, totalTokens: 2 }
@@ -272,10 +278,14 @@ describe('Bundled offline Python JSON-RPC worker', () => {
         model: 'test-text-model', imageModel: 'test-image-model', controlMode: 'auto_generate',
         history: [{ id: 'request-message', role: 'user', mode: 'text', createdAt: 1, content: 'Generate a poster' }]
       })).toEqual({ ok: true })
+      const editAttachments = generateImage.mock.lastCall?.[0].params.attachments
+      expect(editAttachments?.map(({ path: filePath, mimeType }) => ({
+        path: fs.realpathSync.native(filePath), mimeType
+      }))).toEqual([{ path: fs.realpathSync.native(savedPath), mimeType: 'image/png' }])
       expect(fs.readFileSync(generatedPath)).toEqual(png)
     } finally {
       vi.unstubAllGlobals()
-      fs.rmSync(storageRoot, { recursive: true, force: true })
+      fs.rmSync(fixtureRoot, { recursive: true, force: true })
     }
   })
 
