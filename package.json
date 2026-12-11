@@ -1,6 +1,6 @@
 {
   "name": "aritsia",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "description": "Aritsia - AI-Assisted Game Art Client",
   "main": "./out/main/index.js",
   "author": "Aritsia Art Dev Club",

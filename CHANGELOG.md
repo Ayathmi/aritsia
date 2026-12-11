@@ -2,6 +2,10 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.14
+
+- Fix the generated-image reuse test on Windows and macOS by comparing resolved file paths when the workspace is accessed through a directory alias.
+
 ## v1.0.13
 
 - Expand Office Agent editing with blank working copies, structured reads, and format-specific tools for DOCX, XLSX, and PPTX.
