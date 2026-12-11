@@ -23,6 +23,7 @@ import {
   onTextPhaseTransition,
   type TimelineQueueState
 } from '@shared/timelineQueue'
+import { isAndroidPhoneLayout } from '../utils/android-layout'
 
 export type MainViewMode = 'workspace' | 'stats' | 'settings' | 'trace' | 'workflow_editor'
 
@@ -88,7 +89,7 @@ interface AppState {
 
   // Actions
   bootstrap: () => Promise<void>
-  updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>
+  updateSettings: (patch: Partial<AppSettings>, options?: { verifySecrets?: boolean }) => Promise<AppSettings>
   setLocale: (locale: Locale) => Promise<void>
   migrateStorage: (newRoot: string) => Promise<AppSettings>
   refreshPythonStatus: () => Promise<void>
@@ -113,7 +114,7 @@ interface AppState {
   createSession: (kind?: 'flow' | 'chat', workspaceId?: string) => Promise<Session | null>
   selectSession: (sessionId: string) => void
   renameSession: (sessionId: string, newTitle: string) => Promise<void>
-  forkSessionAtItem: (sessionId: string, itemId: string) => Promise<Session | null>
+  forkSessionAtItem: (sessionId: string, itemId: string, agentId?: string) => Promise<Session | null>
   deleteSession: (sessionId: string) => Promise<void>
   switchSessionWorkspaceIfUnstarted: (sessionId: string, newWorkspaceId: string) => Promise<void>
   setSessionModels: (
@@ -445,8 +446,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
   },
 
-  updateSettings: async (patch) => {
-    const updated = await window.aritsia.settings.update(patch)
+  updateSettings: async (patch, options) => {
+    const updated = await window.aritsia.settings.update(patch, options)
     set({ settings: updated })
     return updated
   },
@@ -721,11 +722,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       mainView: st.previousMainView || 'workspace'
     })),
 
-  openWorkflowEditor: (workflowId = null) =>
+  openWorkflowEditor: (workflowId = null) => {
+    if (isAndroidPhoneLayout()) return
     set({
       mainView: 'workflow_editor',
       editingWorkflowId: workflowId
-    }),
+    })
+  },
 
   closeWorkflowEditor: () =>
     set({
@@ -733,28 +736,32 @@ export const useAppStore = create<AppState>((set, get) => ({
       editingWorkflowId: null
     }),
 
-  forkSessionAtItem: async (sessionId, itemId) => {
+  forkSessionAtItem: async (sessionId, itemId, agentId) => {
     const st = get()
     const source = st.sessions.find((s) => s.id === sessionId)
     if (!source) return null
-    const cutIdx = source.items.findIndex((it) => it.id === itemId)
-    const slicedItems = cutIdx >= 0 ? structuredClone(source.items.slice(0, cutIdx + 1)) : structuredClone(source.items)
+    const agent = agentId ? source.subAgents?.find((sub) => sub.id === agentId) : undefined
+    if (agentId && !agent) return null
+    const items = agent?.items ?? source.items
+    const cutIdx = items.findIndex((it) => it.id === itemId)
+    if (cutIdx < 0) return null
+    const slicedItems = structuredClone(items.slice(0, cutIdx + 1))
     const locale = st.settings?.locale ?? 'zh_CN'
-    const forkTitle = `${source.title} (Fork)`
+    const forkTitle = `${agent?.title ?? source.title} (Fork)`
     const created = await window.aritsia.session.create({
       workspaceId: source.workspaceId,
-      kind: source.kind,
+      kind: agent ? 'chat' : source.kind,
       title: forkTitle
     })
     const forked: Session = {
       ...created,
       started: slicedItems.length > 0,
-      selectedTextProviderId: source.selectedTextProviderId,
-      selectedTextModel: source.selectedTextModel,
-      selectedImageProviderId: source.selectedImageProviderId,
-      selectedImageModel: source.selectedImageModel,
-      selectedReasoningEffort: source.selectedReasoningEffort,
-      controlMode: source.controlMode,
+      selectedTextProviderId: agent?.selectedTextProviderId ?? source.selectedTextProviderId,
+      selectedTextModel: agent?.selectedTextModel ?? source.selectedTextModel,
+      selectedImageProviderId: agent?.selectedImageProviderId ?? source.selectedImageProviderId,
+      selectedImageModel: agent?.selectedImageModel ?? source.selectedImageModel,
+      selectedReasoningEffort: agent?.selectedReasoningEffort ?? source.selectedReasoningEffort,
+      controlMode: agent ? 'read_only' : source.controlMode,
       primaryPsdPath: source.primaryPsdPath,
       originalSourceAttachments: source.originalSourceAttachments
         ? structuredClone(source.originalSourceAttachments)
@@ -762,7 +769,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       items: slicedItems,
       updatedAt: Date.now()
     }
-    const saved = await window.aritsia.session.save(forked)
+    const saved = await window.aritsia.session.save(recoverInterruptedSession(forked).session)
     set((prev) => ({
       sessions: [saved, ...prev.sessions.filter((s) => s.id !== saved.id)],
       activeSessionId: saved.id,
@@ -1020,6 +1027,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const activeSub = activeSubId
       ? (session.subAgents || []).find((sub) => sub.id === activeSubId) || null
       : null
+    if (get().activeTextTasks[activeSub?.id ?? session.id] || activeSub?.status === 'running') return
 
     // Item #8: Instant SubAgents are strictly model-only and cannot receive direct user messages
     if (activeSub && activeSub.mode === 'instant') {
@@ -1185,6 +1193,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!created) return
       session = created
     }
+    if (get().activeImageTasks[session.id]) return
 
     const promptText = (override?.prompt ?? st.composerPrompt).trim()
     const attachments = override?.attachments ?? st.composerAttachments
@@ -1394,6 +1403,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
+    const activeTask = st.activeTextTasks[taskKey]
+    if (activeTask) {
+      if (activeTask.requestId !== ev.requestId || activeTask.itemId !== ev.itemId) return
+    } else if (
+      !isSubEvent ||
+      !session.subAgents?.some((sub) => sub.id === ev.agentId && sub.items.some(
+        (item) => item.id === ev.itemId && item.isStreaming
+      ))
+    ) {
+      return
+    }
+
     // Auto context compaction checkpoint (Item #19)
     if (ev.type === 'compaction_done' && ev.compaction) {
       const cmp = ev.compaction
@@ -1561,8 +1582,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (ev.type === 'fill_image_prompt' && ev.filledPrompt) {
       // Tier 1 ("帮我填写"): Switch composer to Image Mode & fill pure prompt WITHOUT sending!
       const fp = ev.filledPrompt
-      const isViewingSession = st.activeSessionId === ev.sessionId
-      if (isViewingSession) {
+      const isViewingAgent = st.activeSessionId === ev.sessionId &&
+        (st.activeAgentBySession[ev.sessionId] || null) === (isSubEvent ? ev.agentId : null)
+      if (isViewingAgent) {
         // Carry over latest user attachments into composer if none currently staged
         let nextAttachments = st.composerAttachments
         if (nextAttachments.length === 0 && fp.attachmentPaths && fp.attachmentPaths.length > 0) {
@@ -1641,14 +1663,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         imageItem
       )
 
-      const updatedSess: Session = {
-        ...session,
-        items: nextItems.map((it) =>
+      const updatedSess = updateItemsForAgent({ ...session, items: nextItems }, ev.agentId, (items) =>
+        items.map((it) =>
           it.id === ev.itemId
             ? { ...it, partialImagePath: undefined, partialImageIndex: undefined }
             : it
         )
-      }
+      )
       set((prev) => ({
         sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? updatedSess : s)),
         timelineQueues: {
@@ -1665,19 +1686,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (ev.type === 'partial_image' && ev.imagePath) {
-      const updatedItems = session.items.map((it) =>
-        it.id === ev.itemId
-          ? {
-              ...it,
-              partialImagePath: ev.imagePath,
-              partialImageIndex: ev.partialIndex ?? (it.partialImageIndex || 0) + 1
-            }
-          : it
+      const updatedSession = updateItemsForAgent(session, ev.agentId, (items) =>
+        items.map((it) =>
+          it.id === ev.itemId
+            ? {
+                ...it,
+                partialImagePath: ev.imagePath,
+                partialImageIndex: ev.partialIndex ?? (it.partialImageIndex || 0) + 1
+              }
+            : it
+        )
       )
       set((prev) => ({
-        sessions: prev.sessions.map((s) =>
-          s.id === ev.sessionId ? { ...s, items: updatedItems } : s
-        )
+        sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? updatedSession : s))
       }))
       return
     }
@@ -1688,39 +1709,39 @@ export const useAppStore = create<AppState>((set, get) => ({
         path: ev.imagePath,
         revisedPrompt: ev.revisedPrompt
       }
-      const updatedItems = session.items.map((it) =>
-        it.id === ev.itemId
-          ? {
-              ...it,
-              partialImagePath: undefined,
-              partialImageIndex: undefined,
-              images: [...(it.images || []), inlineImg]
-            }
-          : it
+      const updatedSession = updateItemsForAgent(session, ev.agentId, (items) =>
+        items.map((it) =>
+          it.id === ev.itemId
+            ? {
+                ...it,
+                partialImagePath: undefined,
+                partialImageIndex: undefined,
+                images: [...(it.images || []), inlineImg]
+              }
+            : it
+        )
       )
       set((prev) => ({
-        sessions: prev.sessions.map((s) =>
-          s.id === ev.sessionId ? { ...s, items: updatedItems } : s
-        )
+        sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? updatedSession : s))
       }))
       return
     }
 
     if (ev.type === 'retry') {
-      const updatedItems = session.items.map((it) =>
-        it.id === ev.itemId
-          ? { ...it, retryAttempt: ev.retryAttempt, retryDelayMs: ev.retryDelayMs, error: ev.error }
-          : it
+      const updatedSession = updateItemsForAgent(session, ev.agentId, (items) =>
+        items.map((it) =>
+          it.id === ev.itemId
+            ? { ...it, retryAttempt: ev.retryAttempt, retryDelayMs: ev.retryDelayMs, error: ev.error }
+            : it
+        )
       )
       set((prev) => ({
-        sessions: prev.sessions.map((s) =>
-          s.id === ev.sessionId ? { ...s, items: updatedItems } : s
-        ),
-        activeTextTasks: prev.activeTextTasks[ev.sessionId]
+        sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? updatedSession : s)),
+        activeTextTasks: activeTask
           ? {
               ...prev.activeTextTasks,
-              [ev.sessionId]: {
-                ...prev.activeTextTasks[ev.sessionId],
+              [taskKey]: {
+                ...activeTask,
                 retryAttempt: ev.retryAttempt,
                 retryDelayMs: ev.retryDelayMs
               }
@@ -1923,9 +1944,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const st = get()
     const session = st.sessions.find((s) => s.id === ev.sessionId)
     const activeTask = st.activeImageTasks[ev.sessionId]
-    if (!session) return
+    if (!session || activeTask?.requestId !== ev.requestId || activeTask.itemId !== ev.itemId) return
 
-    if (ev.type === 'partial_image' && ev.imagePath && activeTask) {
+    if (ev.type === 'partial_image' && ev.imagePath) {
       set((prev) => ({
         activeImageTasks: {
           ...prev.activeImageTasks,
@@ -1939,7 +1960,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
-    if (ev.type === 'retry' && activeTask) {
+    if (ev.type === 'retry') {
       set((prev) => ({
         activeImageTasks: {
           ...prev.activeImageTasks,

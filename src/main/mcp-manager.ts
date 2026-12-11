@@ -383,7 +383,7 @@ class McpStdioClient {
       {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'Aritsia', version: '1.0.10' }
+        clientInfo: { name: 'Aritsia', version: '1.0.11' }
       },
       timeoutMs
     )

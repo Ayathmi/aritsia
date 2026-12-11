@@ -147,28 +147,31 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
       settings.modelProfiles || {}
     )
 
-    await updateSettings({
-      useSameApiKey,
-      textApi: {
-        apiKey: textKey.trim(),
-        apiType: textApiType,
-        useCustomBaseUrl: textUseCustomUrl,
-        customBaseUrl: textCustomUrl.trim()
-      },
-      imageApi: {
-        apiKey: effectiveImageKey.trim(),
-        apiType: imageApiType,
-        useCustomBaseUrl: effectiveImageUseCustomUrl,
-        customBaseUrl: effectiveImageCustomUrl.trim()
-      },
-      defaultTextModel: defaultTextModel.trim(),
-      defaultImageModel: defaultImageModel.trim(),
-      cachedTextModels: textModels,
-      cachedImageModels: imageModels,
-      modelProfiles: populatedProfiles
-    })
-
-    onComplete()
+    try {
+      await updateSettings({
+        useSameApiKey,
+        textApi: {
+          apiKey: textKey.trim(),
+          apiType: textApiType,
+          useCustomBaseUrl: textUseCustomUrl,
+          customBaseUrl: textCustomUrl.trim()
+        },
+        imageApi: {
+          apiKey: effectiveImageKey.trim(),
+          apiType: imageApiType,
+          useCustomBaseUrl: effectiveImageUseCustomUrl,
+          customBaseUrl: effectiveImageCustomUrl.trim()
+        },
+        defaultTextModel: defaultTextModel.trim(),
+        defaultImageModel: defaultImageModel.trim(),
+        cachedTextModels: textModels,
+        cachedImageModels: imageModels,
+        modelProfiles: populatedProfiles
+      }, { verifySecrets: true })
+      onComplete()
+    } catch (err) {
+      setValidationErr(err instanceof Error ? err.message : String(err))
+    }
   }
 
   const imageDefaultUrl = getDefaultImageBaseUrl(imageApiType)

@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import type {
@@ -20,6 +20,7 @@ import type {
   TextStreamEvent,
   TimelineItem
 } from '@shared/types'
+import type { GenerateImageRequest } from '@shared/bridge-types'
 import {
   filterImageModels,
   filterTextModels,
@@ -45,6 +46,8 @@ import { CheckpointManager, buildRedactedTraceExport } from './checkpoint-manage
 import { TaskQueueManager } from './task-queue'
 import { stripSecretsForExport } from './secret-store'
 import { assertAuthorizedSender, assertNonEmptyString } from './ipc-guard'
+import { officeMaxPages } from '../core/office-tools'
+import { renderPdfOfficeScreenshots } from './pdf-screenshots'
 import { resolveEffectiveImageConfig } from './openai-service'
 import { SubAgentManager } from './subagent-manager'
 import { resolveUserAsk } from './ask-registry'
@@ -141,15 +144,19 @@ export function registerIpcHandlers(
   // --- Settings & Storage Migration ---
   ipcMain.handle('settings:get', () => storage.getSettings())
 
-  ipcMain.handle('settings:update', (_ev, patch: Partial<AppSettings>) => {
-    const updated = storage.updateSettings(patch)
-    if (patch.mcpServers !== undefined) {
-      void mcpManager.syncServers(updated.mcpServers || [])
+  ipcMain.handle('settings:update', (event, patch: Partial<AppSettings>, options?: { verifySecrets?: boolean }) => {
+    try {
+      const updated = storage.updateSettings(patch, options)
+      if (patch.mcpServers !== undefined) {
+        void mcpManager.syncServers(updated.mcpServers || [])
+      }
+      if (typeof patch.maxConcurrentTasks === 'number') {
+        taskQueue.setMaxConcurrency(patch.maxConcurrentTasks)
+      }
+      return updated
+    } finally {
+      event.sender.send('security:secretStatusChanged')
     }
-    if (typeof patch.maxConcurrentTasks === 'number') {
-      taskQueue.setMaxConcurrency(patch.maxConcurrentTasks)
-    }
-    return updated
   })
 
   ipcMain.handle('settings:migrateStorage', async (_ev, newRoot: string) => {
@@ -686,6 +693,7 @@ export function registerIpcHandlers(
         },
         settings,
         history: effectiveHistory,
+        officeAttachmentHistory: payload.history,
         primaryPsdPath: payload.primaryPsdPath,
         currentGoal: payload.activeGoal ?? null,
         generatedDir,
@@ -693,6 +701,30 @@ export function registerIpcHandlers(
         storage,
         usageStore,
         python,
+        renderPdfOfficeScreenshots,
+        saveOfficeDocumentToDevice: async (source, name) => {
+          const options = {
+            defaultPath: name,
+            filters: [{ name: 'Office', extensions: [path.extname(name).slice(1)] }]
+          }
+          const window = getMainWindow()
+          const result = window
+            ? await dialog.showSaveDialog(window, options)
+            : await dialog.showSaveDialog(options)
+          if (result.canceled || !result.filePath) return false
+          if (path.extname(result.filePath).toLowerCase() !== path.extname(name).toLowerCase()) {
+            throw new Error('Choose the same file extension as the Office working copy.')
+          }
+          try {
+            fs.copyFileSync(source, result.filePath, fs.constants.COPYFILE_EXCL)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+              throw new Error('Choose a new filename. The workspace export was kept.')
+            }
+            throw error
+          }
+          return true
+        },
         mcpManager,
         subAgentManager,
         notifyUser: (title, body) => notifyUser(title, body, false),
@@ -928,17 +960,7 @@ export function registerIpcHandlers(
   // --- Multi-Provider Image Generation Request ---
   ipcMain.handle(
     'openai:generateImage',
-    async (
-      _ev,
-      payload: {
-        requestId: string
-        workspaceId: string
-        sessionId: string
-        itemId: string
-        providerId?: string
-        params: ImageGenerationParams
-      }
-    ) => {
+    async (_ev, payload: GenerateImageRequest) => {
       const settings = storage.getSettings()
       const ws = storage.getWorkspace(payload.workspaceId)
       const generatedDir = ws ? storage.getWorkspaceGeneratedDir(ws) : storage.getCacheDir()
@@ -947,6 +969,8 @@ export function registerIpcHandlers(
       activeAbortControllers.set(payload.requestId, controller)
       subAgentManager.markAgentRunning(payload.sessionId)
       const startedAt = Date.now()
+      let batchOutputDir: string | undefined
+      let batchCommitted = false
       const emit = (ev: ImageGenEvent) => sendToRenderer('openai:imageEvent', ev)
       const onImageTrace = (tr: import('@shared/types').TraceEvent) =>
         subAgentManager.appendTraceEvent(payload.sessionId, tr)
@@ -967,8 +991,12 @@ export function registerIpcHandlers(
       })
 
       try {
+        if (payload.purpose === 'batch') {
+          batchOutputDir = fs.mkdtempSync(path.join(generatedDir, 'batch-'))
+        }
         const normalizedAttachments: AttachmentItem[] = []
         for (const att of payload.params.attachments || []) {
+          controller.signal.throwIfAborted()
           // Item #4: Raw PSD attachments only apply locally and are NEVER sent to remote models
           if (isLocalOnlyAttachment(att)) continue
           const targetPath =
@@ -978,7 +1006,7 @@ export function registerIpcHandlers(
           const ext = path.extname(targetPath || '').toLowerCase()
           if (targetPath && (ext === '.bmp' || ext === '.gif')) {
             const convOut = path.join(
-              storage.getCacheDir(),
+              batchOutputDir ?? storage.getCacheDir(),
               `conv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.png`
             )
             await python.call('convert_to_png', {
@@ -1016,7 +1044,7 @@ export function registerIpcHandlers(
           settings,
           providerId: payload.providerId,
           params: { ...payload.params, attachments: normalizedAttachments },
-          generatedDir,
+          generatedDir: batchOutputDir ?? generatedDir,
           signal: controller.signal,
           emit
         })
@@ -1032,6 +1060,7 @@ export function registerIpcHandlers(
         })
 
         for (const img of images) {
+          if (batchOutputDir) controller.signal.throwIfAborted()
           try {
             const meta = await python.call<ImageInspectResult>('inspect_image', {
               file_path: img.path
@@ -1042,6 +1071,8 @@ export function registerIpcHandlers(
             // optional metadata
           }
         }
+
+        if (batchOutputDir) controller.signal.throwIfAborted()
 
         usageStore.record({
           kind: 'image',
@@ -1081,6 +1112,7 @@ export function registerIpcHandlers(
           // non-fatal
         }
 
+        batchCommitted = Boolean(batchOutputDir)
         emit({
           requestId: payload.requestId,
           sessionId: payload.sessionId,
@@ -1112,7 +1144,7 @@ export function registerIpcHandlers(
 
         return { ok: true, images }
       } catch (err) {
-        const aborted = isAbortError(err)
+        const aborted = controller.signal.aborted || isAbortError(err)
         const errMsg = err instanceof Error ? err.message : String(err)
         if (!aborted) {
           usageStore.record({
@@ -1149,6 +1181,13 @@ export function registerIpcHandlers(
         })
         return { ok: false, error: aborted ? 'ABORTED' : errMsg }
       } finally {
+        if (batchOutputDir && !batchCommitted) {
+          try {
+            fs.rmSync(batchOutputDir, { recursive: true, force: true })
+          } catch (err) {
+            console.warn('Could not remove unfinished batch output', err)
+          }
+        }
         activeAbortControllers.delete(payload.requestId)
         subAgentManager.unmarkAgentRunning(payload.sessionId)
       }
@@ -1629,7 +1668,15 @@ export function registerIpcHandlers(
         includeLongScreenshot?: boolean
       }
     ): Promise<OfficeRenderResult> => {
-      const outDir = path.join(storage.getCacheDir(), 'office_renders', payload.sessionId || 'draft')
+      const safeSession = (payload.sessionId || 'draft').replace(/[^a-z0-9_-]/gi, '_')
+      const outDir = path.join(storage.getCacheDir(), 'office_renders', safeSession)
+      if (payload.filePath.toLowerCase().endsWith('.pdf')) {
+        return renderPdfOfficeScreenshots(payload.filePath, {
+          outputDir: outDir,
+          pageIndexes: Array.from({ length: officeMaxPages(payload.maxPages, 30) }, (_, index) => index + 1),
+          longScreenshot: payload.includeLongScreenshot ?? true
+        })
+      }
       return await python.call<OfficeRenderResult>('render_office_screenshots', {
         file_path: payload.filePath,
         output_dir: outDir,
@@ -1664,6 +1711,15 @@ export function registerIpcHandlers(
       return { canceled: false, outputPath: saveRes.filePath }
     }
   )
+
+  ipcMain.handle('art:copyImageDataUrl', (event, payload: { dataUrl: string }) => {
+    assertAuthorizedSender(event)
+    const dataUrl = assertNonEmptyString(payload?.dataUrl, 'dataUrl', 48 * 1024 * 1024)
+    if (!dataUrl.startsWith('data:image/png;base64,')) throw new Error('Expected a PNG image')
+    const image = nativeImage.createFromDataURL(dataUrl)
+    if (image.isEmpty()) throw new Error('Invalid PNG image')
+    clipboard.writeImage(image)
+  })
 
   ipcMain.handle(
     'art:stageDataUrlPng',

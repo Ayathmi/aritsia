@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AttachmentItem } from '@shared/types'
 import { isSupportedArtFile } from '@shared/models'
 import { onNativeEvent } from '@core/native-protocol'
@@ -13,6 +13,7 @@ import { WorkspaceModal } from './components/Workspace/WorkspaceModal'
 import { ConversationView } from './components/Chat/ConversationView'
 import { StatsView } from './components/Stats/StatsView'
 import { SettingsView } from './components/Settings/SettingsView'
+import { OpenedJsonDialog } from './components/Settings/OpenedJsonDialog'
 import { TraceViewer } from './components/Trace/TraceViewer'
 import { WorkflowEditorView } from './components/Workflow/WorkflowEditorView'
 import { dispatchAndroidBack, registerBackHandler } from './utils/back-navigation'
@@ -46,38 +47,41 @@ export const App: React.FC = () => {
   const markActiveTasksInterrupted = useAppStore((s) => s.markActiveTasksInterrupted)
 
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>('splash')
+  const [openedJsonPaths, setOpenedJsonPaths] = useState<string[]>([])
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null)
   const drawerSwipeStartRef = useRef<{ x: number; y: number } | null>(null)
+  const androidTheme = useRef<boolean | undefined>(undefined)
 
   const isAndroid = window.aritsia.platform === 'android'
 
   // Follow system light/dark theme automatically on Windows, macOS, Linux, and Android
-  useEffect(() => {
-    const applyTheme = (isDark: boolean) => {
+  useLayoutEffect(() => {
+    const query = window.matchMedia?.('(prefers-color-scheme: dark)')
+    const applyTheme = () => {
+      const isDark = settings?.themeMode === 'dark' ||
+        (settings?.themeMode !== 'light' && (androidTheme.current ?? query?.matches ?? true))
       const root = document.documentElement
       root.classList.toggle('dark', isDark)
       root.classList.toggle('light', !isDark)
     }
 
-    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
-    if (mq) {
-      applyTheme(mq.matches)
-      const onChange = (e: MediaQueryListEvent) => applyTheme(e.matches)
-      mq.addEventListener('change', onChange)
-      const offNativeTheme = isAndroid
-        ? onNativeEvent<{ theme?: string }>('native:theme', (payload) => {
-            if (payload?.theme === 'light') applyTheme(false)
-            else if (payload?.theme === 'dark') applyTheme(true)
-          })
-        : () => {}
-      return () => {
-        mq.removeEventListener('change', onChange)
-        offNativeTheme()
-      }
+    const offNativeTheme = isAndroid
+      ? onNativeEvent<{ theme?: string }>('native:theme', (payload) => {
+          if (payload?.theme !== 'light' && payload?.theme !== 'dark') return
+          androidTheme.current = payload.theme === 'dark'
+          applyTheme()
+        })
+      : () => {}
+    applyTheme()
+    if (query?.addEventListener) query.addEventListener('change', applyTheme)
+    else query?.addListener(applyTheme)
+    return () => {
+      if (query?.removeEventListener) query.removeEventListener('change', applyTheme)
+      else query?.removeListener(applyTheme)
+      offNativeTheme()
     }
-    return undefined
-  }, [isAndroid])
+  }, [isAndroid, settings?.themeMode])
 
   useEffect(() => {
     void bootstrap()
@@ -116,6 +120,9 @@ export const App: React.FC = () => {
           }
         })
       : () => {}
+    const offOpenedJson = window.aritsia.window.onOpenJson?.((paths) => {
+      setOpenedJsonPaths((current) => [...current, ...paths])
+    })
     const onBeforeUnload = () => {
       void markActiveTasksInterrupted()
     }
@@ -138,6 +145,7 @@ export const App: React.FC = () => {
       offImg()
       offTray()
       offShared()
+      offOpenedJson?.()
       window.removeEventListener('beforeunload', onBeforeUnload)
       window.removeEventListener('focusin', onFocusIn)
     }
@@ -208,7 +216,7 @@ export const App: React.FC = () => {
         return true
       }
       return false
-    })
+    }, true)
   }, [mobileSidebarOpen, closeWorkflowEditor, closeTraceView, closeSettingsView, setMainView, openWorkspaceHome])
 
   // Swipe right anywhere in main content body (excluding TitleBar & Composer/inputs/scrollable elements) to open Sidebar
@@ -383,6 +391,17 @@ export const App: React.FC = () => {
 
       {/* Global Modals */}
       <WorkspaceModal />
+      {openedJsonPaths[0] && (
+        <OpenedJsonDialog
+          key={openedJsonPaths[0]}
+          path={openedJsonPaths[0]}
+          locale={settings?.locale ?? 'zh_CN'}
+          onClose={() => {
+            void window.aritsia.security?.releaseOpenedJson?.(openedJsonPaths[0]).catch(() => {})
+            setOpenedJsonPaths((current) => current.slice(1))
+          }}
+        />
+      )}
 
       {/* Clean single-layer toast (Item #2) */}
       {toastMessage && (

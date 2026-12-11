@@ -9,8 +9,6 @@ import type {
   ImageGenerationParams,
   ImageInspectResult,
   IterationGoal,
-  OfficeDocInfo,
-  OfficeRenderResult,
   PsdInspectResult,
   SubAgentMode,
   TextStreamEvent,
@@ -21,6 +19,8 @@ import { getAllowedToolNames } from '@shared/agent-tools'
 import { attenuateSubAgentMode, evaluateToolAuthorization } from '@shared/capability-policy'
 import { isOfficeDocFile } from '@shared/models'
 import { analyzeJsxRisks, redactSensitiveText, wrapUntrustedContent } from '@shared/security'
+import { executeOfficeAgentTool, isOfficeAgentTool, isOfficeWriteTool } from '../core/office-tools'
+import type { renderPdfOfficeScreenshots } from './pdf-screenshots'
 import type { StorageManager } from './storage'
 import type { UsageStore } from './usage-store'
 import type { PythonRuntimeManager } from './python-runtime'
@@ -183,6 +183,7 @@ export interface AgentToolContext {
   }
   settings: AppSettings
   history: TimelineItem[]
+  officeAttachmentHistory?: TimelineItem[]
   primaryPsdPath?: string
   currentGoal: IterationGoal | null
   generatedDir: string
@@ -190,6 +191,8 @@ export interface AgentToolContext {
   storage: StorageManager
   usageStore: UsageStore
   python: PythonRuntimeManager
+  renderPdfOfficeScreenshots: typeof renderPdfOfficeScreenshots
+  saveOfficeDocumentToDevice: (source: string, name: string) => Promise<boolean>
   mcpManager?: McpClientManager
   subAgentManager?: SubAgentManager
   notifyUser?: (title: string, body: string) => void
@@ -327,7 +330,8 @@ export async function executeSafeAgentTool(
 ): Promise<ToolExecutionOutput> {
   const activeAgentId = ctx.agentId || ctx.sessionId
   const allowed = getAllowedToolNames(ctx.controlMode, {
-    enableAdobeTools: ctx.settings.enableAdobeTools ?? true,
+    enableAdobeTools: (process.platform === 'win32' || process.platform === 'darwin') && ctx.settings.enableAdobeTools,
+    enableOfficeTools: ctx.settings.enableOfficeTools === true,
     allowSubAgents: Boolean(ctx.subAgentManager)
   })
   const isExternalMcp =
@@ -344,8 +348,13 @@ export async function executeSafeAgentTool(
     mcpServer: mcpMeta?.server,
     mcpRawToolName: mcpMeta?.rawName,
     workspaceAllowedMcpTools: wsForPolicy?.allowedMcpTools,
-    taintedByUntrustedData: ctx.taintedByUntrustedData,
+    taintedByUntrustedData: ctx.taintedByUntrustedData || (
+      isOfficeWriteTool(toolName) &&
+      (ctx.officeAttachmentHistory || ctx.history)
+        .some((item) => item.attachments?.some((attachment) => attachment.kind === 'office'))
+    ),
     dryRunHighRiskTools: ctx.settings.dryRunHighRiskTools,
+    twoPhaseWorkspaceWrites: ctx.settings.twoPhaseWorkspaceWrites,
     budgetLimits: wsForPolicy?.budgetLimits || ctx.settings.budgetLimits,
     toolCallsThisTurn: ctx.toolCallsThisTurn || 0,
     generatedImagesThisTurn: ctx.generatedCountThisTurn
@@ -400,9 +409,11 @@ export async function executeSafeAgentTool(
         ? isZh
           ? `[安全确认 · 该调用来源于外部文档/MCP上下文]`
           : `[Security Confirmation · Triggered after untrusted external data]`
-        : isZh
-          ? `[操作预演 Dry Run · ${toolName}]`
-          : `[Dry Run Confirmation · ${toolName}]`
+        : toolName === 'export_office_document' && ctx.settings.twoPhaseWorkspaceWrites
+          ? isZh ? '[办公文档导出确认]' : '[Office Export Confirmation]'
+          : isZh
+            ? `[操作预演 Dry Run · ${toolName}]`
+            : `[Dry Run Confirmation · ${toolName}]`
 
     const detailLines = [
       riskHeader,
@@ -554,13 +565,15 @@ export async function executeSafeAgentTool(
           workspaceName: ws?.name || '',
           directory: requestedDir || undefined,
           totalMatched: matched.length,
-          files: matched.map((f) => ({
-            name: f.name,
-            path: f.path,
-            relativePath: f.relativePath,
-            ext: f.ext,
-            sizeBytes: f.size
-          }))
+          files: matched.map((f) => {
+            const info = { name: f.name, relativePath: f.relativePath, ext: f.ext, sizeBytes: f.size }
+            if (!isOfficeDocFile(f.name)) return { ...info, path: f.path }
+            if (!ws?.primaryFolder) return info
+            const relative = path.relative(ws.primaryFolder, f.path)
+            return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+              ? info
+              : { ...info, workspace_file: relative.split(path.sep).join('/') }
+          })
         }
       }
     } else if (toolName === 'inspect_art_file') {
@@ -606,22 +619,7 @@ export async function executeSafeAgentTool(
           }
         }
       } else if (isOfficeDocFile(candidatePath)) {
-        ctx.taintedByUntrustedData = true
-        const doc = await ctx.python.call<OfficeDocInfo>('inspect_office_doc', {
-          file_path: candidatePath,
-          thumb_dir: ctx.storage.getCacheDir(),
-          render_preview: true
-        })
-        output = {
-          ok: true,
-          summary: `${doc.format.toUpperCase()} (${doc.pageCount} ${doc.category === 'excel' ? 'sheets' : doc.category === 'powerpoint' ? 'slides' : 'pages'})`,
-          previewImages: doc.previewPath ? [doc.previewPath] : undefined,
-          payload: {
-            ok: true,
-            ...doc,
-            summaryText: wrapUntrustedContent('office_document', doc.name, doc.summaryText || '')
-          }
-        }
+        throw new Error('Use inspect_office_doc for Office and PDF documents when Office tools are enabled.')
       } else {
         const img = await ctx.python.call<ImageInspectResult>('inspect_image', {
           file_path: candidatePath
@@ -641,60 +639,16 @@ export async function executeSafeAgentTool(
           }
         }
       }
-    } else if (toolName === 'inspect_office_doc') {
-      const requested = String(args.file_path || '').trim()
-      if (!requested) throw new Error('file_path is required')
-      const candidatePath = path.isAbsolute(requested)
-        ? requested
-        : path.resolve(ws?.primaryFolder || '', requested)
-      checkPathWithAudit(candidatePath, 'file')
-      if (!fs.existsSync(candidatePath)) {
-        throw new Error(`File not found: ${candidatePath}`)
-      }
-      ctx.taintedByUntrustedData = true
-      const doc = await ctx.python.call<OfficeDocInfo>('inspect_office_doc', {
-        file_path: candidatePath,
-        thumb_dir: ctx.storage.getCacheDir(),
-        render_preview: true
+    } else if (isOfficeAgentTool(toolName)) {
+      if (!isOfficeWriteTool(toolName)) ctx.taintedByUntrustedData = true
+      output = await executeOfficeAgentTool(toolName, args, {
+        workspaceRoot: ws?.primaryFolder,
+        history: ctx.officeAttachmentHistory || ctx.history,
+        callPython: (method, params) => ctx.python.call(method, params),
+        outputDir: path.join(ctx.storage.getCacheDir(), 'office_renders', crypto.randomUUID()),
+        saveToDevice: ctx.saveOfficeDocumentToDevice,
+        renderPdf: ctx.renderPdfOfficeScreenshots
       })
-      output = {
-        ok: true,
-        summary: `${doc.format.toUpperCase()} · ${doc.pageCount} ${doc.category === 'excel' ? 'sheets' : doc.category === 'powerpoint' ? 'slides' : 'pages'}`,
-        previewImages: doc.previewPath ? [doc.previewPath] : undefined,
-        payload: {
-          ok: true,
-          ...doc,
-          summaryText: wrapUntrustedContent('office_document', doc.name, doc.summaryText || '')
-        }
-      }
-    } else if (toolName === 'render_office_screenshots') {
-      const requested = String(args.file_path || '').trim()
-      if (!requested) throw new Error('file_path is required')
-      const candidatePath = path.isAbsolute(requested)
-        ? requested
-        : path.resolve(ws?.primaryFolder || '', requested)
-      checkPathWithAudit(candidatePath, 'file')
-      if (!fs.existsSync(candidatePath)) {
-        throw new Error(`File not found: ${candidatePath}`)
-      }
-      ctx.taintedByUntrustedData = true
-      const outDir = path.join(ctx.storage.getCacheDir(), 'office_renders', ctx.sessionId || 'draft')
-      const rendered = await ctx.python.call<OfficeRenderResult>('render_office_screenshots', {
-        file_path: candidatePath,
-        output_dir: outDir,
-        max_pages: typeof args.max_pages === 'number' ? args.max_pages : 15,
-        include_long_screenshot: args.include_long_screenshot !== false
-      })
-      const previews = rendered.pages.slice(0, 4).map((p) => p.path)
-      if (rendered.longScreenshotPath && previews.length === 0) {
-        previews.push(rendered.longScreenshotPath)
-      }
-      output = {
-        ok: true,
-        summary: `Rendered ${rendered.pages.length} page(s)${rendered.longScreenshotPath ? ' + long screenshot' : ''}`,
-        previewImages: previews.length > 0 ? previews : undefined,
-        payload: { ok: true, ...rendered }
-      }
     } else if (toolName === 'prepare_image_prompt') {
       const prompt = String(args.prompt || '').trim()
       if (!prompt) throw new Error('prompt cannot be empty')
@@ -728,6 +682,7 @@ export async function executeSafeAgentTool(
       ctx.emitText({
         requestId: ctx.requestId,
         sessionId: ctx.sessionId,
+        agentId: activeAgentId,
         itemId: ctx.itemId,
         type: 'fill_image_prompt',
         filledPrompt: {
@@ -865,6 +820,7 @@ export async function executeSafeAgentTool(
               ctx.emitText({
                 requestId: ctx.requestId,
                 sessionId: ctx.sessionId,
+                agentId: activeAgentId,
                 itemId: ctx.itemId,
                 type: 'partial_image',
                 imagePath: imgEv.imagePath,
@@ -874,6 +830,7 @@ export async function executeSafeAgentTool(
               ctx.emitText({
                 requestId: ctx.requestId,
                 sessionId: ctx.sessionId,
+                agentId: activeAgentId,
                 itemId: ctx.itemId,
                 type: 'retry',
                 retryAttempt: imgEv.retryAttempt,
@@ -975,6 +932,7 @@ export async function executeSafeAgentTool(
         ctx.emitText({
           requestId: ctx.requestId,
           sessionId: ctx.sessionId,
+          agentId: activeAgentId,
           itemId: ctx.itemId,
           type: 'agent_image_generated',
           generatedResult: {
@@ -1291,6 +1249,7 @@ export async function executeSafeAgentTool(
         controlMode: childControlMode,
         textModel: childModel,
         history: [userMsg],
+        officeAttachmentHistory: [userMsg],
         signal: childCtrl.signal,
         generatedCountThisTurn: 0,
         toolCallsThisTurn: 0
@@ -1486,6 +1445,7 @@ export async function executeSafeAgentTool(
           itemId: assistantItemId,
           textModel: targetSub.selectedTextModel,
           history: nextHistory,
+          officeAttachmentHistory: nextHistory,
           signal: childCtrl.signal,
           generatedCountThisTurn: 0
         }

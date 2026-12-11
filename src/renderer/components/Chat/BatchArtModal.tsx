@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Layers, FolderArchive, Plus, Play, Square, X, CheckCircle2, Loader2, ExternalLink, Trash2 } from 'lucide-react'
 import type { AttachmentItem } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
@@ -22,6 +22,17 @@ interface BatchItemState {
   status: 'pending' | 'running' | 'done' | 'error'
   outputPath?: string
   error?: string
+}
+
+interface BatchRun {
+  cancelled: boolean
+  requestId: string | null
+}
+
+function stopBatch(run: BatchRun | null): void {
+  if (!run || run.cancelled) return
+  run.cancelled = true
+  if (run.requestId) void window.aritsia.openai.abort(run.requestId).catch(() => {})
 }
 
 /**
@@ -54,10 +65,23 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
   const [versionTag, setVersionTag] = useState('v1')
   const [archiveTemplate, setArchiveTemplate] = useState('{project}/{role}/{size}/{version}')
   const [running, setRunning] = useState(false)
-  const [cancelled, setCancelled] = useState(false)
+  const [stopping, setStopping] = useState(false)
   const [archiveResultRoot, setArchiveResultRoot] = useState<string | null>(null)
+  const activeRun = useRef<BatchRun | null>(null)
 
-  useAndroidBackHandler(open, onClose)
+  useEffect(() => () => stopBatch(activeRun.current), [])
+
+  const handleStop = () => {
+    setStopping(true)
+    stopBatch(activeRun.current)
+  }
+
+  const handleClose = () => {
+    if (activeRun.current) handleStop()
+    onClose()
+  }
+
+  useAndroidBackHandler(open, handleClose)
 
   if (!open) return null
 
@@ -84,69 +108,64 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
   }
 
   const handleRunBatch = async () => {
-    if (items.length === 0 || running) return
+    if (items.length === 0 || activeRun.current) return
+    const run: BatchRun = { cancelled: false, requestId: null }
+    activeRun.current = run
     setRunning(true)
-    setCancelled(false)
-    let stop = false
+    try {
+      for (const current of items) {
+        if (run.cancelled) break
+        if (current.status === 'done') continue
 
-    for (let i = 0; i < items.length; i++) {
-      if (stop || cancelled) break
-      const current = items[i]
-      if (current.status === 'done') continue
-      setItems((prev) => prev.map((it) => (it.id === current.id ? { ...it, status: 'running', error: undefined } : it)))
-
-      const reqId = `batch_${Date.now()}_${i}`
-      const prompt = promptTemplate.replace(/\{name\}/g, current.attachment.name.replace(/\.[^.]+$/, ''))
-      let resolvedPath: string | undefined
-
-      const off = window.aritsia.openai.onImageEvent((ev) => {
-        if (ev.requestId === reqId && ev.type === 'done' && ev.images?.[0]?.path) {
-          resolvedPath = ev.images[0].path
+        const updateItem = (patch: Partial<BatchItemState>) => {
+          setItems((prev) => prev.map((it) => (it.id === current.id ? { ...it, ...patch } : it)))
         }
-      })
+        updateItem({ status: 'running', error: undefined })
+        const requestId = `batch_${crypto.randomUUID()}`
+        run.requestId = requestId
+        const prompt = promptTemplate.replace(/\{name\}/g, current.attachment.name.replace(/\.[^.]+$/, ''))
 
-      try {
-        const res = await window.aritsia.openai.generateImage({
-          requestId: reqId,
-          workspaceId,
-          sessionId,
-          itemId: `batch_item_${current.id}`,
-          providerId: imageProviderId,
-          params: {
-            model: imageModel,
-            prompt,
-            size: imageSize,
-            quality: imageQuality,
-            background: imageBackground,
-            n: 1,
-            attachments: [current.attachment]
+        try {
+          const res = await window.aritsia.openai.generateImage({
+            requestId,
+            workspaceId,
+            sessionId,
+            itemId: `batch_item_${current.id}`,
+            providerId: imageProviderId,
+            purpose: 'batch',
+            params: {
+              model: imageModel,
+              prompt,
+              size: imageSize,
+              quality: imageQuality,
+              background: imageBackground,
+              n: 1,
+              attachments: [current.attachment]
+            }
+          })
+          if (res.ok && res.images?.[0]?.path) {
+            updateItem({ status: 'done', outputPath: res.images[0].path })
+          } else if (res.error === 'ABORTED' || run.cancelled) {
+            run.cancelled = true
+            updateItem({ status: 'pending' })
+          } else {
+            updateItem({ status: 'error', error: res.error || 'Failed' })
           }
-        })
-        off()
-        if (res.ok && resolvedPath) {
-          setItems((prev) =>
-            prev.map((it) => (it.id === current.id ? { ...it, status: 'done', outputPath: resolvedPath } : it))
+        } catch (err) {
+          updateItem(
+            run.cancelled
+              ? { status: 'pending' }
+              : { status: 'error', error: err instanceof Error ? err.message : String(err) }
           )
-        } else {
-          setItems((prev) =>
-            prev.map((it) =>
-              it.id === current.id ? { ...it, status: 'error', error: res.error || 'Failed' } : it
-            )
-          )
-          if (res.error === 'ABORTED') stop = true
+        } finally {
+          run.requestId = null
         }
-      } catch (err) {
-        off()
-        setItems((prev) =>
-          prev.map((it) =>
-            it.id === current.id
-              ? { ...it, status: 'error', error: err instanceof Error ? err.message : String(err) }
-              : it
-          )
-        )
       }
+    } finally {
+      activeRun.current = null
+      setRunning(false)
+      setStopping(false)
     }
-    setRunning(false)
   }
 
   const handleArchiveOutputs = async () => {
@@ -187,7 +206,7 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06]"
           >
             <X className="w-4 h-4" />
@@ -325,11 +344,12 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
             {running ? (
               <button
                 type="button"
-                onClick={() => setCancelled(true)}
-                className="px-4 py-1.5 rounded-full bg-rose-500/25 text-rose-200 text-[12.5px] flex items-center gap-1.5"
+                onClick={handleStop}
+                disabled={stopping}
+                className="px-4 py-1.5 rounded-full bg-rose-500/25 text-rose-200 text-[12.5px] flex items-center gap-1.5 disabled:opacity-50"
               >
                 <Square className="w-3 h-3 fill-current" />
-                <span>{locale === 'zh_CN' ? '停止' : 'Stop'}</span>
+                <span>{stopping ? (locale === 'zh_CN' ? '正在停止…' : 'Stopping…') : (locale === 'zh_CN' ? '停止' : 'Stop')}</span>
               </button>
             ) : (
               <button

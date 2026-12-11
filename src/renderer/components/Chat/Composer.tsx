@@ -279,6 +279,16 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   }
 
+  const handlePickPhotos = async () => {
+    setAttachMenuOpen(false)
+    try {
+      const paths = await window.aritsia.dialog.pickImages?.()
+      if (paths?.length) await importFilePaths(paths)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault()
     setDragOver(false)
@@ -817,6 +827,16 @@ export const Composer: React.FC<ComposerProps> = ({
                       <Upload className="w-3.5 h-3.5 text-ag-secondary" />
                       <span>{t(locale, 'attachFile')}</span>
                     </button>
+                    {isAndroid && window.aritsia.dialog.pickImages && (
+                      <button
+                        type="button"
+                        onClick={() => void handlePickPhotos()}
+                        className="w-full min-h-11 px-3 py-2 text-left text-[12.5px] text-ag-text hover:bg-white/[0.06] flex items-center gap-2"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5 text-ag-secondary" />
+                        <span>{locale === 'zh_CN' ? '从相册添加' : 'Add from Photos'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -989,23 +1009,14 @@ export const Composer: React.FC<ComposerProps> = ({
                 <Square className="w-3 h-3 fill-current" />
                 <span>{t(locale, 'stopBtn')}</span>
               </button>
-            ) : composerMode === 'image' ? (
-              <button
-                type="button"
-                onClick={handleSubmit}
-                disabled={!composerPrompt.trim() && composerAttachments.length === 0}
-                className="h-8 px-3.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90 disabled:opacity-30 flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>{t(locale, 'generateBtn')}</span>
-              </button>
             ) : (
               <button
                 type="button"
                 onClick={handleSubmit}
                 disabled={!composerPrompt.trim() && composerAttachments.length === 0}
-                aria-label={t(locale, 'sendBtn')}
-                className="w-8 h-8 rounded-full bg-white text-[#09090b] hover:bg-white/90 disabled:opacity-30 flex items-center justify-center transition shrink-0"
+                aria-label={t(locale, composerMode === 'image' ? 'generateBtn' : 'sendBtn')}
+                title={t(locale, composerMode === 'image' ? 'generateBtn' : 'sendBtn')}
+                className="ag-primary-button size-9 rounded-full disabled:opacity-40 flex items-center justify-center transition shrink-0"
               >
                 <ArrowUp className="w-4 h-4 stroke-[2.2]" />
               </button>
@@ -1131,6 +1142,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
       {/* Item #3: Batch Art Pipeline & Workflow Modals launched from the + menu */}
       <BatchArtModal
+        key={`${workspaceId}:${session?.id || 'draft'}`}
         open={batchModalOpen}
         workspaceId={workspaceId}
         sessionId={session?.id || 'draft'}

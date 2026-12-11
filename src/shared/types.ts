@@ -169,7 +169,8 @@ export type ImageApiType =
 
 export interface SecretProtectionStatus {
   available: boolean
-  backend: 'dpapi' | 'keychain' | 'libsecret' | 'android_keystore' | 'fallback_plaintext'
+  backend: 'dpapi' | 'keychain' | 'libsecret' | 'android_keystore' | 'fallback_plaintext' | 'unavailable'
+  failed?: boolean
   warning?: string
 }
 
@@ -544,6 +545,7 @@ export interface AppSettings {
   controlMode: ControlMode
   autoMergePsdInAutoMode: boolean
   enableAdobeTools: boolean
+  enableOfficeTools: boolean
   /** Item #19: Context compaction settings (default auto at 90% occupancy) */
   autoCompactionEnabled: boolean
   compactionThresholdPercent: number

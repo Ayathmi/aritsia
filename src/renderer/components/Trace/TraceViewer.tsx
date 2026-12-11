@@ -56,27 +56,27 @@ const WORLD_PAD_TOP = 96
 const WORLD_PAD_BOTTOM = 180
 
 const SPAN_COLORS: Record<TraceSpanPhase, { fill: string; stroke: string }> = {
-  thinking: { fill: '#a78bfa', stroke: '#c4b5fd' },
-  tool: { fill: '#f59e0b', stroke: '#fcd34d' },
-  output: { fill: '#60a5fa', stroke: '#93c5fd' },
-  compacting: { fill: '#34d399', stroke: '#6ee7b7' }
+  thinking: { fill: 'var(--ag-plot-purple)', stroke: 'var(--ag-plot-purple)' },
+  tool: { fill: 'var(--ag-plot-amber)', stroke: 'var(--ag-plot-amber)' },
+  output: { fill: 'var(--ag-plot-blue)', stroke: 'var(--ag-plot-blue)' },
+  compacting: { fill: 'var(--ag-plot-green)', stroke: 'var(--ag-plot-green)' }
 }
 
 const POINT_COLORS: Record<TracePointKind, { fill: string; ring: string }> = {
-  user_input: { fill: '#22d3ee', ring: '#67e8f9' },
-  context_inject: { fill: '#f472b6', ring: '#f9a8d4' },
-  ask_prompt: { fill: '#fbbf24', ring: '#fde68a' },
-  ask_reply: { fill: '#f472b6', ring: '#fbcfe8' },
-  agent_start: { fill: '#4ade80', ring: '#86efac' },
-  agent_stop: { fill: '#f87171', ring: '#fca5a5' },
-  error: { fill: '#ef4444', ring: '#fca5a5' }
+  user_input: { fill: 'var(--ag-plot-teal)', ring: 'var(--ag-plot-teal)' },
+  context_inject: { fill: 'var(--ag-plot-pink)', ring: 'var(--ag-plot-pink)' },
+  ask_prompt: { fill: 'var(--ag-plot-amber)', ring: 'var(--ag-plot-amber)' },
+  ask_reply: { fill: 'var(--ag-plot-pink)', ring: 'var(--ag-plot-pink)' },
+  agent_start: { fill: 'var(--ag-plot-green)', ring: 'var(--ag-plot-green)' },
+  agent_stop: { fill: 'var(--ag-plot-red)', ring: 'var(--ag-plot-red)' },
+  error: { fill: 'var(--ag-plot-red)', ring: 'var(--ag-plot-red)' }
 }
 
 const EDGE_COLORS: Record<TraceEdgeKind, { stroke: string; dash?: string }> = {
-  spawn: { stroke: '#38bdf8' },
-  message: { stroke: '#c084fc' },
-  result_return: { stroke: '#34d399', dash: '5 3' },
-  stop_notify: { stroke: '#fb7185' }
+  spawn: { stroke: 'var(--ag-plot-blue)' },
+  message: { stroke: 'var(--ag-plot-purple)' },
+  result_return: { stroke: 'var(--ag-plot-green)', dash: '5 3' },
+  stop_notify: { stroke: 'var(--ag-plot-red)' }
 }
 
 function formatDuration(ms: number): string {
@@ -702,30 +702,30 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
         <div className="px-3 sm:px-5 py-1.5 sm:py-2 border-b border-white/[0.06] bg-[#0e0f13] flex items-center gap-2.5 sm:gap-4 flex-wrap text-[10.5px] sm:text-[11.5px] text-ag-secondary shrink-0">
           <span className="inline-flex items-center gap-1.5">
             <svg width="12" height="16" viewBox="0 0 12 16" className="shrink-0">
-              <line x1="6" y1="8" x2="6" y2="14" stroke="#22d3ee" strokeWidth="1.6" />
-              <circle cx="6" cy="5" r="3.4" fill="#22d3ee" />
-              <circle cx="6" cy="14" r="1.4" fill="#22d3ee" />
+              <line x1="6" y1="8" x2="6" y2="14" stroke="var(--ag-plot-teal)" strokeWidth="1.6" />
+              <circle cx="6" cy="5" r="3.4" fill="var(--ag-plot-teal)" />
+              <circle cx="6" cy="14" r="1.4" fill="var(--ag-plot-teal)" />
             </svg>
             <span>{t(locale, 'traceLegendUser')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#f472b6]" />
+            <span className="w-2.5 h-2.5 rounded-full bg-[var(--ag-plot-pink)]" />
             <span>{t(locale, 'traceLegendComm')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-2 rounded-[2px] bg-[#a78bfa]" />
+            <span className="w-4 h-2 rounded-[2px] bg-[var(--ag-plot-purple)]" />
             <span>{t(locale, 'traceLegendThinking')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-2 rounded-[2px] bg-[#f59e0b]" />
+            <span className="w-4 h-2 rounded-[2px] bg-[var(--ag-plot-amber)]" />
             <span>{t(locale, 'traceLegendTool')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-2 rounded-[2px] bg-[#60a5fa]" />
+            <span className="w-4 h-2 rounded-[2px] bg-[var(--ag-plot-blue)]" />
             <span>{t(locale, 'traceLegendOutput')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-2 rounded-[2px] bg-[#34d399]" />
+            <span className="w-4 h-2 rounded-[2px] bg-[var(--ag-plot-green)]" />
             <span>{t(locale, 'traceLegendCompact')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
@@ -733,7 +733,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
               <path
                 d="M 2 2 C 11 2, 13 10, 22 10"
                 fill="none"
-                stroke="#38bdf8"
+                stroke="var(--ag-plot-blue)"
                 strokeWidth="2"
                 strokeLinecap="round"
               />
@@ -810,7 +810,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                     width: `${worldWidth}px`,
                     height: `${worldHeight}px`,
                     backgroundImage:
-                      'radial-gradient(rgba(255,255,255,0.06) 1px, transparent 1px)',
+                      'radial-gradient(var(--ag-grid) 1px, transparent 1px)',
                     backgroundSize: '24px 24px'
                   }}
                 >
@@ -930,13 +930,13 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                       </defs>
 
                       {/* Top Time Ruler Background */}
-                      <rect x={0} y={0} width={timelineWidth} height={RULER_HEIGHT} fill="#13141b" />
+                      <rect x={0} y={0} width={timelineWidth} height={RULER_HEIGHT} fill="rgb(var(--ag-sidebar-rgb))" />
                       <line
                         x1={0}
                         y1={RULER_HEIGHT}
                         x2={timelineWidth}
                         y2={RULER_HEIGHT}
-                        stroke="rgba(255,255,255,0.07)"
+                        stroke="var(--ag-grid)"
                         strokeWidth={1}
                       />
 
@@ -948,7 +948,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                             y1={RULER_HEIGHT}
                             x2={tick.x}
                             y2={diagramHeight}
-                            stroke="rgba(255,255,255,0.04)"
+                            stroke="var(--ag-grid)"
                             strokeDasharray="3 4"
                           />
                           <line
@@ -956,12 +956,12 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                             y1={RULER_HEIGHT - 6}
                             x2={tick.x}
                             y2={RULER_HEIGHT}
-                            stroke="rgba(255,255,255,0.22)"
+                            stroke="var(--ag-border-strong)"
                           />
                           <text
                             x={tick.x + 4}
                             y={24}
-                            fill="#71717a"
+                            fill="var(--ag-plot-axis)"
                             fontSize={10}
                             fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                           >
@@ -987,14 +987,14 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                               y1={rowBottom}
                               x2={timelineWidth}
                               y2={rowBottom}
-                              stroke="rgba(255,255,255,0.035)"
+                              stroke="var(--ag-grid)"
                             />
                             <line
                               x1={TIMELINE_PAD_X}
                               y1={y}
                               x2={timelineWidth - TIMELINE_PAD_X}
                               y2={y}
-                              stroke="rgba(255,255,255,0.045)"
+                              stroke="var(--ag-grid)"
                               strokeWidth={1}
                             />
                             <line
@@ -1004,8 +1004,8 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                               y2={y}
                               stroke={
                                 lane.isRoot
-                                  ? 'rgba(255,255,255,0.34)'
-                                  : 'rgba(148,163,184,0.38)'
+                                  ? 'var(--ag-plot-axis)'
+                                  : 'var(--ag-border-strong)'
                               }
                               strokeWidth={2.5}
                               strokeLinecap="round"
@@ -1063,7 +1063,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                               cy={y1}
                               r={active ? 4.5 : 3.2}
                               fill={cfg.stroke}
-                              stroke="#0b0c10"
+                              stroke="var(--ag-plot-dot)"
                               strokeWidth={1.5}
                             />
                           </g>
@@ -1106,7 +1106,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                                   cy={y}
                                   r={active ? 6.2 : 4.8}
                                   fill={cfg.fill}
-                                  stroke={active ? '#ffffff' : '#0b0c10'}
+                                  stroke={active ? 'rgb(var(--ag-text-rgb))' : 'var(--ag-plot-dot)'}
                                   strokeWidth={2}
                                 />
                               </>
@@ -1121,14 +1121,14 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                                   ry={cornerRadius}
                                   fill={cfg.fill}
                                   fillOpacity={active ? 0.96 : 0.82}
-                                  stroke={active ? '#ffffff' : cfg.stroke}
+                                  stroke={active ? 'rgb(var(--ag-text-rgb))' : cfg.stroke}
                                   strokeWidth={active ? 1.8 : 0.8}
                                 />
                                 {rawWidth >= 48 && (
                                   <text
                                     x={x1 + 8}
                                     y={y + 3.5}
-                                    fill="#09090b"
+                                    fill="var(--ag-plot-dot)"
                                     fontSize={10}
                                     fontWeight={600}
                                     className="pointer-events-none"
@@ -1192,7 +1192,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                                 y1={headY + headR - 1}
                                 x2={x}
                                 y2={y}
-                                stroke={active ? '#ffffff' : cfg.fill}
+                                stroke={active ? 'rgb(var(--ag-text-rgb))' : cfg.fill}
                                 strokeWidth={active ? 2.2 : 1.8}
                                 strokeLinecap="round"
                               />
@@ -1204,7 +1204,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                                 cy={headY}
                                 r={headR}
                                 fill={cfg.fill}
-                                stroke={active ? '#ffffff' : '#0b0c10'}
+                                stroke={active ? 'rgb(var(--ag-text-rgb))' : 'var(--ag-plot-dot)'}
                                 strokeWidth={2}
                               />
                             </g>
@@ -1231,7 +1231,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                               cy={y}
                               r={active ? 6.5 : 5.4}
                               fill={cfg.fill}
-                              stroke={active ? '#ffffff' : '#0b0c10'}
+                              stroke={active ? 'rgb(var(--ag-text-rgb))' : 'var(--ag-plot-dot)'}
                               strokeWidth={2}
                             />
                           </g>

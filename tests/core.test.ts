@@ -45,6 +45,7 @@ import {
   getChatCompletionsTools,
   getResponsesApiTools,
   OFFICE_READ_TOOLS,
+  OFFICE_WRITE_TOOLS,
   SAFE_AGENT_TOOL_SPECS
 } from '../src/shared/agent-tools'
 import { renderFullMarkdownToHtml } from '../src/shared/markdown'
@@ -63,6 +64,12 @@ import {
 } from '../src/main/openai-service'
 import { isPathInsideAllowedRoots, isToolPathAllowed } from '../src/main/agent-executor'
 import { isPosixToolPathAllowed } from '../src/core/path-utils'
+import {
+  buildOfficeWorkingCopyContext,
+  executeOfficeAgentTool,
+  formatOfficeToolHistory,
+  normalizeOfficeWorkspaceFile
+} from '../src/core/office-tools'
 import {
   estimateTimelineTokens,
   getActiveContextSlice,
@@ -332,13 +339,13 @@ describe('5-tier Agent control modes & workspace sandbox security', () => {
     expect(getResponsesApiTools('accelerate')).toHaveLength(t3.length)
     expect(getChatCompletionsTools('accelerate')).toHaveLength(t3.length)
 
-    const t4 = getAllowedToolNames('unrestricted')
+    const t4 = getAllowedToolNames('unrestricted', { enableOfficeTools: true })
     expect(t4).toContain('set_iteration_goal')
     expect(t4).toContain('generate_image')
     expect(t4).toContain('inspect_art_file')
     expect(t4).toContain('inspect_office_doc')
     expect(t4).toContain('render_office_screenshots')
-    expect(getResponsesApiTools('unrestricted')).toHaveLength(t4.length)
+    expect(getResponsesApiTools('unrestricted', { enableOfficeTools: true })).toHaveLength(t4.length)
   })
 
   it('prevents out-of-workspace access below Unrestricted and permits external paths in Unrestricted mode', () => {
@@ -1202,19 +1209,85 @@ describe('2024+ multi-vendor text model context auto-fill & app interruption rec
     expect(ctx).toContain('character_brief.docx')
     expect(ctx).toContain('Ice blue armor')
 
-    // Office tools are strictly READ-ONLY across all modes (zero direct user/agent editing)
-    expect(SAFE_AGENT_TOOL_SPECS).not.toHaveProperty('edit_office_doc')
-    const fillTools = getAllowedToolNames('fill_prompt')
+    expect(ctx).toContain(officeAtt.id)
+    expect(ctx).not.toContain(officeAtt.sourcePath)
+    expect(getAllowedToolNames('auto_generate')).not.toContain('inspect_office_doc')
+    expect(getAllowedToolNames('read_only', { enableOfficeTools: true })).toEqual([])
+    const fillTools = getAllowedToolNames('fill_prompt', { enableOfficeTools: true })
     for (const r of OFFICE_READ_TOOLS) expect(fillTools).toContain(r)
-    expect(fillTools).not.toContain('edit_office_doc')
+    for (const w of OFFICE_WRITE_TOOLS) expect(fillTools).not.toContain(w)
 
-    const autoTools = getAllowedToolNames('auto_generate')
+    const autoTools = getAllowedToolNames('auto_generate', { enableOfficeTools: true })
     for (const r of OFFICE_READ_TOOLS) expect(autoTools).toContain(r)
-    expect(autoTools).not.toContain('edit_office_doc')
+    for (const w of OFFICE_WRITE_TOOLS) expect(autoTools).toContain(w)
 
-    const accelTools = getAllowedToolNames('accelerate')
-    for (const r of OFFICE_READ_TOOLS) expect(accelTools).toContain(r)
-    expect(accelTools).not.toContain('edit_office_doc')
+    expect(SAFE_AGENT_TOOL_SPECS).not.toHaveProperty('edit_office_doc')
+  })
+
+  it('passes Office handles and screenshot metadata upstream without exposing local paths', async () => {
+    const source = 'C:\\Private Studio\\Brief.pdf'
+    const workspace = 'C:\\Artwork'
+    const png = '/cache/office/page.png'
+    const copyId = 'a'.repeat(32)
+    const history: TimelineItem[] = [{
+      id: 'user', role: 'user', mode: 'text', content: '', createdAt: 1,
+      attachments: [{ id: 'brief', kind: 'office', name: 'Brief.pdf', path: png, sourcePath: source, mimeType: 'application/pdf' }]
+    }]
+    const toolContext = {
+      workspaceRoot: workspace,
+      history,
+      outputDir: '/cache/office',
+      saveToDevice: async () => true,
+      callPython: async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+        if (method === 'inspect_pdf_document') {
+          expect(params.file_path).toBe(source)
+          return {
+            path: source, previewPath: png, name: 'Brief.pdf', format: 'pdf', category: 'pdf',
+            pageCount: 1, summaryText: 'Pencil sketch', formFields: ['Notes']
+          } as T
+        }
+        if (method === 'export_office_working_document') {
+          return { name: 'Saved.pdf', relativePath: 'Saved.pdf', path: `${workspace}\\Saved.pdf`, format: 'pdf' } as T
+        }
+        throw new Error(`Unable to process ${String(params.source_path)} in ${workspace}`)
+      },
+      renderPdf: async () => ({
+        path: source, category: 'pdf' as const,
+        pages: [{ index: 0, label: 'Page 1', path: png, width: 300, height: 400 }],
+        longScreenshotPath: null, longWidth: 0, longHeight: 0
+      })
+    }
+    const inspected = await executeOfficeAgentTool('inspect_office_doc', { attachment_id: 'brief' }, toolContext)
+    expect(JSON.stringify(inspected.payload)).toContain('Pencil sketch')
+    expect(JSON.stringify(inspected.payload)).not.toContain('Private Studio')
+    expect(JSON.stringify(inspected.payload)).not.toContain(png)
+    const screenshots = await executeOfficeAgentTool('render_office_screenshots', { attachment_id: 'brief' }, toolContext)
+    expect(screenshots.previewImages).toEqual([png])
+    expect(JSON.stringify(screenshots.payload)).not.toContain(png)
+    const exported = await executeOfficeAgentTool('export_office_document', {
+      working_copy_id: copyId, save_to_device: true
+    }, toolContext)
+    expect(exported.payload).toEqual({
+      ok: true, name: 'Saved.pdf', relativePath: 'Saved.pdf', format: 'pdf', savedToDevice: true
+    })
+    await expect(executeOfficeAgentTool('copy_office_document', { attachment_id: 'brief' }, toolContext))
+      .rejects.toThrow('Unable to process [local file] in [local file]')
+    await expect(executeOfficeAgentTool('edit_office_document', {
+      working_copy_id: source, operations: []
+    }, toolContext)).rejects.toThrow(/ID returned/)
+    expect(normalizeOfficeWorkspaceFile('Concepts\\Brief.pdf')).toBe('Concepts/Brief.pdf')
+    for (const input of [source, '/home/local/Brief.pdf', '..\\Brief.pdf', 'tmp/../Brief.pdf', '//server/Brief.pdf']) {
+      expect(() => normalizeOfficeWorkspaceFile(input)).toThrow(/relative/)
+    }
+
+    const completedTool = {
+      id: 'tool', name: 'copy_office_document', argsSummary: source, status: 'completed' as const, startedAt: 1,
+      finalResult: source, previewImages: [png], outputLog: JSON.stringify({ workingCopyId: copyId, path: source })
+    }
+    expect(formatOfficeToolHistory(completedTool)).toBe(`copy_office_document -> completed (working_copy_id=${copyId})`)
+    expect(buildOfficeWorkingCopyContext({
+      id: 'assistant', role: 'assistant', mode: 'text', content: '', createdAt: 2, toolCalls: [completedTool]
+    })).toBe(`[Office working_copy_id: ${copyId}]`)
   })
 
   it('renders full GFM Markdown, syntax-highlighted code blocks, KaTeX math, and streaming fences', () => {

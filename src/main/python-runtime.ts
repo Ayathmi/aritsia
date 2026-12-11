@@ -107,12 +107,20 @@ export class PythonRuntimeManager {
    * Never downloads Python over the network at runtime.
    */
   public ensureExtracted(): string {
+    const archivePath = this.getBundledArchivePaths().find((p) => fs.existsSync(p))
+    let existingPython: string | null = null
     for (const dir of this.getRuntimeDirsToCheck()) {
       const found = this.findPythonInDir(dir)
-      if (found) return found
+      if (!found) continue
+      existingPython ||= found
+      const sitePackages = process.platform === 'win32'
+        ? path.join(path.dirname(found), 'Lib', 'site-packages')
+        : path.join(path.dirname(found), '..', 'lib', 'python3.12', 'site-packages')
+      if (!app.isPackaged || !archivePath || fs.existsSync(path.join(sitePackages, 'pypdf'))) {
+        return found
+      }
     }
 
-    const archivePath = this.getBundledArchivePaths().find((p) => fs.existsSync(p))
     if (archivePath) {
       const targetDir = this.getExtractionTargetDir()
       fs.mkdirSync(targetDir, { recursive: true })
@@ -135,6 +143,7 @@ export class PythonRuntimeManager {
       const extractedExe = this.findPythonInDir(targetDir)
       if (extractedExe) return extractedExe
     }
+    if (existingPython) return existingPython
 
     // Fallback on macOS/Linux when running without a bundled native runtime archive
     if (process.platform !== 'win32') {

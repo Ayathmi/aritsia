@@ -1,5 +1,8 @@
 package com.aritsia.client
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
@@ -46,6 +49,7 @@ class AritsiaNativeBridge(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val protectionPreferences = activity.getSharedPreferences("secret_protection", Context.MODE_PRIVATE)
 
     private val storageRoot: File by lazy {
         File(activity.filesDir, "aritsia").apply { mkdirs() }
@@ -127,6 +131,8 @@ class AritsiaNativeBridge(
                 p.isNotBlank() && File(p).exists()
             }
 
+            "fs.fileSize" -> File(params.getString("path")).length()
+
             "fs.readText" -> {
                 val p = params.optString("path")
                 val f = File(p)
@@ -139,9 +145,10 @@ class AritsiaNativeBridge(
                 f.parentFile?.mkdirs()
                 // Atomic write to avoid partial JSON corruption
                 val tmp = File(f.parentFile, "${f.name}.tmp_${System.nanoTime()}")
-                tmp.writeText(content, StandardCharsets.UTF_8)
-                if (!tmp.renameTo(f)) {
-                    f.writeText(content, StandardCharsets.UTF_8)
+                try {
+                    tmp.writeText(content, StandardCharsets.UTF_8)
+                    check(tmp.renameTo(f)) { "Could not replace ${f.name}" }
+                } finally {
                     tmp.delete()
                 }
                 true
@@ -239,6 +246,12 @@ class AritsiaNativeBridge(
                 JSONArray(paths)
             }
 
+            "dialog.pickImages" -> JSONArray(activity.pickImagesSuspending())
+            "dialog.pickJson" -> activity.pickJsonSuspending()
+            "intent.takeOpenedJson" -> JSONArray(activity.takeOpenedJson())
+            "intent.readOpenedJson" -> activity.readOpenedJson(params.getString("path"))
+            "intent.releaseOpenedJson" -> activity.releaseOpenedJson(params.getString("path"))
+
             "dialog.saveFile" -> {
                 val sourcePath = params.optString("sourcePath")
                 val suggestedName = params.optString("suggestedName", File(sourcePath).name.ifBlank { "aritsia_export.png" })
@@ -251,6 +264,11 @@ class AritsiaNativeBridge(
                 val filePath = params.optString("filePath")
                 val mimeType = params.optString("mimeType", "*/*")
                 shareFile(filePath, mimeType)
+                true
+            }
+
+            "shell.copyPng" -> {
+                copyPng(params.getString("base64"))
                 true
             }
 
@@ -285,24 +303,31 @@ class AritsiaNativeBridge(
             }
 
             "secrets.status" -> {
-                val ok = try {
-                    getOrCreateSecretKey() != null
+                val available = try {
+                    getOrCreateSecretKey()
+                    true
                 } catch (_: Exception) {
+                    protectionPreferences.edit().putBoolean("failed", true).commit()
                     false
                 }
                 JSONObject()
-                    .put("available", ok)
-                    .put("backend", if (ok) "android_keystore" else "fallback_plaintext")
+                    .put("available", available)
+                    .put("failed", protectionPreferences.getBoolean("failed", false))
+            }
+
+            "secrets.setFailure" -> {
+                check(protectionPreferences.edit().putBoolean("failed", params.getBoolean("failed")).commit()) {
+                    "Could not save key protection status"
+                }
+                true
             }
 
             "secrets.encrypt" -> {
-                val plain = params.optString("plaintext", "")
-                encryptWithKeystore(plain)
+                JSONObject().put("encrypted", encryptWithKeystore(params.getString("plaintext")))
             }
 
             "secrets.decrypt" -> {
-                val cipherText = params.optString("ciphertext", "")
-                decryptWithKeystore(cipherText)
+                JSONObject().put("plaintext", decryptWithKeystore(params.getString("ciphertext")))
             }
 
             else -> throw IllegalArgumentException("Unknown native bridge method: $method")
@@ -349,7 +374,7 @@ class AritsiaNativeBridge(
 
     private suspend fun shareFile(filePath: String, mimeType: String) = withContext(Dispatchers.Main) {
         val file = File(filePath)
-        if (!file.exists()) {
+        if (!file.isFile) {
             throw IllegalArgumentException("File does not exist: $filePath")
         }
         val uri = FileProvider.getUriForFile(
@@ -360,11 +385,30 @@ class AritsiaNativeBridge(
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType.ifBlank { "*/*" }
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newUri(activity.contentResolver, file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         activity.startActivity(Intent.createChooser(shareIntent, file.name))
     }
 
+    private suspend fun copyPng(base64: String) {
+        require(base64.length <= 140_000_000) { "PNG is too large to copy" }
+        val bytes = Base64.decode(base64, Base64.DEFAULT)
+        val signature = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 13, 10, 26, 10)
+        require(bytes.size > signature.size && bytes.copyOf(signature.size).contentEquals(signature)) {
+            "Expected PNG clipboard data"
+        }
+        val dir = File(cacheRoot, "clipboard").apply { mkdirs() }
+        val file = File.createTempFile("aritsia_", ".png", dir)
+        file.writeBytes(bytes)
+        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+        withContext(Dispatchers.Main) {
+            val clipboard = activity.getSystemService(ClipboardManager::class.java)
+            clipboard.setPrimaryClip(ClipData.newUri(activity.contentResolver, "Aritsia PNG", uri))
+        }
+    }
+
+    @Synchronized
     private fun getOrCreateSecretKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
@@ -398,20 +442,16 @@ class AritsiaNativeBridge(
     }
 
     private fun decryptWithKeystore(encoded: String): String {
-        if (encoded.isEmpty()) return ""
-        if (!encoded.startsWith("aks:")) return encoded
-        return try {
-            val combined = Base64.decode(encoded.removePrefix("aks:"), Base64.NO_WRAP)
-            val ivLen = combined[0].toInt() and 0xFF
-            val iv = combined.copyOfRange(1, 1 + ivLen)
-            val enc = combined.copyOfRange(1 + ivLen, combined.size)
-            val key = getOrCreateSecretKey()
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-            String(cipher.doFinal(enc), StandardCharsets.UTF_8)
-        } catch (e: Exception) {
-            Log.w(TAG, "Keystore decrypt fallback: ${e.message}")
-            ""
-        }
+        require(encoded.startsWith("aks:")) { "Invalid key ciphertext" }
+        val combined = Base64.decode(encoded.removePrefix("aks:"), Base64.NO_WRAP)
+        require(combined.isNotEmpty()) { "Invalid key ciphertext" }
+        val ivLen = combined[0].toInt() and 0xFF
+        require(ivLen > 0 && combined.size > 1 + ivLen) { "Invalid key ciphertext" }
+        val iv = combined.copyOfRange(1, 1 + ivLen)
+        val enc = combined.copyOfRange(1 + ivLen, combined.size)
+        val key = getOrCreateSecretKey()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(enc), StandardCharsets.UTF_8)
     }
 }

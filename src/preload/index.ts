@@ -80,8 +80,8 @@ export const aritsiaApi: AritsiaBridge = {
 
   settings: {
     get: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),
-    update: (patch: Partial<AppSettings>): Promise<AppSettings> =>
-      ipcRenderer.invoke('settings:update', patch),
+    update: (patch: Partial<AppSettings>, options?: { verifySecrets?: boolean }): Promise<AppSettings> =>
+      ipcRenderer.invoke('settings:update', patch, options),
     migrateStorage: (newRoot: string): Promise<AppSettings> =>
       ipcRenderer.invoke('settings:migrateStorage', newRoot)
   },
@@ -117,6 +117,11 @@ export const aritsiaApi: AritsiaBridge = {
 
   security: {
     getSecretStatus: () => ipcRenderer.invoke('security:getSecretStatus'),
+    onSecretStatusChanged: (callback: () => void) => {
+      const listener = () => callback()
+      ipcRenderer.on('security:secretStatusChanged', listener)
+      return () => { ipcRenderer.removeListener('security:secretStatusChanged', listener) }
+    },
     deleteProviderSecret: (providerId: string) =>
       ipcRenderer.invoke('security:deleteProviderSecret', providerId),
     listAuditLogs: (limit?: number) => ipcRenderer.invoke('security:listAuditLogs', limit),
@@ -215,15 +220,7 @@ export const aritsiaApi: AritsiaBridge = {
       history: TimelineItem[]
     }): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('openai:sendText', payload),
 
-    generateImage: (payload: {
-      requestId: string
-      workspaceId: string
-      sessionId: string
-      itemId: string
-      providerId?: string
-      params: ImageGenerationParams
-    }): Promise<{ ok: boolean; error?: string }> =>
-      ipcRenderer.invoke('openai:generateImage', payload),
+    generateImage: (payload) => ipcRenderer.invoke('openai:generateImage', payload),
 
     abort: (requestId: string): Promise<boolean> => ipcRenderer.invoke('openai:abort', requestId),
 
@@ -292,6 +289,9 @@ export const aritsiaApi: AritsiaBridge = {
       suggestedName?: string
     }): Promise<{ canceled: boolean; outputPath?: string }> =>
       ipcRenderer.invoke('art:exportDataUrlPng', payload),
+
+    copyImageDataUrl: (payload: { dataUrl: string }) =>
+      ipcRenderer.invoke('art:copyImageDataUrl', payload),
 
     stageDataUrlPng: (payload: {
       sessionId: string

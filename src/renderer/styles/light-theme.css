@@ -27,14 +27,27 @@ html.light {
   /* Ink Hierarchy */
   --ag-text-rgb: 15 23 42;
   --ag-secondary-rgb: 71 85 105;
-  --ag-muted-rgb: 118 131 152;
+  --ag-muted-rgb: 82 96 117;
 
   /* Brand & Semantic Accents */
   --ag-accent-rgb: 37 99 235;
   --ag-accent-strong-rgb: 29 78 216;
-  --ag-success-rgb: 22 163 74;
-  --ag-danger-rgb: 220 38 38;
-  --ag-warn-rgb: 217 119 6;
+  --ag-success-rgb: 21 128 61;
+  --ag-danger-rgb: 185 28 28;
+  --ag-warn-rgb: 146 64 14;
+  --ag-action-rgb: 37 99 235;
+  --ag-action-hover-rgb: 29 78 216;
+  --ag-on-action-rgb: 255 255 255;
+  --ag-grid: rgba(30, 41, 59, 0.16);
+  --ag-plot-axis: #526075;
+  --ag-plot-dot: #fff;
+  --ag-plot-blue: #1d4ed8;
+  --ag-plot-teal: #0f766e;
+  --ag-plot-purple: #6d28d9;
+  --ag-plot-amber: #92400e;
+  --ag-plot-green: #166534;
+  --ag-plot-pink: #a21caf;
+  --ag-plot-red: #be123c;
 
   /* Light Mode Shadows */
   --ag-shadow-glow: 0 0 28px rgba(37, 99, 235, 0.18);
@@ -154,7 +167,9 @@ html.light input[type='range']:not(.opacity-0):not(.ag-slider)::-webkit-slider-t
  * ========================================================================== */
 html.light .bg-\[\#09090b\],
 html.light .bg-\[\#09090c\],
-html.light .bg-\[\#09090d\] {
+html.light .bg-\[\#09090d\],
+html.light .bg-\[\#0a0b0f\],
+html.light .bg-\[\#0b0c10\] {
   background-color: #f1f5f9 !important;
 }
 
@@ -176,14 +191,22 @@ html.light .bg-\[\#111115\],
 html.light .bg-\[\#111216\],
 html.light .bg-\[\#111217\],
 html.light .bg-\[\#111318\],
+html.light .bg-\[\#0e0e12\],
+html.light .bg-\[\#0e0f13\],
+html.light .bg-\[\#12131a\],
 html.light .bg-\[\#13141a\],
 html.light .bg-\[\#13141b\],
 html.light .bg-\[\#141419\],
+html.light .bg-\[\#14151b\],
 html.light .bg-\[\#14151c\] {
   background-color: #f8fafc !important;
 }
 
 html.light .bg-\[\#111216\]\/90,
+html.light .bg-\[\#0b0c10\]\/85,
+html.light .bg-\[\#14151c\]\/82,
+html.light .bg-\[\#16171d\]\/95,
+html.light .bg-\[\#16171e\]\/95,
 html.light .bg-\[\#16171f\]\/90 {
   background-color: rgba(255, 255, 255, 0.94) !important;
 }
@@ -191,8 +214,13 @@ html.light .bg-\[\#16171f\]\/90 {
 html.light .bg-\[\#15151a\],
 html.light .bg-\[\#16161b\],
 html.light .bg-\[\#16171d\],
+html.light .bg-\[\#16171e\],
 html.light .bg-\[\#18181d\] {
   background-color: #ffffff !important;
+}
+
+html.light .hover\:bg-\[\#1e202b\]:hover {
+  background-color: rgb(var(--ag-hover-rgb)) !important;
 }
 
 /* User chat bubble stands out softly in cool accent tint */
@@ -375,6 +403,18 @@ html.light .text-white\/80 {
   color: #0f172a !important;
 }
 
+html.light .text-white\/75,
+html.light .text-white\/70,
+html.light .text-white\/65,
+html.light .text-white\/60,
+html.light .text-white\/55,
+html.light .text-white\/50,
+html.light .text-white\/45,
+html.light .text-white\/40,
+html.light .text-white\/20 {
+  color: rgb(var(--ag-secondary-rgb)) !important;
+}
+
 /* Preserve white text on dark/colored semantic buttons & overlays */
 html.light .bg-red-500\/20,
 html.light .bg-red-500\/15 {
@@ -382,10 +422,9 @@ html.light .bg-red-500\/15 {
   border-color: rgba(220, 38, 38, 0.28) !important;
 }
 
-html.light .bg-\[\#e53935\]:hover,
-html.light .bg-\[\#e53935\]:hover *,
-html.light .bg-black\/60,
-html.light .bg-black\/60 *,
+html.light .bg-black\/60.text-white,
+html.light .bg-black\/65.text-white\/75,
+html.light .bg-black\/80.text-white,
 html.light .bg-black\/85 > button,
 html.light .bg-black\/85 > button *,
 html.light .bg-black\/88 > button,
@@ -393,19 +432,27 @@ html.light .bg-black\/88 > button * {
   color: #ffffff !important;
 }
 
-html.light .hover\:text-white:hover {
+html.light .hover\:text-white:hover,
+html.light .hover\:text-white\/90:hover {
   color: #0f172a !important;
+}
+
+html.light .bg-black\/65.hover\:text-white:hover {
+  color: #fff !important;
 }
 
 /* Rich saturated semantic badge & alert text */
 html.light .text-amber-200,
-html.light .text-amber-300 {
-  color: #b45309 !important;
+html.light .text-amber-300,
+html.light .text-amber-400 {
+  color: rgb(var(--ag-warn-rgb)) !important;
 }
 
 html.light .text-emerald-200,
 html.light .text-emerald-300,
-html.light .text-emerald-400 {
+html.light .text-emerald-400,
+html.light .text-emerald-200\/90,
+html.light .text-emerald-300\/70 {
   color: #15803d !important;
 }
 
@@ -428,9 +475,13 @@ html.light .text-sky-400 {
 }
 
 html.light .text-purple-200,
-html.light .text-purple-300 {
+html.light .text-purple-300,
+html.light .text-purple-400 {
   color: #7e22ce !important;
 }
+
+html.light .text-\[\#a8c7fa\] { color: var(--ag-plot-blue) !important; }
+html.light .text-\[\#60e8c8\] { color: var(--ag-plot-teal) !important; }
 
 html.light .text-orange-300,
 html.light .text-orange-400 {

@@ -3,8 +3,11 @@
  * Installed automatically in `src/renderer/main.tsx` when running inside the Android WebView shell.
  */
 import type { AritsiaBridge } from '../shared/bridge-types'
+import { AndroidAuditStore } from './android-audit'
+import { AndroidSecretStore } from './android-secrets'
 import type {
   AppSettings,
+  AuditLogEntry,
   AskQuestionState,
   AttachmentItem,
   ControlMode,
@@ -12,6 +15,7 @@ import type {
   GifDisassembleResult,
   ImageGenEvent,
   ImageInspectResult,
+  NetworkAuditEntry,
   OfficeDocInfo,
   OfficeRenderResult,
   PsdInspectResult,
@@ -35,7 +39,11 @@ import {
   type ModelVendor
 } from '@shared/models'
 import { getAllowedToolNames } from '@shared/agent-tools'
+import { evaluateToolAuthorization } from '@shared/capability-policy'
 import { redactSensitiveText, validateEndpointBaseUrl } from '@shared/security'
+import { importSafeConfigTemplate, stripSecretsForExport } from '@shared/safe-config'
+import { executeOfficeAgentTool, isOfficeAgentTool, isOfficeWriteTool, officeMaxPages } from './office-tools'
+import { renderPdfOfficeScreenshotsAndroid } from './android-pdf-screenshots'
 import {
   buildStatsOverview,
   canAgentCommunicate,
@@ -45,6 +53,8 @@ import {
   isAbortError,
   isLocalOnlyAttachment,
   normalizeProvidersOnSettings,
+  resolveEffectiveImageConfig,
+  resolveEffectiveTextConfig,
   resolveUserAsk,
   shouldAutoCompact,
   waitForUserAsk
@@ -66,8 +76,8 @@ import {
 import {
   fetchModelsNative,
   runContextCompactionNative,
-  runImageGenerationNativeWithRetry,
-  runTextStreamNativeWithRetry
+  runImageGenerationNativeWithRetry as runNativeImageRequest,
+  runTextStreamNativeWithRetry as runNativeTextRequest
 } from './android-openai'
 
 const VENDOR_LOGO_URLS: Partial<Record<ModelVendor, string>> = {
@@ -101,30 +111,86 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
   let sessionsCache: Map<string, Session> | null = null
   let usageCache: UsageRecord[] | null = null
   let historyCache: GenerationRecord[] | null = null
-  const ANDROID_SECRET_SENTINEL = '__ARITSIA_KEYSTORE_ENC__:'
+  const secretStore = new AndroidSecretStore()
+  const audit = new AndroidAuditStore(async () => (await getEnv()).storageRoot)
+  let initialSettings: Promise<AppSettings> | null = null
+  let lastSettingsWrite: Promise<unknown> = Promise.resolve()
 
-  const encryptSecretAndroid = async (plain: string): Promise<string> => {
-    if (!plain || plain.startsWith(ANDROID_SECRET_SENTINEL)) return plain
+  const logAudit = (event: Omit<AuditLogEntry, 'id' | 'timestamp' | 'prevHash' | 'hash'>) =>
+    audit.append(event, settingsCache?.redactPathsInLogs).catch(() => {})
+
+  const auditRequest = async <T>(
+    request: () => Promise<T>,
+    endpoint: string,
+    entry: Omit<NetworkAuditEntry, 'id' | 'timestamp' | 'originalPsdUploaded' | 'endpointHost' | 'status'>
+  ): Promise<T> => {
+    let endpointHost = ''
+    let status: NetworkAuditEntry['status'] = 'error'
+    try { endpointHost = new URL(endpoint).host } catch { /* skip invalid destinations */ }
     try {
-      const res = await invokeNative<{ encrypted?: string }>('secrets.encrypt', {
-        plaintext: plain
-      })
-      if (res?.encrypted) return `${ANDROID_SECRET_SENTINEL}${res.encrypted}`
-    } catch {
-      // Fallback if Keystore unavailable
+      const result = await request()
+      status = 'ok'
+      return result
+    } finally {
+      if (endpointHost) await audit.recordNetwork({ ...entry, endpointHost, status }).catch(() => {})
     }
-    return plain
   }
 
-  const decryptSecretAndroid = async (val: string): Promise<string> => {
-    if (!val || !val.startsWith(ANDROID_SECRET_SENTINEL)) return val
+  const estimateTextBytes = (value: string) => new TextEncoder().encode(value).byteLength
+
+  const estimateAttachmentBytes = async (attachments: AttachmentItem[]): Promise<number> => {
+    const sizes = await Promise.all(attachments.map(async (attachment) => {
+      const path = attachment.selection?.submissionMode === 'inpaint_mask'
+        ? attachment.path
+        : attachment.selection?.extractedPath || attachment.path
+      if (!path) return 0
+      return invokeNative<number>('fs.fileSize', { path }).catch(() => 0)
+    }))
+    return sizes.reduce((sum, size) => sum + size, 0)
+  }
+
+  const runTextStreamNativeWithRetry: typeof runNativeTextRequest = async (request) => {
+    const config = resolveEffectiveTextConfig(request.settings, request.providerId)
+    const provider = request.settings.providers.find((item) =>
+      item.id === (request.providerId || request.settings.defaultTextProviderId))
+    const attachments = request.history.flatMap((item) => item.attachments || [])
+    const images = attachments.filter((attachment) => !isLocalOnlyAttachment(attachment))
+    return auditRequest(() => runNativeTextRequest(request), config.apiKey ? config.baseUrl : '', {
+      kind: 'text',
+      providerName: provider?.name || 'Default',
+      model: request.model,
+      attachmentKinds: [...new Set(images.map((attachment) => attachment.kind))],
+      estimatedBytes: request.history.reduce((bytes, item) => bytes + estimateTextBytes(item.content || ''), 0) +
+        await estimateAttachmentBytes(images)
+    })
+  }
+
+  const runImageGenerationNativeWithRetry: typeof runNativeImageRequest = async (request) => {
+    const config = resolveEffectiveImageConfig(request.settings, request.providerId)
+    const provider = request.settings.providers.find((item) =>
+      item.id === (request.providerId || request.settings.defaultImageProviderId))
+    const attachments = (request.params.attachments || []).filter((attachment) => !isLocalOnlyAttachment(attachment))
+    return auditRequest(() => runNativeImageRequest(request), config.apiKey ? config.baseUrl : '', {
+      kind: 'image',
+      providerName: provider?.name || 'Default',
+      model: request.params.model,
+      attachmentKinds: attachments.map((attachment) => attachment.kind),
+      estimatedBytes: estimateTextBytes(request.params.prompt) + await estimateAttachmentBytes(attachments)
+    })
+  }
+
+  const exportJson = async (stem: string, content: string) => {
+    const fileName = `${stem}_${crypto.randomUUID()}.json`
+    const tmpPath = joinPath((await getEnv()).cacheDir, fileName)
+    await invokeNative('fs.writeText', { path: tmpPath, content })
     try {
-      const res = await invokeNative<{ plaintext?: string }>('secrets.decrypt', {
-        encrypted: val.slice(ANDROID_SECRET_SENTINEL.length)
+      return await invokeNative<{ canceled: boolean; outputPath?: string }>('dialog.saveFile', {
+        sourcePath: tmpPath,
+        suggestedName: `${stem}_${new Date().toISOString().slice(0, 10)}.json`,
+        mimeType: 'application/json'
       })
-      return res?.plaintext ?? ''
-    } catch {
-      return ''
+    } finally {
+      await invokeNative('fs.delete', { path: tmpPath }).catch(() => {})
     }
   }
 
@@ -162,6 +228,18 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
   const subAgentControllers = new Map<string, AbortController>()
   const textListeners = new Set<(ev: TextStreamEvent) => void>()
   const imageListeners = new Set<(ev: ImageGenEvent) => void>()
+  const openedJsonListeners = new Set<(paths: string[]) => void>()
+  let pendingOpenedJson: string[] = []
+  const receiveOpenedJson = async () => {
+    const paths = await invokeNative<string[]>('intent.takeOpenedJson').catch(() => [])
+    pendingOpenedJson.push(...paths)
+    if (pendingOpenedJson.length > 0 && openedJsonListeners.size > 0) {
+      const batch = pendingOpenedJson
+      pendingOpenedJson = []
+      for (const listener of openedJsonListeners) listener(batch)
+    }
+  }
+  onNativeEvent('native:openedJsonReady', () => void receiveOpenedJson())
 
   let runningTaskCount = 0
   const syncForegroundService = (title?: string, detail?: string) => {
@@ -210,19 +288,17 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
   }
 
   // --- Persistence Helpers ---
-  const loadSettings = async (): Promise<AppSettings> => {
-    if (settingsCache) return structuredClone(settingsCache)
+  const readSettings = async (): Promise<AppSettings> => {
     const env = await getEnv()
     const cfgPath = joinPath(env.storageRoot, 'config.json')
     const defaults = createDefaultSettings(env.storageRoot)
     const raw = await invokeNative<string | null>('fs.readText', { path: cfgPath })
     if (!raw) {
-      settingsCache = defaults
       await invokeNative('fs.writeText', {
         path: cfgPath,
         content: JSON.stringify(defaults, null, 2)
       })
-      return structuredClone(defaults)
+      return defaults
     }
     try {
       const parsed = JSON.parse(raw) as Partial<AppSettings>
@@ -238,30 +314,44 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         enableAdobeTools: false,
         storageRoot: env.storageRoot
       }
-      // S01: Hydrate Android Keystore encrypted API keys
-      if (merged.textApi?.apiKey) {
-        merged.textApi.apiKey = await decryptSecretAndroid(merged.textApi.apiKey)
+      const hydrated = await secretStore.hydrate(merged)
+      if (merged.resetControlModeOnRestart !== false && merged.controlMode === 'unrestricted') {
+        hydrated.settings.controlMode = 'read_only'
       }
-      if (merged.imageApi?.apiKey) {
-        merged.imageApi.apiKey = await decryptSecretAndroid(merged.imageApi.apiKey)
-      }
-      for (const p of merged.providers || []) {
-        if (p.apiKey) {
-          p.apiKey = await decryptSecretAndroid(p.apiKey)
+      const normalized = normalizeProvidersOnSettings(hydrated.settings)
+      if (hydrated.needsMigration) {
+        try {
+          const protectedSettings = await secretStore.protect(normalized, false)
+          await invokeNative('fs.writeText', {
+            path: cfgPath,
+            content: JSON.stringify(protectedSettings.settings, null, 2)
+          })
+          await protectedSettings.committed()
+        } catch {
+          // Preserve the previous configuration if migrating legacy keys fails.
         }
       }
-      if (merged.resetControlModeOnRestart !== false && merged.controlMode === 'unrestricted') {
-        merged.controlMode = 'read_only'
-      }
-      settingsCache = normalizeProvidersOnSettings(merged)
-      return structuredClone(settingsCache)
+      return normalized
     } catch {
-      settingsCache = defaults
-      return structuredClone(defaults)
+      return defaults
     }
   }
 
-  const saveSettings = async (patch: Partial<AppSettings>): Promise<AppSettings> => {
+  const loadSettings = async (): Promise<AppSettings> => {
+    if (!settingsCache) {
+      initialSettings ??= readSettings().then((settings) => {
+        settingsCache = settings
+        return settings
+      }).finally(() => { initialSettings = null })
+      await initialSettings
+    }
+    return structuredClone(settingsCache!)
+  }
+
+  const writeSettings = async (
+    patch: Partial<AppSettings>,
+    options?: { verifySecrets?: boolean; clearProviderId?: string }
+  ): Promise<AppSettings> => {
     const cur = await loadSettings()
     const env = await getEnv()
     const next: AppSettings = {
@@ -300,25 +390,40 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         }
       }
     }
-    settingsCache = normalizeProvidersOnSettings(next)
-    // S01: Encrypt secrets with Android Keystore AES-256-GCM before writing config.json
-    const diskClone = structuredClone(settingsCache)
-    if (diskClone.textApi?.apiKey) {
-      diskClone.textApi.apiKey = await encryptSecretAndroid(diskClone.textApi.apiKey)
+    const normalized = normalizeProvidersOnSettings(next)
+    const clearedSlots = new Set<string>()
+    if (options?.clearProviderId) {
+      clearedSlots.add(`provider:${options.clearProviderId}`)
+      if (normalized.defaultTextProviderId === options.clearProviderId) clearedSlots.add('text')
+      if (normalized.defaultImageProviderId === options.clearProviderId) clearedSlots.add('image')
     }
-    if (diskClone.imageApi?.apiKey) {
-      diskClone.imageApi.apiKey = await encryptSecretAndroid(diskClone.imageApi.apiKey)
-    }
-    for (const p of diskClone.providers || []) {
-      if (p.apiKey) {
-        p.apiKey = await encryptSecretAndroid(p.apiKey)
-      }
-    }
+    const protectedSettings = await secretStore.protect(normalized, Boolean(options?.verifySecrets), clearedSlots)
+      .catch(async (error) => {
+        await logAudit({ category: 'secret_access', action: 'protect_api_key', outcome: 'error', summary: 'API key protection failed' })
+        throw error
+      })
     await invokeNative('fs.writeText', {
       path: joinPath(env.storageRoot, 'config.json'),
-      content: JSON.stringify(diskClone, null, 2)
+      content: JSON.stringify(protectedSettings.settings, null, 2)
     })
+    settingsCache = normalized
+    await protectedSettings.committed()
+    if (options?.verifySecrets) {
+      await logAudit({ category: 'secret_access', action: 'protect_api_key', outcome: 'confirmed', summary: 'Saved API key settings' })
+    }
+    if (cur.controlMode !== normalized.controlMode) {
+      await logAudit({ category: 'mode_change', action: 'change_control_mode', outcome: 'confirmed', summary: `${cur.controlMode} → ${normalized.controlMode}` })
+    }
     return structuredClone(settingsCache)
+  }
+
+  const saveSettings = (
+    patch: Partial<AppSettings>,
+    options?: { verifySecrets?: boolean; clearProviderId?: string }
+  ): Promise<AppSettings> => {
+    const write = lastSettingsWrite.then(() => writeSettings(patch, options))
+    lastSettingsWrite = write.catch(() => {})
+    return write
   }
 
   const loadWorkspaces = async (): Promise<Workspace[]> => {
@@ -621,17 +726,23 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
       }
       settings: AppSettings
       history: TimelineItem[]
+      officeAttachmentHistory?: TimelineItem[]
       primaryPsdPath?: string
       currentGoal: import('@shared/types').IterationGoal | null
       generatedDir: string
       signal: AbortSignal
       generatedCountThisTurn: number
+      officeToolCallsThisTurn?: number
+      officeContentRead?: boolean
     }
   ): Promise<{ ok: boolean; summary: string; payload: Record<string, unknown> }> => {
-    const allowed = new Set(
-      getAllowedToolNames(ctx.controlMode, { enableAdobeTools: false, allowSubAgents: true })
-    )
-    if (!allowed.has(toolName)) {
+    const allowed = getAllowedToolNames(ctx.controlMode, {
+      enableAdobeTools: false,
+      enableOfficeTools: ctx.settings.enableOfficeTools === true,
+      allowSubAgents: true
+    })
+    if (!allowed.includes(toolName)) {
+      await logAudit({ category: 'tool_call', action: toolName, outcome: 'blocked', summary: `Blocked in ${ctx.controlMode}` })
       return {
         ok: false,
         summary: `Blocked: ${toolName}`,
@@ -718,7 +829,18 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           : allFiles
         ).slice(0, 60)
         summary = `${matched.length} files`
-        payload = { ok: true, totalMatched: matched.length, files: matched }
+        payload = {
+          ok: true,
+          totalMatched: matched.length,
+          files: matched.map((file) => {
+            if (!isOfficeDocFile(file.name)) return file
+            const { path, rootFolder: _rootFolder, ...info } = file
+            const primary = ws?.primaryFolder?.replace(/\/$/, '')
+            return primary && path.startsWith(`${primary}/`)
+              ? { ...info, workspace_file: path.slice(primary.length + 1) }
+              : info
+          })
+        }
       } else if (toolName === 'inspect_art_file') {
         const requested = String(args.file_path || '').trim()
         if (!requested) throw new Error('file_path is required')
@@ -737,59 +859,81 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           summary = `PSD ${psd.width}×${psd.height} (${psd.layerCount} layers)`
           payload = { ok: true, format: 'PSD', ...psd }
         } else if (isOfficeDocFile(candidate)) {
-          const doc = await callPython<OfficeDocInfo>('inspect_office_doc', {
-            file_path: candidate,
-            thumb_dir: env.cacheDir,
-            render_preview: true
-          })
-          summary = `${doc.format.toUpperCase()} (${doc.pageCount})`
-          previewImages = doc.previewPath ? [doc.previewPath] : undefined
-          payload = { ok: true, ...doc }
+          throw new Error('Use inspect_office_doc for Office and PDF documents when Office tools are enabled.')
         } else {
           const img = await callPython<ImageInspectResult>('inspect_image', { file_path: candidate })
           summary = `${img.format} ${img.width}×${img.height}`
           payload = { ok: true, ...img }
         }
-      } else if (toolName === 'inspect_office_doc') {
-        const requested = String(args.file_path || '').trim()
-        if (!requested) throw new Error('file_path is required')
-        const candidate = requested.startsWith('/')
-          ? requested
-          : joinPath(ws?.primaryFolder || env.storageRoot, requested)
-        if (!isPosixToolPathAllowed(candidate, allowedRoots, ctx.controlMode)) {
-          throw new Error('Access denied: file is outside active workspace sandbox.')
-        }
-        const doc = await callPython<OfficeDocInfo>('inspect_office_doc', {
-          file_path: candidate,
-          thumb_dir: env.cacheDir,
-          render_preview: true
+      } else if (isOfficeAgentTool(toolName)) {
+        const decision = evaluateToolAuthorization({
+          toolName,
+          controlMode: ctx.controlMode,
+          allowedBuiltInTools: allowed,
+          isMcpTool: false,
+          taintedByUntrustedData: ctx.officeContentRead || (ctx.officeAttachmentHistory || ctx.history).some(
+            (item) => item.attachments?.some((attachment) => attachment.kind === 'office')
+          ),
+          dryRunHighRiskTools: ctx.settings.dryRunHighRiskTools,
+          twoPhaseWorkspaceWrites: ctx.settings.twoPhaseWorkspaceWrites,
+          budgetLimits: ws?.budgetLimits || ctx.settings.budgetLimits,
+          toolCallsThisTurn: ctx.officeToolCallsThisTurn || 0,
+          generatedImagesThisTurn: ctx.generatedCountThisTurn
         })
-        summary = `${doc.format.toUpperCase()} (${doc.pageCount})`
-        previewImages = doc.previewPath ? [doc.previewPath] : undefined
-        payload = { ok: true, ...doc }
-      } else if (toolName === 'render_office_screenshots') {
-        const requested = String(args.file_path || '').trim()
-        if (!requested) throw new Error('file_path is required')
-        const candidate = requested.startsWith('/')
-          ? requested
-          : joinPath(ws?.primaryFolder || env.storageRoot, requested)
-        if (!isPosixToolPathAllowed(candidate, allowedRoots, ctx.controlMode)) {
-          throw new Error('Access denied: file is outside active workspace sandbox.')
+        if (!decision.allowed) throw new Error(decision.reason || 'Office tool is not permitted.')
+        ctx.officeToolCallsThisTurn = (ctx.officeToolCallsThisTurn || 0) + 1
+        if (decision.requiresConfirmation) {
+          const zh = ctx.settings.locale === 'zh_CN'
+          const approve = zh ? '允许本次执行' : 'Approve once'
+          const ask: AskQuestionState = {
+            askId: `ask_office_${ctx.sessionId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            question: `${zh ? '确认办公文档操作' : 'Confirm Office document operation'}\n${rawCommand.slice(0, 800)}`,
+            options: [approve, zh ? '拒绝执行' : 'Deny'],
+            status: 'pending',
+            createdAt: Date.now()
+          }
+          const askEvent = {
+            requestId: ctx.requestId,
+            sessionId: ctx.sessionId,
+            agentId: ctx.agentId,
+            itemId: ctx.itemId
+          }
+          emitText({ ...askEvent, type: 'ask_prompt', ask })
+          notifyAndroid(
+            zh ? 'Aritsia 需要安全操作确认' : 'Aritsia Security Confirmation',
+            toolName, false, ctx.sessionId, ctx.agentId
+          )
+          const reply = await waitForUserAsk(ask, ctx.signal)
+          emitText({
+            ...askEvent,
+            type: 'ask_resolved',
+            ask: {
+              ...ask,
+              status: reply.skipped ? 'skipped' : 'answered',
+              answer: reply.skipped ? undefined : reply.answer,
+              answeredAt: Date.now()
+            }
+          })
+          if (reply.skipped || reply.answer !== approve) throw new Error('Office operation was declined.')
         }
-        const outDir = joinPath(env.cacheDir, 'office_renders', sanitizeFsName(ctx.sessionId, 'draft'))
-        const rendered = await callPython<OfficeRenderResult>('render_office_screenshots', {
-          file_path: candidate,
-          output_dir: outDir,
-          max_pages: typeof args.max_pages === 'number' ? args.max_pages : 15,
-          include_long_screenshot: args.include_long_screenshot !== false
+        if (!isOfficeWriteTool(toolName)) ctx.officeContentRead = true
+        const rendered = await executeOfficeAgentTool(toolName, args, {
+          workspaceRoot: ws?.primaryFolder,
+          history: ctx.officeAttachmentHistory || ctx.history,
+          callPython,
+          outputDir: joinPath(env.cacheDir, 'office_renders', `${Date.now()}_${Math.random().toString(36).slice(2)}`),
+          saveToDeviceDefault: true,
+          saveToDevice: async (sourcePath, suggestedName) => {
+            const result = await invokeNative<{ canceled: boolean }>('dialog.saveFile', {
+              sourcePath, suggestedName, mimeType: guessOfficeMimeType(sourcePath)
+            })
+            return !result.canceled
+          },
+          renderPdf: renderPdfOfficeScreenshotsAndroid
         })
-        const previews = rendered.pages.slice(0, 4).map((p) => p.path)
-        if (rendered.longScreenshotPath && previews.length === 0) {
-          previews.push(rendered.longScreenshotPath)
-        }
-        summary = `Rendered ${rendered.pages.length} page(s)`
-        previewImages = previews.length > 0 ? previews : undefined
-        payload = { ok: true, ...rendered }
+        summary = rendered.summary
+        payload = rendered.payload
+        previewImages = rendered.previewImages
       } else if (toolName === 'prepare_image_prompt') {
         const prompt = String(args.prompt || '').trim()
         if (!prompt) throw new Error('prompt cannot be empty')
@@ -1248,10 +1392,18 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           error: ok ? undefined : summary
         }
       })
+      await logAudit({ category: 'tool_call', action: toolName, outcome: ok ? 'allowed' : 'error', summary: ok ? 'Tool completed' : 'Tool failed' })
       return { ok, summary, payload }
     } catch (err) {
       const endedAt = Date.now()
       const errMsg = err instanceof Error ? err.message : String(err)
+      const denied = errMsg.startsWith('Access denied:')
+      await logAudit({
+        category: denied ? 'out_of_workspace_blocked' : 'tool_call',
+        action: toolName,
+        outcome: denied ? 'blocked' : 'error',
+        summary: denied ? 'Access outside the workspace was blocked' : 'Tool failed'
+      })
       await appendTraceEvent(ctx.sessionId, {
         id: `tr_tlerr_${endedAt}_${Math.random().toString(36).slice(2, 5)}`,
         kind: 'span',
@@ -1311,7 +1463,12 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         onNativeEvent<
           { kind: 'settings' } | { kind: 'agent'; sessionId: string; agentId: string | null }
         >('native:navigate', cb),
-      onSharedFiles: (cb) => onNativeEvent<string[]>('native:sharedFiles', cb)
+      onSharedFiles: (cb) => onNativeEvent<string[]>('native:sharedFiles', cb),
+      onOpenJson: (cb) => {
+        openedJsonListeners.add(cb)
+        void receiveOpenedJson()
+        return () => openedJsonListeners.delete(cb)
+      }
     },
 
     python: {
@@ -1335,6 +1492,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
     },
 
     dialog: {
+      pickImages: () => invokeNative<string[]>('dialog.pickImages'),
       pickFolders: async () => {
         const res = await invokeNative<string[]>('dialog.pickFolder')
         return Array.isArray(res) ? res : []
@@ -1555,7 +1713,12 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
     },
 
     openai: {
-      fetchModels: fetchModelsNative,
+      fetchModels: (config, fallback) => {
+        const endpoint = config.useCustomBaseUrl ? config.customBaseUrl : fallback || 'https://api.openai.com'
+        return auditRequest(() => fetchModelsNative(config, fallback), endpoint, {
+          kind: 'models', providerName: '', model: '', attachmentKinds: [], estimatedBytes: 0
+        })
+      },
 
       checkProviderHealth: async (config, fallbackBaseUrl, expectedModel) => {
         const started = Date.now()
@@ -1587,7 +1750,9 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           }
         }
         try {
-          const fetched = await fetchModelsNative(config, fallbackBaseUrl)
+          const fetched = await auditRequest(() => fetchModelsNative(config, fallbackBaseUrl), targetUrl, {
+            kind: 'probe', providerName: '', model: expectedModel || '', attachmentKinds: [], estimatedBytes: 0
+          })
           const latencyMs = Date.now() - started
           if (
             expectedModel &&
@@ -1735,6 +1900,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           },
           settings,
           history: effectiveHistory,
+          officeAttachmentHistory: payload.history,
           primaryPsdPath: payload.primaryPsdPath,
           currentGoal: payload.activeGoal ?? null,
           generatedDir,
@@ -1983,7 +2149,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
             payload.sessionId,
             null
           )
-          return { ok: true }
+          return { ok: true, images }
         } catch (err) {
           const aborted = isAbortError(err)
           const errMsg = err instanceof Error ? err.message : String(err)
@@ -2375,12 +2541,29 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           'office_renders',
           sanitizeFsName(payload.sessionId || 'draft', 'draft')
         )
+        if (payload.filePath.toLowerCase().endsWith('.pdf')) {
+          return renderPdfOfficeScreenshotsAndroid(payload.filePath, {
+            outputDir: outDir,
+            pageIndexes: Array.from({ length: officeMaxPages(payload.maxPages, 30) }, (_, index) => index + 1),
+            longScreenshot: payload.includeLongScreenshot ?? true
+          })
+        }
         return callPython<OfficeRenderResult>('render_office_screenshots', {
           file_path: payload.filePath,
           output_dir: outDir,
           max_pages: payload.maxPages ?? 30,
           include_long_screenshot: payload.includeLongScreenshot ?? true
         })
+      },
+
+      shareImage: async ({ path }) => {
+        await invokeNative('shell.shareFile', { filePath: path, mimeType: guessImageMimeType(path) })
+      },
+
+      copyImageDataUrl: async ({ dataUrl }) => {
+        const prefix = 'data:image/png;base64,'
+        if (!dataUrl.startsWith(prefix)) throw new Error('Expected a PNG image')
+        await invokeNative('shell.copyPng', { base64: dataUrl.slice(prefix.length) })
       },
 
       exportDataUrlPng: async (payload) => {
@@ -2421,32 +2604,48 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
 
     security: {
       getSecretStatus: async (): Promise<SecretProtectionStatus> => {
-        try {
-          const st = await invokeNative<{ available: boolean; backend?: string }>('secrets.status')
-          return {
-            available: Boolean(st?.available),
-            backend: st?.available ? 'android_keystore' : 'fallback_plaintext'
-          }
-        } catch {
-          return { available: false, backend: 'fallback_plaintext' }
-        }
+        await loadSettings()
+        return secretStore.status()
       },
+      onSecretStatusChanged: (cb) => secretStore.subscribe(cb),
       deleteProviderSecret: async (providerId: string) => {
         const s = await loadSettings()
         const providers = (s.providers || []).map((p) =>
           p.id === providerId ? { ...p, apiKey: '' } : p
         )
-        await saveSettings({ providers })
+        await saveSettings({ providers }, { clearProviderId: providerId })
+        await logAudit({ category: 'secret_access', action: 'delete_provider_secret', target: providerId, outcome: 'confirmed', summary: 'Removed provider credential' })
         return true
       },
-      listAuditLogs: async () => [],
-      verifyAuditChain: async () => ({ valid: true, checkedCount: 0 }),
-      clearAuditLogs: async () => true,
-      exportAuditReport: async () => ({ canceled: true, privacyFindings: [] }),
-      listNetworkAudit: async () => [],
-      clearNetworkAudit: async () => true,
-      exportSafeConfig: async () => ({ canceled: true }),
-      importSafeConfig: async () => ({ canceled: true })
+      listAuditLogs: (limit) => audit.list(limit),
+      verifyAuditChain: () => audit.verify(),
+      clearAuditLogs: () => audit.clear(),
+      exportAuditReport: async (redactPaths) => {
+        const { content, privacyFindings } = await audit.exportReport(redactPaths)
+        const result = await exportJson('aritsia_audit', content)
+        return { ...result, privacyFindings }
+      },
+      listNetworkAudit: (limit) => audit.listNetwork(limit),
+      clearNetworkAudit: () => audit.clearNetwork(),
+      exportSafeConfig: async () => {
+        const config = stripSecretsForExport(await loadSettings())
+        const result = await exportJson('aritsia_config', JSON.stringify(config, null, 2))
+        if (!result.canceled) await logAudit({ category: 'secret_access', action: 'export_safe_config', outcome: 'confirmed', summary: 'Exported configuration without credentials' })
+        return result
+      },
+      readOpenedJson: (path) => invokeNative<string>('intent.readOpenedJson', { path }),
+      releaseOpenedJson: async (path) => { await invokeNative('intent.releaseOpenedJson', { path }) },
+      importSafeConfig: async (openedPath) => {
+        const content = openedPath
+          ? await invokeNative<string>('intent.readOpenedJson', { path: openedPath })
+          : await invokeNative<string | null>('dialog.pickJson')
+        if (content === null) return { canceled: true }
+        const existing = await loadSettings()
+        const { patch, importedProviders } = importSafeConfigTemplate(JSON.parse(content.replace(/^\uFEFF/, '')), existing)
+        const updated = await saveSettings(patch)
+        await logAudit({ category: 'secret_access', action: 'import_safe_config', outcome: 'confirmed', summary: `Imported ${importedProviders} provider templates` })
+        return { canceled: false, importedProviders, settings: updated }
+      }
     },
 
     history: {

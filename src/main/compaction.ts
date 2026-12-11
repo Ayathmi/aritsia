@@ -1,4 +1,5 @@
 import type { AppSettings, CompactionStrategy, TextApiType, TimelineItem } from '@shared/types'
+import { formatOfficeToolHistory, isOfficeToolHistory } from '../core/office-tools'
 
 /**
  * Rough cross-language token estimator (works reliably across CJK and Latin text).
@@ -140,7 +141,7 @@ Structure your summary cleanly with these sections:
 2. Active Art Assets, PSD Layers, Visual Style & Prompts
 3. User Constraints, Preferences & Feedback
 4. Current State & Immediate Next Steps
-Be factual, specific about file paths/layer names/model choices/visual details, and concise.`
+Be factual, specific about file paths/layer names/model choices/visual details, and concise. Preserve Office attachment IDs and working copy IDs as written.`
 
 function buildTranscriptForCompaction(items: TimelineItem[]): string {
   const lines: string[] = []
@@ -153,12 +154,15 @@ function buildTranscriptForCompaction(items: TimelineItem[]): string {
     const parts: string[] = []
     if (it.content?.trim()) parts.push(it.content.trim().slice(0, 3000))
     if (it.attachments && it.attachments.length > 0) {
-      parts.push(`Attachments: ${it.attachments.map((a) => a.name).join(', ')}`)
+      parts.push(`Attachments: ${it.attachments
+        .map((a) => a.kind === 'office' ? `[office attachment id=${a.id}] ${a.name}` : a.name).join(', ')}`)
     }
     if (it.toolCalls && it.toolCalls.length > 0) {
       parts.push(
         `Tools: ${it.toolCalls
-          .map((tc) => `${tc.name}(${tc.argsSummary}) -> ${tc.finalResult || tc.resultSummary || tc.status}`)
+          .map((tc) => isOfficeToolHistory(tc)
+            ? formatOfficeToolHistory(tc)
+            : `${tc.name}(${tc.argsSummary}) -> ${tc.finalResult || tc.resultSummary || tc.status}`)
           .join('; ')}`
       )
     }

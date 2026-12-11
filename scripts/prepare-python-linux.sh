@@ -35,10 +35,10 @@ chmod +x "$PY_BIN"
 
 echo "[Aritsia] Installing Pillow, psd-tools, numpy, scipy, aggdraw & Office libs..."
 "$PY_BIN" -m pip install --no-cache-dir --upgrade pip
-"$PY_BIN" -m pip install --no-cache-dir pillow psd-tools numpy scipy aggdraw python-docx openpyxl python-pptx xlrd olefile
+"$PY_BIN" -m pip install --no-cache-dir pillow psd-tools numpy scipy aggdraw python-docx openpyxl python-pptx xlrd olefile pypdf==6.20.0
 
 echo "[Aritsia] Verifying Linux Python imports..."
-"$PY_BIN" -c "import sys, PIL, numpy, scipy, aggdraw, psd_tools, docx, openpyxl, pptx, xlrd, olefile; print('Python:', sys.version); print('Pillow:', PIL.__version__, 'docx:', docx.__version__, 'openpyxl:', openpyxl.__version__, 'pptx:', pptx.__version__)"
+"$PY_BIN" -c "import sys, PIL, numpy, scipy, aggdraw, psd_tools, docx, openpyxl, pptx, xlrd, olefile, pypdf; print('Python:', sys.version); print('Pillow:', PIL.__version__, 'docx:', docx.__version__, 'openpyxl:', openpyxl.__version__, 'pptx:', pptx.__version__, 'pypdf:', pypdf.__version__)"
 
 echo "[Aritsia] Packing ${OUT_ARCHIVE}..."
 rm -rf "${PROJECT_ROOT}/python-runtime"

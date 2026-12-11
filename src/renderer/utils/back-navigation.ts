@@ -14,9 +14,11 @@ const stack: Entry[] = []
  * Push a LIFO Android hardware/gesture back handler.
  * Returning `false` from a handler indicates it did not consume the back event.
  */
-export function registerBackHandler(handler: BackHandler): () => void {
+export function registerBackHandler(handler: BackHandler, fallback = false): () => void {
   const id = nextId++
-  stack.push({ id, handler })
+  const entry = { id, handler }
+  if (fallback) stack.unshift(entry)
+  else stack.push(entry)
   return () => {
     const idx = stack.findIndex((e) => e.id === id)
     if (idx >= 0) stack.splice(idx, 1)

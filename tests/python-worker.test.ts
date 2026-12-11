@@ -121,7 +121,7 @@ describe('Bundled offline Python JSON-RPC worker', () => {
     }
   })
 
-  it('parses, screenshots (with stitched long PNG), and edits Office documents (docx, xlsx, pptx)', async () => {
+  it('parses and renders stitched screenshots of Office documents (docx, xlsx, pptx)', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-office-test-'))
     try {
       const samples = await rpc<{ docx: string; xlsx: string; pptx: string }>(
@@ -208,13 +208,111 @@ describe('Bundled offline Python JSON-RPC worker', () => {
         expect(rendered.longHeight).toBeGreaterThan(200)
       }
 
-      // 3. Direct editing RPC must be strictly removed (read-only Office architecture)
+      // Editing a caller-supplied source path is unavailable.
       await expect(
         rpc('edit_office_doc', {
           file_path: samples.docx,
           edits: {}
         })
       ).rejects.toThrow(/Unknown method/i)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('edits and exports workspace copies of DOCX, XLSX, PPTX and PDF without touching originals', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-office-edits-'))
+    try {
+      const workspace = fs.mkdtempSync(path.join(tmpDir, 'workspace-'))
+      const samples = await rpc<{ docx: string; xlsx: string; pptx: string }>(
+        'create_sample_office_docs', { output_dir: tmpDir }
+      )
+      const pdf = path.join(tmpDir, 'sample.pdf')
+      const objects = [
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>'
+      ]
+      let rawPdf = '%PDF-1.4\n'
+      const offsets = objects.map((object, index) => {
+        const offset = Buffer.byteLength(rawPdf)
+        rawPdf += `${index + 1} 0 obj\n${object}\nendobj\n`
+        return offset
+      })
+      const xref = Buffer.byteLength(rawPdf)
+      rawPdf += `xref\n0 4\n0000000000 65535 f \n${offsets
+        .map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}`
+      rawPdf += `trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+      fs.writeFileSync(pdf, rawPdf)
+
+      const edits = [
+        {
+          source: samples.docx,
+          format: 'docx',
+          operations: [{ action: 'append_paragraph', text: 'Aritsia Word edit' }],
+          expected: 'Aritsia Word edit'
+        },
+        {
+          source: samples.xlsx,
+          format: 'xlsx',
+          operations: [{ action: 'set_cell', sheet: 'Assets', cell: 'B3', value: 'Aritsia Excel edit' }],
+          expected: 'Aritsia Excel edit'
+        },
+        {
+          source: samples.pptx,
+          format: 'pptx',
+          operations: [{ action: 'append_slide', title: 'Aritsia PowerPoint edit', text: 'New content' }],
+          expected: 'Aritsia PowerPoint edit'
+        },
+        {
+          source: pdf,
+          format: 'pdf',
+          operations: [
+            { action: 'rotate_page', page: 1, degrees: 90 },
+            { action: 'add_text_annotation', page: 1, rect: [20, 20, 180, 70], text: 'Aritsia PDF edit' }
+          ],
+          expected: 'Aritsia PDF edit'
+        }
+      ]
+      for (const { source, format, operations, expected } of edits) {
+        const original = fs.readFileSync(source)
+        const working = await rpc<{ workingCopyId: string; relativePath: string }>(
+          'copy_office_working_document', { workspace_root: workspace, source_path: source }
+        )
+        const params = { workspace_root: workspace, working_copy_id: working.workingCopyId }
+        const workingPath = path.join(workspace, working.relativePath)
+        expect(fs.readFileSync(workingPath)).toEqual(original)
+        await expect(rpc('edit_office_working_document', {
+          ...params, operations: [...operations, { action: 'invalid_operation' }]
+        })).rejects.toThrow(/Unknown/)
+        expect(fs.readFileSync(workingPath)).toEqual(original)
+
+        await rpc('edit_office_working_document', { ...params, operations })
+        expect(fs.readFileSync(source)).toEqual(original)
+        const outputName = `published.${format}`
+        await rpc('export_office_working_document', { ...params, output_name: outputName })
+        const exported = path.join(workspace, outputName)
+        expect(fs.readFileSync(exported)).toEqual(fs.readFileSync(workingPath))
+        if (format === 'pdf') {
+          const doc = await rpc('inspect_pdf_document', { file_path: exported })
+          expect(doc.pageCount).toBe(1)
+          const contents = fs.readFileSync(exported, 'utf8')
+          expect(contents).toContain('/Rotate 90')
+          expect(contents).toContain('/FreeText')
+        } else {
+          const doc = await rpc('inspect_office_doc', { file_path: exported, render_preview: false })
+          expect(JSON.stringify(doc)).toContain(expected)
+        }
+        await expect(rpc('export_office_working_document', { ...params, output_name: outputName }))
+          .rejects.toThrow(/already exists/)
+        await expect(rpc('export_office_working_document', { ...params, output_name: `../escaped.${format}` }))
+          .rejects.toThrow(/filename/)
+        await expect(rpc('edit_office_working_document', { ...params, workspace_root: tmpDir, operations }))
+          .rejects.toThrow(/does not exist/)
+      }
+      await expect(rpc('edit_office_working_document', {
+        workspace_root: workspace, working_copy_id: samples.docx, operations: edits[0].operations
+      })).rejects.toThrow(/identifier/)
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }

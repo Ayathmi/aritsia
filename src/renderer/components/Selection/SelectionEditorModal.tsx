@@ -24,6 +24,7 @@ import type { AttachmentItem, SelectionExtractInfo } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
+import { useAndroidPhoneLayout } from '../../utils/android-layout'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
 import { RangeSlider } from '../ui/RangeSlider'
 
@@ -189,18 +190,13 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
   const [applying, setApplying] = useState(false)
   const [canUndo, setCanUndo] = useState(false)
   const [canRedo, setCanRedo] = useState(false)
-  const [viewport, setViewport] = useState(() => ({
-    w: typeof window !== 'undefined' ? window.innerWidth : 1024,
-    h: typeof window !== 'undefined' ? window.innerHeight : 768
-  }))
   const [floatingTip, setFloatingTip] = useState<string | null>(null)
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false)
   const tipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const isAndroid = window.aritsia.platform === 'android'
-  // Oppo Pad Mini (~600dp+ short edge) vs Android Phones (~360-430dp short edge)
-  const isAndroidPad = isAndroid && Math.min(viewport.w, viewport.h) >= 540
-  const isAndroidPhone = isAndroid && !isAndroidPad
+  const isAndroidPhone = useAndroidPhoneLayout()
+  const isAndroidPad = isAndroid && !isAndroidPhone
 
   const triggerFloatingTip = useCallback((label: string) => {
     setFloatingTip(label)
@@ -208,13 +204,8 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
     tipTimerRef.current = setTimeout(() => setFloatingTip(null), 1350)
   }, [])
 
-  useEffect(() => {
-    const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight })
-    window.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('resize', onResize)
-      if (tipTimerRef.current) clearTimeout(tipTimerRef.current)
-    }
+  useEffect(() => () => {
+    if (tipTimerRef.current) clearTimeout(tipTimerRef.current)
   }, [])
 
   // Canvases:
@@ -838,7 +829,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
     <div className="space-y-3.5">
       {editorMode === 'outpaint' ? (
         <div className="space-y-3">
-          <div className="text-[12px] font-medium text-white">
+          <div className="text-[12px] font-medium text-ag-text">
             {locale === 'zh_CN' ? '四边扩展像素 (Outpaint)' : 'Canvas Padding (px)'}
           </div>
           <div className="grid grid-cols-2 gap-2 text-[11.5px]">
@@ -851,7 +842,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 step={32}
                 value={padLeft}
                 onChange={(e) => setPadLeft(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
               />
             </label>
             <label className="space-y-1">
@@ -863,7 +854,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 step={32}
                 value={padRight}
                 onChange={(e) => setPadRight(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
               />
             </label>
             <label className="space-y-1">
@@ -875,7 +866,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 step={32}
                 value={padTop}
                 onChange={(e) => setPadTop(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
               />
             </label>
             <label className="space-y-1">
@@ -887,7 +878,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 step={32}
                 value={padBottom}
                 onChange={(e) => setPadBottom(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
               />
             </label>
           </div>
@@ -897,7 +888,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               onClick={() => {
                 setPadLeft(256); setPadRight(256); setPadTop(0); setPadBottom(0)
               }}
-              className="px-2 py-1 rounded bg-white/[0.06] text-[11px] text-ag-secondary"
+              className="px-2 py-1 rounded bg-ag-hover text-[11px] text-ag-secondary"
             >
               {locale === 'zh_CN' ? '左右 +256' : 'H +256'}
             </button>
@@ -906,7 +897,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               onClick={() => {
                 setPadLeft(0); setPadRight(0); setPadTop(256); setPadBottom(256)
               }}
-              className="px-2 py-1 rounded bg-white/[0.06] text-[11px] text-ag-secondary"
+              className="px-2 py-1 rounded bg-ag-hover text-[11px] text-ag-secondary"
             >
               {locale === 'zh_CN' ? '上下 +256' : 'V +256'}
             </button>
@@ -915,7 +906,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               onClick={() => {
                 setPadLeft(192); setPadRight(192); setPadTop(192); setPadBottom(192)
               }}
-              className="px-2 py-1 rounded bg-white/[0.06] text-[11px] text-ag-secondary"
+              className="px-2 py-1 rounded bg-ag-hover text-[11px] text-ag-secondary"
             >
               {locale === 'zh_CN' ? '四周 +192' : 'All +192'}
             </button>
@@ -928,7 +919,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               <div>
                 <div className="flex justify-between text-[12px] mb-1">
                   <span className="text-ag-secondary">{t(locale, 'selBrushSize')}</span>
-                  <span className="text-white">{brushSize}px</span>
+                  <span className="text-ag-text">{brushSize}px</span>
                 </div>
                 <RangeSlider min={4} max={240} value={brushSize} onChange={setBrushSize} />
               </div>
@@ -936,7 +927,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 <div>
                   <div className="flex justify-between text-[12px] mb-1">
                     <span className="text-ag-secondary">{t(locale, 'selBrushHardness')}</span>
-                    <span className="text-white">{softHardness}%</span>
+                    <span className="text-ag-text">{softHardness}%</span>
                   </div>
                   <RangeSlider min={0} max={95} value={softHardness} onChange={setSoftHardness} />
                 </div>
@@ -960,7 +951,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             </div>
           )}
 
-          <div className="space-y-2 pt-2 border-t border-white/[0.08]">
+          <div className="space-y-2 pt-2 border-t border-ag-border">
             <div className="text-[11.5px] font-medium text-ag-secondary">{t(locale, 'selSubmissionMode')}</div>
             <label className="flex items-start gap-2 text-[12px] text-ag-text cursor-pointer">
               <input
@@ -988,18 +979,18 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             )}
           </div>
 
-          <div className="space-y-2.5 pt-2 border-t border-white/[0.08]">
+          <div className="space-y-2.5 pt-2 border-t border-ag-border">
             <div>
               <div className="flex justify-between text-[11.5px] mb-1">
                 <span className="text-ag-secondary">{locale === 'zh_CN' ? '边缘羽化' : 'Feather'}</span>
-                <span className="text-white">{featherPx}px</span>
+                <span className="text-ag-text">{featherPx}px</span>
               </div>
               <RangeSlider min={0} max={48} value={featherPx} onChange={setFeatherPx} />
             </div>
             <div>
               <div className="flex justify-between text-[11.5px] mb-1">
                 <span className="text-ag-secondary">{locale === 'zh_CN' ? '选区扩展 / 收缩' : 'Expand / Contract'}</span>
-                <span className="text-white">{expandPx > 0 ? `+${expandPx}` : expandPx}px</span>
+                <span className="text-ag-text">{expandPx > 0 ? `+${expandPx}` : expandPx}px</span>
               </div>
               <RangeSlider min={-32} max={32} value={expandPx} onChange={setExpandPx} />
             </div>
@@ -1011,7 +1002,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
 
   const interactiveCanvas = (
     <div
-      className="relative bg-checkerboard rounded-lg shadow-[0_0_0_1px_rgba(255,255,255,0.12)] overflow-hidden"
+      className="relative bg-checkerboard rounded-lg ring-1 ring-ag-borderStrong overflow-hidden"
       style={{
         width: `${imgSize.w * zoom}px`,
         height: `${imgSize.h * zoom}px`
@@ -1043,7 +1034,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
   // Left-side vertical brush size slider + Undo/Redo/Invert/Clear stack.
   if (isAndroidPad) {
     return (
-      <div className="fixed inset-0 z-50 bg-[#0b0c10] flex flex-col overflow-hidden select-none">
+      <div className="fixed inset-0 z-50 bg-ag-bg flex flex-col overflow-hidden select-none">
         {/* Top Floating Procreate Header: Left = Borderless Tools | Right = Borderless Modes & Apply */}
         <div
           style={{
@@ -1051,19 +1042,19 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             paddingLeft: 'max(0.9rem, var(--aritsia-inset-left, 0px))',
             paddingRight: 'max(0.9rem, var(--aritsia-inset-right, 0px))'
           }}
-          className="relative z-20 flex items-center justify-between gap-3 pb-2 bg-[#0b0c10]/85 backdrop-blur-md"
+          className="relative z-20 flex items-center justify-between gap-3 pb-2 bg-ag-surface/90 backdrop-blur-md"
         >
           {/* Top-Left: Close + Borderless, textless Tool icons */}
           <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={handleClosePreserveDraft}
-              className="p-2 text-white/70 hover:text-white active:scale-95 transition"
+              className="p-2 text-ag-secondary hover:text-ag-text active:scale-95 transition"
               aria-label="Close"
             >
               <X className="w-5 h-5" />
             </button>
-            <div className="w-px h-4 bg-white/15 mx-1" />
+            <div className="w-px h-4 bg-ag-active mx-1" />
             {toolButtons.map((tb) => {
               const active = editorMode === 'selection' && tool === tb.id
               return (
@@ -1076,7 +1067,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                     triggerFloatingTip(tb.label)
                   }}
                   className={`p-2.5 transition active:scale-90 ${
-                    active ? 'text-sky-400 drop-shadow-[0_0_8px_rgba(56,189,248,0.55)]' : 'text-white/65 hover:text-white'
+                    active ? 'text-ag-accent drop-shadow-[0_0_8px_rgba(56,189,248,0.55)]' : 'text-ag-secondary hover:text-ag-text'
                   }`}
                   aria-label={tb.label}
                 >
@@ -1101,8 +1092,8 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               }}
               className={`p-2.5 transition active:scale-90 ${
                 editorMode === 'outpaint'
-                  ? 'text-sky-400 drop-shadow-[0_0_8px_rgba(56,189,248,0.55)]'
-                  : 'text-white/65 hover:text-white'
+                  ? 'text-ag-accent drop-shadow-[0_0_8px_rgba(56,189,248,0.55)]'
+                  : 'text-ag-secondary hover:text-ag-text'
               }`}
               aria-label="Outpaint"
             >
@@ -1116,10 +1107,10 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               const active = opMode === m.id
               const activeColor =
                 m.id === 'subtract'
-                  ? 'text-rose-400 drop-shadow-[0_0_8px_rgba(248,113,113,0.55)]'
+                  ? 'text-ag-danger drop-shadow-[0_0_8px_rgba(248,113,113,0.55)]'
                   : m.id === 'intersect'
-                    ? 'text-amber-300 drop-shadow-[0_0_8px_rgba(251,191,36,0.55)]'
-                    : 'text-sky-400 drop-shadow-[0_0_8px_rgba(56,189,248,0.55)]'
+                    ? 'text-ag-warn drop-shadow-[0_0_8px_rgba(251,191,36,0.55)]'
+                    : 'text-ag-accent drop-shadow-[0_0_8px_rgba(56,189,248,0.55)]'
               return (
                 <button
                   key={m.id}
@@ -1130,7 +1121,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                     triggerFloatingTip(m.label)
                   }}
                   className={`p-2.5 transition active:scale-90 ${
-                    active ? activeColor : 'text-white/65 hover:text-white'
+                    active ? activeColor : 'text-ag-secondary hover:text-ag-text'
                   }`}
                   aria-label={m.label}
                 >
@@ -1139,7 +1130,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               )
             })}
 
-            <div className="w-px h-4 bg-white/15 mx-1" />
+            <div className="w-px h-4 bg-ag-active mx-1" />
 
             <button
               type="button"
@@ -1158,7 +1149,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                   return next
                 })
               }}
-              className={`p-2 transition ${showMaskOverlay ? 'text-white' : 'text-white/40'}`}
+              className={`p-2 transition ${showMaskOverlay ? 'text-ag-text' : 'text-ag-muted'}`}
               aria-label="Overlay"
             >
               {showMaskOverlay ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
@@ -1167,7 +1158,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             <button
               type="button"
               onClick={() => setMobileSheetOpen((v) => !v)}
-              className={`p-2 transition ${mobileSheetOpen ? 'text-sky-400' : 'text-white/70 hover:text-white'}`}
+              className={`p-2 transition ${mobileSheetOpen ? 'text-ag-accent' : 'text-ag-secondary hover:text-ag-text'}`}
               aria-label="Parameters"
             >
               <SlidersHorizontal className="w-4 h-4" />
@@ -1177,7 +1168,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               type="button"
               disabled={applying}
               onClick={handleApply}
-              className="ml-1.5 h-8 px-4 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] flex items-center gap-1.5 disabled:opacity-50"
+              className="ml-1.5 h-8 px-4 rounded-full bg-ag-text text-ag-bg font-medium text-[12.5px] flex items-center gap-1.5 disabled:opacity-50"
             >
               {applying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
               <span>{t(locale, 'selApply')}</span>
@@ -1187,7 +1178,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
 
         {/* Temporary Floating Pill Notification on Tool / Mode / Slider tap */}
         {floatingTip && (
-          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-4 py-1.5 rounded-full bg-black/80 backdrop-blur-md text-white text-[12.5px] font-medium shadow-panel animate-ag-fade-up">
+          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-4 py-1.5 rounded-full bg-ag-elevated backdrop-blur-md text-ag-text text-[12.5px] font-medium shadow-panel animate-ag-fade-up">
             {floatingTip}
           </div>
         )}
@@ -1199,7 +1190,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
           {/* Procreate Left-Side Vertical Brush Size Slider + Undo/Redo/Invert/Clear Rail */}
           <div
             style={{ left: 'max(0.75rem, var(--aritsia-inset-left, 0px))' }}
-            className="fixed top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 py-3 px-1.5 rounded-2xl bg-[#14151c]/82 backdrop-blur-md shadow-panel"
+            className="fixed top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 py-3 px-1.5 rounded-2xl bg-ag-elevated/90 backdrop-blur-md shadow-panel"
           >
             <VerticalBrushSlider
               min={4}
@@ -1213,7 +1204,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               type="button"
               onClick={handleUndo}
               disabled={!canUndo}
-              className="p-2 text-white/80 hover:text-white disabled:opacity-25 active:scale-90 transition"
+              className="p-2 text-ag-text hover:text-ag-text disabled:opacity-25 active:scale-90 transition"
               aria-label={t(locale, 'selUndo')}
             >
               <Undo2 className="w-4 h-4" />
@@ -1222,7 +1213,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               type="button"
               onClick={handleRedo}
               disabled={!canRedo}
-              className="p-2 text-white/80 hover:text-white disabled:opacity-25 active:scale-90 transition"
+              className="p-2 text-ag-text hover:text-ag-text disabled:opacity-25 active:scale-90 transition"
               aria-label={t(locale, 'selRedo')}
             >
               <Redo2 className="w-4 h-4" />
@@ -1233,7 +1224,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 handleInvert()
                 triggerFloatingTip(t(locale, 'selInvert'))
               }}
-              className="p-2 text-white/75 hover:text-white active:scale-90 transition"
+              className="p-2 text-ag-secondary hover:text-ag-text active:scale-90 transition"
               aria-label={t(locale, 'selInvert')}
             >
               <Contrast className="w-4 h-4" />
@@ -1244,7 +1235,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 handleClear()
                 triggerFloatingTip(t(locale, 'selClear'))
               }}
-              className="p-2 text-white/75 hover:text-rose-400 active:scale-90 transition"
+              className="p-2 text-ag-secondary hover:text-ag-danger active:scale-90 transition"
               aria-label={t(locale, 'selClear')}
             >
               <Trash2 className="w-4 h-4" />
@@ -1252,11 +1243,11 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
           </div>
 
           {/* Bottom-Right Subtle Zoom Pill */}
-          <div className="fixed bottom-5 right-5 z-30 flex items-center gap-1 px-2 py-1 rounded-full bg-[#14151c]/82 backdrop-blur-md text-white/80">
+          <div className="fixed bottom-5 right-5 z-30 flex items-center gap-1 px-2 py-1 rounded-full bg-ag-elevated/90 backdrop-blur-md text-ag-text">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.15).toFixed(2))))}
-              className="p-1 hover:text-white"
+              className="p-1 hover:text-ag-text"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
@@ -1264,7 +1255,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(3, Number((z + 0.15).toFixed(2))))}
-              className="p-1 hover:text-white"
+              className="p-1 hover:text-ag-text"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
@@ -1275,7 +1266,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
         {mobileSheetOpen && (
           <>
             <div className="fixed inset-0 z-30" onClick={() => setMobileSheetOpen(false)} />
-            <div className="fixed top-16 right-5 z-40 w-[300px] max-h-[72vh] overflow-y-auto rounded-2xl bg-[#16171e]/95 backdrop-blur-md border border-white/[0.12] p-4 shadow-panel animate-ag-fade-up">
+            <div className="fixed top-16 right-5 z-40 w-[300px] max-h-[72vh] overflow-y-auto rounded-2xl bg-ag-elevated/95 backdrop-blur-md border border-ag-borderStrong p-4 shadow-panel animate-ag-fade-up">
               {renderParamsControls()}
             </div>
           </>
@@ -1288,17 +1279,17 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
   // Slim top action strip, maximized touch canvas, inline brush size quick-slider, bottom tool dock & slide-up sheet.
   if (isAndroidPhone) {
     return (
-      <div className="fixed inset-0 z-50 bg-[#0b0c10] flex flex-col overflow-hidden select-none">
+      <div className="fixed inset-0 z-50 bg-ag-bg flex flex-col overflow-hidden select-none">
         {/* Slim Huashijie Top Header */}
         <div
           style={{ paddingTop: 'max(0.5rem, var(--aritsia-inset-top, 0px))' }}
-          className="px-2.5 pb-2 bg-[#121319]/95 border-b border-white/[0.07] grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 shrink-0"
+          className="px-2.5 pb-2 bg-ag-surface/95 border-b border-ag-border grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 shrink-0"
         >
           <div className="flex items-center gap-0.5">
             <button
               type="button"
               onClick={handleClosePreserveDraft}
-              className="p-2 rounded-lg text-white/80 hover:text-white"
+              className="p-2 rounded-lg text-ag-text hover:text-ag-text"
               aria-label="Close"
             >
               <X className="w-4 h-4" />
@@ -1307,7 +1298,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               type="button"
               onClick={handleUndo}
               disabled={!canUndo}
-              className="p-2 rounded-lg text-white/80 disabled:opacity-25"
+              className="p-2 rounded-lg text-ag-text disabled:opacity-25"
               aria-label={t(locale, 'selUndo')}
             >
               <Undo2 className="w-4 h-4" />
@@ -1316,7 +1307,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               type="button"
               onClick={handleRedo}
               disabled={!canRedo}
-              className="p-2 rounded-lg text-white/80 disabled:opacity-25"
+              className="p-2 rounded-lg text-ag-text disabled:opacity-25"
               aria-label={t(locale, 'selRedo')}
             >
               <Redo2 className="w-4 h-4" />
@@ -1327,65 +1318,53 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.15).toFixed(2))))}
-              className="p-1.5 text-ag-secondary"
+              className="p-1.5 max-[359px]:px-1 text-ag-secondary"
+              aria-label={locale === 'zh_CN' ? '缩小' : 'Zoom Out'}
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
-            <span className="text-[11px] tabular-nums text-ag-secondary min-w-[36px] text-center">
+            <span className="text-[11px] tabular-nums text-ag-secondary min-w-[36px] max-[359px]:min-w-[30px] text-center">
               {Math.round(zoom * 100)}%
             </span>
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(3, Number((z + 0.15).toFixed(2))))}
-              className="p-1.5 text-ag-secondary"
+              className="p-1.5 max-[359px]:px-1 text-ag-secondary"
+              aria-label={locale === 'zh_CN' ? '放大' : 'Zoom In'}
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={handleInvert}
-              className="p-2 rounded-lg text-ag-secondary"
-              aria-label={t(locale, 'selInvert')}
-            >
-              <Contrast className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={handleClear}
-              className="p-2 rounded-lg text-ag-secondary hover:text-rose-400"
-              aria-label={t(locale, 'selClear')}
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
+          <div className="flex items-center justify-end">
             <button
               type="button"
               disabled={applying}
               onClick={handleApply}
-              className="ml-1 px-3 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12px] flex items-center gap-1 disabled:opacity-50"
+              aria-label={t(locale, 'selApply')}
+              className="px-3 py-1.5 rounded-full bg-ag-text text-ag-bg font-medium text-[12px] flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
             >
               {applying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-              <span>{t(locale, 'selApply')}</span>
+              <span className="hidden min-[360px]:inline">{t(locale, 'selApply')}</span>
+              <span className="min-[360px]:hidden">{locale === 'zh_CN' ? '附加' : 'Attach'}</span>
             </button>
           </div>
         </div>
 
         {/* Floating Toast Tip */}
         {floatingTip && (
-          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-3.5 py-1 rounded-full bg-black/80 text-white text-[12px] shadow-panel">
+          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-3.5 py-1 rounded-full bg-ag-elevated text-ag-text text-[12px] shadow-panel">
             {floatingTip}
           </div>
         )}
 
         {/* Maximized Full-Bleed Canvas */}
-        <div className="flex-1 bg-[#09090b] overflow-auto flex items-center justify-center p-3">
+        <div className="flex-1 bg-ag-bg overflow-auto flex items-center justify-center p-3">
           {interactiveCanvas}
         </div>
 
-        {/* Quick Inline Brush Size & Mode Bar directly above Bottom Dock (画世界 style) */}
-        <div className="px-3 py-1.5 bg-[#111218]/95 border-t border-white/[0.06] flex items-center justify-between gap-2 shrink-0">
+        {/* Selection actions directly above the drawing tool dock. */}
+        <div className="px-3 py-1.5 bg-ag-surface/95 border-t border-ag-border flex items-center justify-between gap-2 shrink-0">
           {editorMode === 'selection' && isBrushTool ? (
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <span className="text-[11px] text-ag-muted shrink-0 tabular-nums w-9">{brushSize}px</span>
@@ -1403,8 +1382,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             </span>
           )}
 
-          {/* Compact 4 Boolean Mode Toggles */}
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
             {opModeButtons.map((m) => (
               <button
                 key={m.id}
@@ -1417,10 +1395,10 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 className={`p-1.5 rounded-lg transition ${
                   opMode === m.id
                     ? m.id === 'subtract'
-                      ? 'bg-rose-500/20 text-rose-300'
+                      ? 'bg-rose-500/20 text-ag-danger'
                       : m.id === 'intersect'
-                        ? 'bg-amber-400/20 text-amber-300'
-                        : 'bg-sky-500/20 text-sky-300'
+                        ? 'bg-amber-400/20 text-ag-warn'
+                        : 'bg-sky-500/20 text-ag-accent'
                     : 'text-ag-muted'
                 }`}
                 aria-label={m.label}
@@ -1428,13 +1406,30 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 <SelectionModeIcon mode={m.id} className="w-4 h-4" />
               </button>
             ))}
+            <div className="w-px h-4 bg-ag-active mx-1" />
+            <button
+              type="button"
+              onClick={handleInvert}
+              className="p-2 rounded-lg text-ag-secondary hover:text-ag-text"
+              aria-label={t(locale, 'selInvert')}
+            >
+              <Contrast className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleClear}
+              className="p-2 rounded-lg text-ag-secondary hover:text-ag-danger"
+              aria-label={t(locale, 'selClear')}
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
           </div>
         </div>
 
         {/* Bottom Huashijie Tool Dock */}
         <div
           style={{ paddingBottom: 'max(0.5rem, var(--aritsia-inset-bottom, 0px))' }}
-          className="px-2 pt-1.5 bg-[#14151c] border-t border-white/[0.08] flex items-center justify-around gap-1 shrink-0"
+          className="px-2 pt-1.5 bg-ag-elevated border-t border-ag-border flex items-center justify-around gap-1 shrink-0"
         >
           {toolButtons.map((tb) => {
             const active = editorMode === 'selection' && tool === tb.id
@@ -1448,7 +1443,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                   triggerFloatingTip(tb.label)
                 }}
                 className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
-                  active ? 'text-sky-400 bg-sky-500/12' : 'text-ag-secondary'
+                  active ? 'text-ag-accent bg-sky-500/12' : 'text-ag-secondary'
                 }`}
               >
                 {tb.icon}
@@ -1464,7 +1459,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               triggerFloatingTip(next === 'outpaint' ? (locale === 'zh_CN' ? '画布扩图' : 'Outpaint') : (locale === 'zh_CN' ? '选区蒙版' : 'Selection'))
             }}
             className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
-              editorMode === 'outpaint' ? 'text-sky-400 bg-sky-500/12' : 'text-ag-secondary'
+              editorMode === 'outpaint' ? 'text-ag-accent bg-sky-500/12' : 'text-ag-secondary'
             }`}
           >
             <Maximize2 className="w-4 h-4" />
@@ -1473,7 +1468,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             type="button"
             onClick={() => setShowMaskOverlay((v) => !v)}
             className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
-              showMaskOverlay ? 'text-white' : 'text-ag-muted'
+              showMaskOverlay ? 'text-ag-text' : 'text-ag-muted'
             }`}
           >
             {showMaskOverlay ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
@@ -1482,7 +1477,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             type="button"
             onClick={() => setMobileSheetOpen((v) => !v)}
             className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
-              mobileSheetOpen ? 'text-sky-400 bg-sky-500/12' : 'text-ag-secondary'
+              mobileSheetOpen ? 'text-ag-accent bg-sky-500/12' : 'text-ag-secondary'
             }`}
           >
             <SlidersHorizontal className="w-4 h-4" />
@@ -1495,9 +1490,9 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             <div className="fixed inset-0 z-30 bg-black/45" onClick={() => setMobileSheetOpen(false)} />
             <div
               style={{ paddingBottom: 'max(1rem, var(--aritsia-inset-bottom, 0px))' }}
-              className="fixed bottom-0 left-0 right-0 z-40 max-h-[65vh] overflow-y-auto rounded-t-2xl bg-[#16171e] border-t border-white/[0.12] px-4 pt-3.5 shadow-panel animate-ag-fade-up"
+              className="fixed bottom-0 left-0 right-0 z-40 max-h-[65vh] overflow-y-auto rounded-t-2xl bg-ag-elevated border-t border-ag-borderStrong px-4 pt-3.5 shadow-panel animate-ag-fade-up"
             >
-              <div className="w-10 h-1 rounded-full bg-white/20 mx-auto mb-3" />
+              <div className="w-10 h-1 rounded-full bg-ag-active mx-auto mb-3" />
               {renderParamsControls()}
             </div>
           </>
@@ -1514,11 +1509,11 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
       }}
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center px-2.5 sm:px-4"
     >
-      <div className="w-full max-w-[1120px] h-full max-h-[90vh] rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
+      <div className="w-full max-w-[1120px] h-full max-h-[90vh] rounded-2xl bg-ag-surface border border-ag-borderStrong shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
         {/* Strict 3-Zone Non-Crowding Header: Left (Title) | Center (Truncated File Name) | Right (Zoom & Actions) */}
-        <div className="px-3 sm:px-4 py-2.5 border-b border-white/[0.07] grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 shrink-0">
+        <div className="px-3 sm:px-4 py-2.5 border-b border-ag-border grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 shrink-0">
           {/* Left Zone */}
-          <h3 className="text-[14px] sm:text-[15.5px] font-medium text-white whitespace-nowrap shrink-0">
+          <h3 className="text-[14px] sm:text-[15.5px] font-medium text-ag-text whitespace-nowrap shrink-0">
             {t(locale, 'selTitle')}
           </h3>
 
@@ -1536,7 +1531,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
           <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0 whitespace-nowrap">
             <button
               onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.15).toFixed(2))))}
-              className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07] shrink-0"
+              className="p-1.5 rounded-lg text-ag-secondary hover:text-ag-text hover:bg-ag-hover shrink-0"
               aria-label="Zoom Out"
             >
               <ZoomOut className="w-4 h-4" />
@@ -1546,7 +1541,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             </span>
             <button
               onClick={() => setZoom((z) => Math.min(3, Number((z + 0.15).toFixed(2))))}
-              className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07] shrink-0"
+              className="p-1.5 rounded-lg text-ag-secondary hover:text-ag-text hover:bg-ag-hover shrink-0"
               aria-label="Zoom In"
             >
               <ZoomIn className="w-4 h-4" />
@@ -1557,7 +1552,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               <button
                 onClick={handleUndo}
                 disabled={!canUndo}
-                className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07] disabled:opacity-30"
+                className="p-1.5 rounded-lg text-ag-secondary hover:text-ag-text hover:bg-ag-hover disabled:opacity-30"
                 title={t(locale, 'selUndo')}
               >
                 <Undo2 className="w-4 h-4" />
@@ -1565,21 +1560,21 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               <button
                 onClick={handleRedo}
                 disabled={!canRedo}
-                className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07] disabled:opacity-30"
+                className="p-1.5 rounded-lg text-ag-secondary hover:text-ag-text hover:bg-ag-hover disabled:opacity-30"
                 title={t(locale, 'selRedo')}
               >
                 <Redo2 className="w-4 h-4" />
               </button>
               <button
                 onClick={handleInvert}
-                className="p-1.5 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.07]"
+                className="p-1.5 rounded-lg text-ag-secondary hover:text-ag-text hover:bg-ag-hover"
                 title={t(locale, 'selInvert')}
               >
                 <Contrast className="w-4 h-4" />
               </button>
               <button
                 onClick={handleClear}
-                className="p-1.5 rounded-lg text-ag-secondary hover:text-red-400 hover:bg-white/[0.07]"
+                className="p-1.5 rounded-lg text-ag-secondary hover:text-red-400 hover:bg-ag-hover"
                 title={t(locale, 'selClear')}
               >
                 <Trash2 className="w-4 h-4" />
@@ -1589,7 +1584,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             <div className="w-px h-4 bg-ag-border mx-0.5 sm:mx-1 shrink-0" />
             <button
               onClick={handleClosePreserveDraft}
-              className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.07] shrink-0"
+              className="p-1.5 rounded-lg text-ag-muted hover:text-ag-text hover:bg-ag-hover shrink-0"
               aria-label="Close"
             >
               <X className="w-4 h-4" />
@@ -1598,11 +1593,11 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
         </div>
 
         {/* Mobile Secondary Quick-Actions Bar so Undo/Redo/Invert/Clear never crowd the 3-zone header */}
-        <div className="flex sm:hidden items-center justify-around px-3 py-1.5 border-b border-white/[0.06] bg-[#0e0e12] shrink-0">
+        <div className="flex sm:hidden items-center justify-around px-3 py-1.5 border-b border-ag-border bg-ag-sidebar shrink-0">
           <button
             onClick={handleUndo}
             disabled={!canUndo}
-            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-white hover:bg-white/[0.07] disabled:opacity-30 flex items-center gap-1 whitespace-nowrap"
+            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-ag-text hover:bg-ag-hover disabled:opacity-30 flex items-center gap-1 whitespace-nowrap"
           >
             <Undo2 className="w-3.5 h-3.5" />
             <span>{t(locale, 'selUndo')}</span>
@@ -1610,21 +1605,21 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
           <button
             onClick={handleRedo}
             disabled={!canRedo}
-            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-white hover:bg-white/[0.07] disabled:opacity-30 flex items-center gap-1 whitespace-nowrap"
+            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-ag-text hover:bg-ag-hover disabled:opacity-30 flex items-center gap-1 whitespace-nowrap"
           >
             <Redo2 className="w-3.5 h-3.5" />
             <span>{t(locale, 'selRedo')}</span>
           </button>
           <button
             onClick={handleInvert}
-            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-white hover:bg-white/[0.07] flex items-center gap-1 whitespace-nowrap"
+            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-ag-text hover:bg-ag-hover flex items-center gap-1 whitespace-nowrap"
           >
             <Contrast className="w-3.5 h-3.5" />
             <span>{t(locale, 'selInvert')}</span>
           </button>
           <button
             onClick={handleClear}
-            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-red-400 hover:bg-white/[0.07] flex items-center gap-1 whitespace-nowrap"
+            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-red-400 hover:bg-ag-hover flex items-center gap-1 whitespace-nowrap"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{t(locale, 'selClear')}</span>
@@ -1634,7 +1629,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
         {/* Body */}
         <div className="flex-1 flex flex-col md:flex-row min-h-0">
           {/* Left / Top Tool Controls */}
-          <div className="w-full md:w-[266px] max-h-[34vh] md:max-h-none shrink-0 border-b md:border-b-0 md:border-r border-white/[0.07] bg-[#0e0e12] p-3.5 overflow-y-auto no-scrollbar space-y-4">
+          <div className="w-full md:w-[266px] max-h-[34vh] md:max-h-none shrink-0 border-b md:border-b-0 md:border-r border-ag-border bg-ag-sidebar p-3.5 overflow-y-auto no-scrollbar space-y-4">
             {/* F03: Selection Inpaint vs Canvas Outpaint Mode Switch */}
             <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-ag-bg border border-ag-border">
               <button
@@ -1642,8 +1637,8 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 onClick={() => setEditorMode('selection')}
                 className={`py-1.5 rounded-lg text-[12px] transition ${
                   editorMode === 'selection'
-                    ? 'bg-white/[0.13] text-white font-medium'
-                    : 'text-ag-muted hover:text-white'
+                    ? 'bg-ag-active text-ag-text font-medium'
+                    : 'text-ag-muted hover:text-ag-text'
                 }`}
               >
                 {locale === 'zh_CN' ? '局部选区 / 蒙版' : 'Selection / Mask'}
@@ -1654,7 +1649,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 className={`py-1.5 rounded-lg text-[12px] flex items-center justify-center gap-1 transition ${
                   editorMode === 'outpaint'
                     ? 'bg-ag-accent/25 text-ag-accent font-medium'
-                    : 'text-ag-muted hover:text-white'
+                    : 'text-ag-muted hover:text-ag-text'
                 }`}
               >
                 <Maximize2 className="w-3 h-3" />
@@ -1664,7 +1659,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
 
             {editorMode === 'outpaint' ? (
               <div className="space-y-3 p-3 rounded-xl bg-ag-bg/70 border border-ag-border">
-                <div className="text-[12px] font-medium text-white">
+                <div className="text-[12px] font-medium text-ag-text">
                   {locale === 'zh_CN' ? '四边扩展像素 (Outpaint)' : 'Canvas Padding (px)'}
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-[11.5px]">
@@ -1677,7 +1672,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                       step={32}
                       value={padLeft}
                       onChange={(e) => setPadLeft(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
                     />
                   </label>
                   <label className="space-y-1">
@@ -1689,7 +1684,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                       step={32}
                       value={padRight}
                       onChange={(e) => setPadRight(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
                     />
                   </label>
                   <label className="space-y-1">
@@ -1701,7 +1696,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                       step={32}
                       value={padTop}
                       onChange={(e) => setPadTop(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
                     />
                   </label>
                   <label className="space-y-1">
@@ -1713,7 +1708,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                       step={32}
                       value={padBottom}
                       onChange={(e) => setPadBottom(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
+                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
                     />
                   </label>
                 </div>
@@ -1723,7 +1718,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                     onClick={() => {
                       setPadLeft(256); setPadRight(256); setPadTop(0); setPadBottom(0)
                     }}
-                    className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-ag-secondary"
+                    className="px-2 py-1 rounded bg-ag-hover hover:bg-white/[0.12] text-[11px] text-ag-secondary"
                   >
                     {locale === 'zh_CN' ? '左右 +256' : 'H +256'}
                   </button>
@@ -1732,7 +1727,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                     onClick={() => {
                       setPadLeft(0); setPadRight(0); setPadTop(256); setPadBottom(256)
                     }}
-                    className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-ag-secondary"
+                    className="px-2 py-1 rounded bg-ag-hover hover:bg-white/[0.12] text-[11px] text-ag-secondary"
                   >
                     {locale === 'zh_CN' ? '上下 +256' : 'V +256'}
                   </button>
@@ -1741,7 +1736,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                     onClick={() => {
                       setPadLeft(192); setPadRight(192); setPadTop(192); setPadBottom(192)
                     }}
-                    className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-ag-secondary"
+                    className="px-2 py-1 rounded bg-ag-hover hover:bg-white/[0.12] text-[11px] text-ag-secondary"
                   >
                     {locale === 'zh_CN' ? '四周 +192' : 'All +192'}
                   </button>
@@ -1760,7 +1755,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowMaskOverlay((v) => !v)}
-                  className="text-[11px] text-ag-secondary hover:text-white flex items-center gap-1"
+                  className="text-[11px] text-ag-secondary hover:text-ag-text flex items-center gap-1"
                   title={locale === 'zh_CN' ? '切换蒙版叠加显示' : 'Toggle mask overlay'}
                 >
                   {showMaskOverlay ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
@@ -1774,8 +1769,8 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                     onClick={() => setTool(tb.id)}
                     className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] transition ${
                       tool === tb.id
-                        ? 'bg-white/[0.11] text-white border border-white/15 font-medium'
-                        : 'text-ag-secondary hover:bg-white/[0.05] hover:text-white border border-transparent'
+                        ? 'bg-ag-active text-ag-text border border-ag-borderStrong font-medium'
+                        : 'text-ag-secondary hover:bg-ag-hover hover:text-ag-text border border-transparent'
                     }`}
                   >
                     {tb.icon}
@@ -1799,7 +1794,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                           ? 'bg-red-500/20 text-red-300 font-medium'
                           : m.id === 'intersect'
                             ? 'bg-amber-400/20 text-amber-200 font-medium'
-                            : 'bg-white/[0.13] text-white font-medium'
+                            : 'bg-ag-active text-ag-text font-medium'
                         : 'text-ag-muted hover:text-ag-text'
                     }`}
                   >
@@ -1815,7 +1810,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 <div>
                   <div className="flex justify-between text-[12px] mb-1">
                     <span className="text-ag-secondary">{t(locale, 'selBrushSize')}</span>
-                    <span className="text-white">{brushSize}px</span>
+                    <span className="text-ag-text">{brushSize}px</span>
                   </div>
                   <RangeSlider
                     min={4}
@@ -1829,7 +1824,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                   <div>
                     <div className="flex justify-between text-[12px] mb-1">
                       <span className="text-ag-secondary">{t(locale, 'selBrushHardness')}</span>
-                      <span className="text-white">{softHardness}%</span>
+                      <span className="text-ag-text">{softHardness}%</span>
                     </div>
                     <RangeSlider
                       min={0}
@@ -1911,14 +1906,14 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 <div>
                   <div className="flex justify-between text-[11.5px] mb-1">
                     <span className="text-ag-secondary">{locale === 'zh_CN' ? '边缘羽化' : 'Feather'}</span>
-                    <span className="text-white">{featherPx}px</span>
+                    <span className="text-ag-text">{featherPx}px</span>
                   </div>
                   <RangeSlider min={0} max={48} value={featherPx} onChange={setFeatherPx} />
                 </div>
                 <div>
                   <div className="flex justify-between text-[11.5px] mb-1">
                     <span className="text-ag-secondary">{locale === 'zh_CN' ? '选区扩展 / 收缩' : 'Expand / Contract'}</span>
-                    <span className="text-white">{expandPx > 0 ? `+${expandPx}` : expandPx}px</span>
+                    <span className="text-ag-text">{expandPx > 0 ? `+${expandPx}` : expandPx}px</span>
                   </div>
                   <RangeSlider min={-32} max={32} value={expandPx} onChange={setExpandPx} />
                 </div>
@@ -1929,9 +1924,9 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
           </div>
 
           {/* Interactive Canvas */}
-          <div className="flex-1 bg-[#09090b] overflow-auto flex items-center justify-center p-6">
+          <div className="flex-1 bg-ag-bg overflow-auto flex items-center justify-center p-6">
             <div
-              className="relative bg-checkerboard rounded-lg shadow-[0_0_0_1px_rgba(255,255,255,0.12)] overflow-hidden"
+              className="relative bg-checkerboard rounded-lg ring-1 ring-ag-borderStrong overflow-hidden"
               style={{
                 width: `${imgSize.w * zoom}px`,
                 height: `${imgSize.h * zoom}px`
@@ -1960,17 +1955,17 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 border-t border-white/[0.07] flex items-center justify-end gap-2.5 shrink-0">
+        <div className="px-4 py-2.5 border-t border-ag-border flex items-center justify-end gap-2.5 shrink-0">
           <button
             onClick={handleClosePreserveDraft}
-            className="px-4 py-2 rounded-lg text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.06]"
+            className="px-4 py-2 rounded-lg text-[13px] text-ag-secondary hover:text-ag-text hover:bg-ag-hover"
           >
             {t(locale, 'selCancel')}
           </button>
           <button
             onClick={handleApply}
             disabled={applying}
-            className="px-5 py-2 rounded-full bg-white text-[#09090b] font-medium text-[13px] hover:bg-white/90 disabled:opacity-50 flex items-center gap-2 transition"
+            className="px-5 py-2 rounded-full bg-ag-text text-ag-bg font-medium text-[13px] hover:bg-ag-text/90 disabled:opacity-50 flex items-center gap-2 transition"
           >
             {applying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             <span>{t(locale, 'selApply')}</span>

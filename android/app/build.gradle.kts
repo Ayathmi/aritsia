@@ -13,12 +13,12 @@ val localPsdToolsWheel = rootProject.file("../tmp/android-wheels/psd_tools-1.27.
 // Automatically sync versionName & versionCode from root package.json
 val rootPkgFile = rootProject.file("../package.json")
 val pkgVersion = if (rootPkgFile.exists()) {
-    Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(rootPkgFile.readText())?.groupValues?.get(1) ?: "1.0.10"
+    Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(rootPkgFile.readText())?.groupValues?.get(1) ?: "1.0.11"
 } else {
-    "1.0.10"
+    "1.0.11"
 }
 val pkgParts = pkgVersion.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
-val computedVersionCode = (pkgParts.getOrElse(0) { 1 } * 10000) + (pkgParts.getOrElse(1) { 0 } * 100) + pkgParts.getOrElse(2) { 10 }
+val computedVersionCode = (pkgParts.getOrElse(0) { 1 } * 10000) + (pkgParts.getOrElse(1) { 0 } * 100) + pkgParts.getOrElse(2) { 11 }
 
 val releaseKeystorePath = System.getenv("ARITSIA_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 val hasReleaseSigning = releaseKeystorePath != null && file(releaseKeystorePath).exists()
@@ -119,6 +119,7 @@ chaquopy {
             install("python-pptx>=1.0.2")
             install("xlrd>=2.0.1")
             install("olefile>=0.47")
+            install("pypdf==6.20.0")
             if (localPsdToolsWheel.exists()) {
                 install(localPsdToolsWheel.absolutePath)
             } else {

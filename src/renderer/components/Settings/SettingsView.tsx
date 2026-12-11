@@ -30,6 +30,7 @@ import {
   Upload,
   Download,
   Pencil,
+  FileText,
   GitBranch
 } from 'lucide-react'
 import type {
@@ -64,11 +65,12 @@ import {
 } from '@shared/models'
 import { validateEndpointBaseUrl } from '@shared/security'
 import { buildShellPreviewCommand, getDefaultMcpShell } from '@shared/mcp-utils'
-import { ADOBE_READ_TOOLS, ADOBE_WRITE_TOOLS } from '@shared/agent-tools'
+import { ADOBE_READ_TOOLS, ADOBE_WRITE_TOOLS, OFFICE_READ_TOOLS, OFFICE_WRITE_TOOLS } from '@shared/agent-tools'
 import { BUILTIN_WORKFLOW_TEMPLATES } from '@shared/workflow-engine'
 import { t, type TranslationKey } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
+import { useAndroidPhoneLayout } from '../../utils/android-layout'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
 import { RangeSlider } from '../ui/RangeSlider'
 import { VendorIcon } from '../ui/VendorIcon'
@@ -172,6 +174,7 @@ export const SettingsView: React.FC = () => {
   const migrateStorage = useAppStore((s) => s.migrateStorage)
   const refreshPythonStatus = useAppStore((s) => s.refreshPythonStatus)
   const showToast = useAppStore((s) => s.showToast)
+  const isAndroidPhone = useAndroidPhoneLayout()
 
   const [tab, setTab] = useState<SettingsTab>('defaults')
   // Item #35: Dedicated mobile index -> detail navigation on phone (<768px)
@@ -214,6 +217,7 @@ export const SettingsView: React.FC = () => {
 
   // MCP & Adobe Tools
   const [enableAdobeTools, setEnableAdobeTools] = useState(true)
+  const [enableOfficeTools, setEnableOfficeTools] = useState(false)
   const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([])
   const [expandedMcpId, setExpandedMcpId] = useState<string>('')
   const [mcpStates, setMcpStates] = useState<Record<string, McpServerRuntimeState>>({})
@@ -254,6 +258,7 @@ export const SettingsView: React.FC = () => {
   const [migrating, setMigrating] = useState(false)
   const [migrateMsg, setMigrateMsg] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const credentialsEdited = useRef(new Set<string>())
   const backAndSaveRef = useRef<() => Promise<void>>(async () => {})
 
   useEffect(() => {
@@ -276,6 +281,7 @@ export const SettingsView: React.FC = () => {
     setAutoCompactionEnabled(settings.autoCompactionEnabled ?? true)
     setCompactionThresholdPercent(settings.compactionThresholdPercent ?? 90)
     setEnableAdobeTools(settings.enableAdobeTools ?? true)
+    setEnableOfficeTools(settings.enableOfficeTools === true)
     // Item #17: Always ensure every MCP server has at least 1 blank env var row ready to fill
     setMcpServers(
       structuredClone(settings.mcpServers || []).map((srv) => ({
@@ -756,16 +762,21 @@ export const SettingsView: React.FC = () => {
         autoCompactionEnabled,
         compactionThresholdPercent: Math.max(30, Math.min(99, compactionThresholdPercent || 90)),
         enableAdobeTools,
+        enableOfficeTools,
         mcpServers,
         stabilizer: { enabled: stabEnabled, strength: stabStrength },
         applyPsdStylesByDefault: applyStylesDefault,
         minimizeToTray,
         enableSystemNotifications,
         taskRouting: nextTaskRouting
-      })
+      }, { verifySecrets: providers.some((provider) =>
+        credentialsEdited.current.has(provider.id) && provider.apiKey.trim().length > 0) })
+      credentialsEdited.current.clear()
+      closeSettingsView()
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err))
     } finally {
       setSaving(false)
-      closeSettingsView()
     }
   }
   backAndSaveRef.current = handleBackAndAutoSave
@@ -901,9 +912,7 @@ export const SettingsView: React.FC = () => {
     { id: 'storage', label: t(locale, 'settingsTabStorage'), icon: <HardDrive className="w-4 h-4" /> },
     { id: 'editor', label: t(locale, 'settingsTabEditor'), icon: <Sliders className="w-4 h-4" /> }
   ]
-  const tabs = isAndroid
-    ? allTabs.filter((tb) => tb.id !== 'mcp' && tb.id !== 'storage')
-    : allTabs
+  const tabs = isAndroid ? allTabs.filter((tb) => tb.id !== 'storage') : allTabs
 
   const activeTabMeta = tabs.find((tb) => tb.id === tab) || tabs[0]
 
@@ -1423,9 +1432,10 @@ export const SettingsView: React.FC = () => {
                           <input
                             type="password"
                             value={selectedProvider.apiKey}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              credentialsEdited.current.add(selectedProvider.id)
                               updateSelectedProvider((p) => ({ ...p, apiKey: e.target.value }))
-                            }
+                            }}
                             placeholder={t(locale, 'apiKeyPlaceholder')}
                             className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
                           />
@@ -2072,14 +2082,16 @@ export const SettingsView: React.FC = () => {
                         className="hidden"
                       />
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => openWorkflowEditor(null)}
-                      className="px-3.5 py-1.5 rounded-lg bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1.5"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{locale === 'zh_CN' ? '新建工作流' : 'New Workflow'}</span>
-                    </button>
+                    {!isAndroidPhone && (
+                      <button
+                        type="button"
+                        onClick={() => openWorkflowEditor(null)}
+                        className="px-3.5 py-1.5 rounded-lg bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1.5"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{locale === 'zh_CN' ? '新建工作流' : 'New Workflow'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -2116,14 +2128,16 @@ export const SettingsView: React.FC = () => {
                           )}
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => openWorkflowEditor(wf.id)}
-                            className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[12px] text-white flex items-center gap-1.5 transition"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                            <span>{locale === 'zh_CN' ? '节点编辑' : 'Edit Nodes'}</span>
-                          </button>
+                          {!isAndroidPhone && (
+                            <button
+                              type="button"
+                              onClick={() => openWorkflowEditor(wf.id)}
+                              className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[12px] text-white flex items-center gap-1.5 transition"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>{locale === 'zh_CN' ? '节点编辑' : 'Edit Nodes'}</span>
+                            </button>
+                          )}
                           {isCustom && (
                             <button
                               type="button"
@@ -2145,6 +2159,38 @@ export const SettingsView: React.FC = () => {
             {/* TAB 3: MCP工具 (Item #3: Identical inline expandable row + drawer style as Model rows) */}
             {tab === 'mcp' && (
               <>
+                <section className="space-y-3">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-[14px] font-medium text-white">
+                        <FileText className="w-4 h-4 text-ag-secondary" />
+                        <span>{t(locale, 'officeToolsSection')}</span>
+                      </div>
+                      <p className="text-[12px] text-ag-muted">{t(locale, 'officeToolsDesc')}</p>
+                    </div>
+                    <ToggleSwitch
+                      checked={enableOfficeTools}
+                      onChange={setEnableOfficeTools}
+                      ariaLabel={t(locale, 'officeToolsSection')}
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {[...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS].map((toolName) => (
+                      <span
+                        key={toolName}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-mono border ${
+                          enableOfficeTools
+                            ? 'bg-white/[0.04] border-white/[0.08] text-ag-secondary'
+                            : 'bg-transparent border-white/[0.04] text-ag-muted opacity-50'
+                        }`}
+                      >
+                        {toolName}
+                      </span>
+                    ))}
+                  </div>
+                </section>
+
+                {(window.aritsia.platform === 'win32' || window.aritsia.platform === 'darwin') && (
                 <section className="space-y-3">
                   <div className="flex items-start justify-between gap-4">
                     <div className="space-y-1">
@@ -2172,7 +2218,9 @@ export const SettingsView: React.FC = () => {
                     ))}
                   </div>
                 </section>
+                )}
 
+                {!isAndroid && (
                 <section className="space-y-4">
                   <div className="flex items-center justify-between gap-3 flex-wrap">
                     <h2 className="text-[14px] font-medium text-white">{t(locale, 'mcpTitle')}</h2>
@@ -2641,6 +2689,7 @@ export const SettingsView: React.FC = () => {
                     </div>
                   )}
                 </section>
+                )}
               </>
             )}
 

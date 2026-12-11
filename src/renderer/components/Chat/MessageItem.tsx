@@ -38,6 +38,7 @@ import { t, type TranslationKey } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { VendorIcon } from '../ui/VendorIcon'
 import { MarkdownRenderer } from './MarkdownRenderer'
+import { ChatImageActions } from './ChatImageActions'
 
 interface MessageItemProps {
   item: TimelineItem
@@ -500,7 +501,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
       showToast(locale === 'zh_CN' ? '已复制消息内容' : 'Message copied')
       setTimeout(() => setCopied(false), 1500)
     } catch {
-      // ignore clipboard errors
+      showToast(locale === 'zh_CN' ? '无法复制消息' : 'Could not copy the message')
     }
   }
 
@@ -537,6 +538,44 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     }
     return fallback
   }, [item.role, item.blocks, item.id, item.reasoning, item.isReasoningActive, item.toolCalls, item.content])
+
+  const renderFooter = () => {
+    const timestamp = new Date(item.createdAt)
+    const validTime = Number.isFinite(timestamp.getTime())
+    const language = locale === 'zh_CN' ? 'zh-CN' : 'en-US'
+    const zh = locale === 'zh_CN'
+    const canCopy = Boolean(item.content?.trim() || renderBlocks.some((block) => block.type === 'text' && block.text.trim()))
+    const forkLabel = zh ? '从此处创建分支对话' : 'Fork conversation from here'
+    const copyLabel = zh ? '复制消息' : 'Copy message'
+    const pinLabel = zh ? '置顶消息（上下文压缩时保留）' : 'Pin message to preserve during compaction'
+    return (
+      <footer className={`flex flex-wrap items-center gap-1.5 text-[11px] text-ag-muted ${item.role === 'user' ? 'justify-end' : ''}`}>
+        {validTime && (
+          <time dateTime={timestamp.toISOString()} title={timestamp.toLocaleString(language)} className="tabular-nums">
+            {timestamp.toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' })}
+          </time>
+        )}
+        {onForkMessage && !item.isStreaming && (
+          <button type="button" aria-label={forkLabel} title={forkLabel} className="ag-message-action"
+            onClick={() => onForkMessage(item.id)}>
+            <GitFork className="size-3.5" />
+          </button>
+        )}
+        {canCopy && (
+          <button type="button" aria-label={copyLabel} title={copyLabel} className="ag-message-action"
+            onClick={() => void handleQuickCopy()}>
+            {copied ? <Check className="size-3.5 text-ag-success" /> : <Copy className="size-3.5" />}
+          </button>
+        )}
+        {onTogglePin && (
+          <button type="button" aria-label={pinLabel} aria-pressed={Boolean(item.pinned)} title={pinLabel}
+            className="ag-message-action" onClick={() => onTogglePin(item.id)}>
+            <Pin className="size-3.5" />
+          </button>
+        )}
+      </footer>
+    )
+  }
 
   const handleContextMenu = (e: React.MouseEvent) => {
     const sel = window.getSelection()?.toString() || ''
@@ -586,45 +625,47 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                       ? Presentation
                       : FileText
                 return (
-                  <button
-                    key={att.id}
-                    type="button"
-                    onClick={() => {
-                      if (isOffice && onOpenOfficeDoc) {
-                        onOpenOfficeDoc(att)
-                      } else {
-                        onOpenImageLightbox(att.selection?.extractedPath || att.path)
-                      }
-                    }}
-                    className="group flex items-center gap-2 p-1.5 pr-2.5 rounded-lg bg-[#111115] border border-white/[0.07] hover:border-white/[0.15] transition text-left"
-                  >
-                    <div className="w-9 h-9 rounded-md bg-checkerboard overflow-hidden flex items-center justify-center shrink-0">
-                      {imgSrc ? (
-                        <img
-                          src={imgSrc}
-                          alt={att.name}
-                          className="w-full h-full object-contain"
-                        />
-                      ) : isOffice ? (
-                        <OfficeIcon className="w-4 h-4 text-sky-400" />
-                      ) : (
-                        <Layers className="w-4 h-4 text-ag-secondary" />
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-[11.5px] text-white truncate max-w-[160px]">
-                        {att.name}
+                  <div key={att.id} className="flex min-w-0 flex-col">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isOffice && onOpenOfficeDoc) {
+                          onOpenOfficeDoc(att)
+                        } else {
+                          onOpenImageLightbox(att.selection?.extractedPath || att.path)
+                        }
+                      }}
+                      className="group flex items-center gap-2 p-1.5 pr-2.5 rounded-lg bg-[#111115] border border-white/[0.07] hover:border-white/[0.15] transition text-left"
+                    >
+                      <div className="w-9 h-9 rounded-md bg-checkerboard overflow-hidden flex items-center justify-center shrink-0">
+                        {imgSrc ? (
+                          <img
+                            src={imgSrc}
+                            alt={att.name}
+                            className="w-full h-full object-contain"
+                          />
+                        ) : isOffice ? (
+                          <OfficeIcon className="w-4 h-4 text-sky-400" />
+                        ) : (
+                          <Layers className="w-4 h-4 text-ag-secondary" />
+                        )}
                       </div>
-                      <div className="text-[10px] text-ag-muted">
-                        {isOffice && att.officeInfo
-                          ? `${att.officeInfo.format.toUpperCase()} · ${t(locale, 'officePreviewEditBtn')}`
-                          : att.width && att.height
-                            ? `${att.width}×${att.height}`
-                            : att.kind}
-                        {att.is8BitPng ? ' · 8-bit' : ''}
+                      <div className="min-w-0">
+                        <div className="text-[11.5px] text-white truncate max-w-[160px]">
+                          {att.name}
+                        </div>
+                        <div className="text-[10px] text-ag-muted">
+                          {isOffice && att.officeInfo
+                            ? `${att.officeInfo.format.toUpperCase()} · ${t(locale, 'officePreviewEditBtn')}`
+                            : att.width && att.height
+                              ? `${att.width}×${att.height}`
+                              : att.kind}
+                          {att.is8BitPng ? ' · 8-bit' : ''}
+                        </div>
                       </div>
-                    </div>
-                  </button>
+                    </button>
+                    {imgSrc && !isOffice && <ChatImageActions source={imgSrc} locale={locale} />}
+                  </div>
                 )
               })}
             </div>
@@ -639,47 +680,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-1 pt-0.5">
-            {item.content && (
-              <button
-                type="button"
-                onClick={() => void handleQuickCopy()}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-ag-muted hover:text-white opacity-60 hover:opacity-100 transition"
-                title={locale === 'zh_CN' ? '快速复制消息' : 'Copy message'}
-              >
-                {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-              </button>
-            )}
-            {onForkMessage && (
-              <button
-                type="button"
-                onClick={() => onForkMessage(item.id)}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-ag-muted hover:text-white opacity-60 hover:opacity-100 transition"
-                title={locale === 'zh_CN' ? '从此处 Fork 新对话' : 'Fork conversation from here'}
-              >
-                <GitFork className="w-3 h-3" />
-              </button>
-            )}
-            {onTogglePin && (
-              <button
-                type="button"
-                onClick={() => onTogglePin(item.id)}
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] transition ${
-                  item.pinned
-                    ? 'bg-amber-500/20 text-amber-200'
-                    : 'text-ag-muted hover:text-white opacity-60 hover:opacity-100'
-                }`}
-                title={
-                  locale === 'zh_CN'
-                    ? '置顶消息将在上下文压缩时始终保留'
-                    : 'Pinned messages are preserved verbatim during compaction'
-                }
-              >
-                <Pin className="w-3 h-3" />
-                {item.pinned && <span>{locale === 'zh_CN' ? '已置顶' : 'Pinned'}</span>}
-              </button>
-            )}
-          </div>
+          {renderFooter()}
         </div>
       </div>
     )
@@ -713,47 +714,6 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             </span>
           ) : null}
 
-          <div className="ml-auto flex items-center gap-1">
-            {!item.isStreaming && (
-              <button
-                type="button"
-                onClick={() => void handleQuickCopy()}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-ag-muted hover:text-white opacity-55 hover:opacity-100 transition"
-                title={locale === 'zh_CN' ? '快速复制消息' : 'Copy message'}
-              >
-                {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-              </button>
-            )}
-            {onForkMessage && !item.isStreaming && (
-              <button
-                type="button"
-                onClick={() => onForkMessage(item.id)}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-ag-muted hover:text-white opacity-55 hover:opacity-100 transition"
-                title={locale === 'zh_CN' ? '从此处 Fork 新对话' : 'Fork conversation from here'}
-              >
-                <GitFork className="w-3 h-3" />
-              </button>
-            )}
-            {onTogglePin && (
-              <button
-                type="button"
-                onClick={() => onTogglePin(item.id)}
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] transition ${
-                  item.pinned
-                    ? 'bg-amber-500/20 text-amber-200'
-                    : 'text-ag-muted hover:text-white opacity-55 hover:opacity-100'
-                }`}
-                title={
-                  locale === 'zh_CN'
-                    ? '置顶此条回复（上下文压缩时始终保留）'
-                    : 'Pin message to preserve during compaction'
-                }
-              >
-                <Pin className="w-3 h-3" />
-                {item.pinned && <span>{locale === 'zh_CN' ? '已置顶' : 'Pinned'}</span>}
-              </button>
-            )}
-          </div>
         </div>
 
         {/* Chronologically Interleaved Blocks: Multiple Flat Reasoning Sections, Tools, Ask Prompts, & Output */}
@@ -840,20 +800,21 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         {/* Inline images */}
         {item.images && item.images.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            {item.images.map((img) => (
-              <button
-                key={img.id}
-                type="button"
-                onClick={() => onOpenImageLightbox(img.path)}
-                className="rounded-xl overflow-hidden bg-checkerboard border border-ag-border hover:border-white/25 transition"
-              >
-                <img
-                  src={window.aritsia.toFileUrl(img.path)}
-                  alt="Inline generated"
-                  className="w-full max-h-[300px] object-contain"
-                />
-              </button>
-            ))}
+            {item.images.map((img) => {
+              const source = window.aritsia.toFileUrl(img.path)
+              return (
+                <div key={img.id} className="flex flex-col">
+                  <button
+                    type="button"
+                    onClick={() => onOpenImageLightbox(img.path)}
+                    className="rounded-xl overflow-hidden bg-checkerboard border border-ag-border hover:border-ag-borderStrong transition"
+                  >
+                    <img src={source} alt="Inline generated" className="w-full max-h-[300px] object-contain" />
+                  </button>
+                  <ChatImageActions source={source} locale={locale} />
+                </div>
+              )
+            })}
           </div>
         )}
 
@@ -872,6 +833,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             <span>{t(locale, 'modelInterruptedWarn')}</span>
           </div>
         )}
+
+        {renderFooter()}
       </div>
     </div>
   )

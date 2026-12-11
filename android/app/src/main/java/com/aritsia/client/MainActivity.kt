@@ -2,10 +2,13 @@ package com.aritsia.client
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,6 +26,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -39,6 +43,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
@@ -49,6 +54,9 @@ class MainActivity : AppCompatActivity() {
         private const val WEBVIEW_TAG = "AritsiaWebView"
         private const val APP_ORIGIN = "https://appassets.androidplatform.net"
         private const val START_URL = "$APP_ORIGIN/assets/web/index.html"
+        private const val MAX_JSON_BYTES = 2_000_000
+        private const val MAX_PICKED_IMAGES = 10
+        private val DIRECT_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
         private val SUPPORTED_EXTS = setOf(
             "png", "jpg", "jpeg", "webp", "gif", "bmp", "psd",
             "doc", "docx", "xls", "xlsx", "ppt", "pptx"
@@ -70,18 +78,21 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var pageReady = false
     private val pendingSharedPaths = mutableListOf<String>()
+    private val pendingJsonPaths = mutableListOf<String>()
     private var pendingNavigatePayload: JSONObject? = null
 
     // Pending SAF activity continuations
     private var pendingMultiFiles: CompletableDeferred<List<Uri>>? = null
+    private var pendingImages: CompletableDeferred<List<Uri>>? = null
     private var pendingSingleFile: CompletableDeferred<Uri?>? = null
     private var pendingFolderTree: CompletableDeferred<Uri?>? = null
     private var pendingSaveFile: CompletableDeferred<Uri?>? = null
 
     private lateinit var openMultipleLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var pickImagesLauncher: ActivityResultLauncher<PickVisualMediaRequest>
     private lateinit var openSingleLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var openTreeLauncher: ActivityResultLauncher<Uri?>
-    private lateinit var createDocLauncher: ActivityResultLauncher<String>
+    private lateinit var createDocLauncher: ActivityResultLauncher<Intent>
     private lateinit var notifPermLauncher: ActivityResultLauncher<String>
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -350,6 +361,11 @@ class MainActivity : AppCompatActivity() {
             pendingMultiFiles = null
         }
 
+        pickImagesLauncher = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED_IMAGES)) { uris ->
+            pendingImages?.complete(uris.take(MAX_PICKED_IMAGES))
+            pendingImages = null
+        }
+
         openSingleLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             pendingSingleFile?.complete(uri)
             pendingSingleFile = null
@@ -360,8 +376,8 @@ class MainActivity : AppCompatActivity() {
             pendingFolderTree = null
         }
 
-        createDocLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
-            pendingSaveFile?.complete(uri)
+        createDocLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            pendingSaveFile?.complete(if (result.resultCode == Activity.RESULT_OK) result.data?.data else null)
             pendingSaveFile = null
         }
 
@@ -443,15 +459,74 @@ class MainActivity : AppCompatActivity() {
             }
             deferred.await()
         } else {
-            val deferred = CompletableDeferred<Uri?>()
-            pendingSingleFile = deferred
-            withContext(Dispatchers.Main) {
-                openSingleLauncher.launch(mimeTypes)
-            }
-            listOfNotNull(deferred.await())
+            listOfNotNull(pickSingleDocument(mimeTypes))
         }
         return withContext(Dispatchers.IO) {
             uris.mapNotNull { copyContentUriToImport(it) }
+        }
+    }
+
+    private suspend fun pickSingleDocument(mimeTypes: Array<String>): Uri? {
+        val deferred = CompletableDeferred<Uri?>()
+        withContext(Dispatchers.Main) {
+            check(pendingSingleFile == null) { "A document picker is already open" }
+            pendingSingleFile = deferred
+            try {
+                openSingleLauncher.launch(mimeTypes)
+            } catch (e: Exception) {
+                pendingSingleFile = null
+                throw e
+            }
+        }
+        return deferred.await()
+    }
+
+    suspend fun pickJsonSuspending(): String? {
+        val uri = pickSingleDocument(arrayOf("application/json", "text/json")) ?: return null
+        return withContext(Dispatchers.IO) { readJsonUri(uri) }
+    }
+
+    suspend fun pickImagesSuspending(): List<String> {
+        val deferred = CompletableDeferred<List<Uri>>()
+        withContext(Dispatchers.Main) {
+            check(pendingImages == null) { "The photo picker is already open" }
+            pendingImages = deferred
+            try {
+                pickImagesLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            } catch (e: Exception) {
+                pendingImages = null
+                throw e
+            }
+        }
+        return withContext(Dispatchers.IO) { deferred.await().map(::importPickedImage) }
+    }
+
+    private fun importPickedImage(uri: Uri): String {
+        val mime = contentResolver.getType(uri)
+        val name = queryDisplayName(uri).orEmpty()
+        val extension = name.substringAfterLast('.', "").lowercase()
+        if (extension in DIRECT_IMAGE_EXTS) {
+            return requireNotNull(copyContentUriToImport(uri)) { "Could not import the selected photo" }
+        }
+        val mimeExtension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+        if (mimeExtension != null && mimeExtension in DIRECT_IMAGE_EXTS) {
+            return requireNotNull(copyContentUriToImport(uri, "photo.$mimeExtension")) { "Could not import the selected photo" }
+        }
+
+        val imports = File(filesDir, "aritsia/imports").apply { mkdirs() }
+        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
+            require(info.size.width.toLong() * info.size.height <= 50_000_000) { "Selected photo is too large" }
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+        val destination = File.createTempFile("photo_", ".png", imports)
+        try {
+            destination.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            return destination.absolutePath
+        } catch (e: Exception) {
+            destination.delete()
+            throw e
+        } finally {
+            bitmap.recycle()
         }
     }
 
@@ -509,9 +584,19 @@ class MainActivity : AppCompatActivity() {
             throw IllegalArgumentException("Source file not found: $sourcePath")
         }
         val deferred = CompletableDeferred<Uri?>()
-        pendingSaveFile = deferred
         withContext(Dispatchers.Main) {
-            createDocLauncher.launch(suggestedName)
+            check(pendingSaveFile == null) { "A save dialog is already open" }
+            pendingSaveFile = deferred
+            try {
+                createDocLauncher.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = mimeType
+                    putExtra(Intent.EXTRA_TITLE, suggestedName)
+                })
+            } catch (e: Exception) {
+                pendingSaveFile = null
+                throw e
+            }
         }
         val destUri = deferred.await()
             ?: return JSONObject().put("canceled", true)
@@ -544,6 +629,28 @@ class MainActivity : AppCompatActivity() {
                 .put("agentId", if (agentId.isNullOrBlank()) JSONObject.NULL else agentId)
             pendingNavigatePayload = nav
             if (pageReady) flushPendingIntentEvents()
+        }
+
+        if (intent.action == Intent.ACTION_VIEW) {
+            val uri = intent.data?.takeIf { it.scheme == "content" } ?: return
+            Thread {
+                try {
+                    val file = File.createTempFile("opened_", ".json", openedJsonDir())
+                    try {
+                        file.writeText(readJsonUri(uri))
+                    } catch (e: Exception) {
+                        file.delete()
+                        throw e
+                    }
+                    synchronized(pendingJsonPaths) { pendingJsonPaths.add(file.absolutePath) }
+                    if (pageReady) nativeBridge.emitEvent("native:openedJsonReady", "null")
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this, R.string.open_json_failed, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+            return
         }
 
         // 2. Android Share Sheet (ACTION_SEND / ACTION_SEND_MULTIPLE)
@@ -590,6 +697,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val sharedCopy: List<String>
+        if (synchronized(pendingJsonPaths) { pendingJsonPaths.isNotEmpty() }) {
+            nativeBridge.emitEvent("native:openedJsonReady", "null")
+        }
         synchronized(pendingSharedPaths) {
             if (pendingSharedPaths.isEmpty()) return
             sharedCopy = pendingSharedPaths.toList()
@@ -598,9 +708,43 @@ class MainActivity : AppCompatActivity() {
         nativeBridge.emitEvent("native:sharedFiles", JSONArray(sharedCopy).toString())
     }
 
-    private fun copyContentUriToImport(uri: Uri): String? {
+    private fun openedJsonDir() = File(cacheDir, "opened_json").apply { mkdirs() }
+
+    fun takeOpenedJson(): List<String> = synchronized(pendingJsonPaths) {
+        pendingJsonPaths.toList().also { pendingJsonPaths.clear() }
+    }
+
+    fun readOpenedJson(path: String): String {
+        val file = File(path).canonicalFile
+        require(file.parentFile == openedJsonDir().canonicalFile && file.isFile && file.length() <= MAX_JSON_BYTES) {
+            "Invalid opened JSON file"
+        }
+        return file.readText()
+    }
+
+    fun releaseOpenedJson(path: String): Boolean {
+        val file = File(path).canonicalFile
+        return file.parentFile == openedJsonDir().canonicalFile && file.delete()
+    }
+
+    private fun readJsonUri(uri: Uri): String {
+        require(uri.scheme == "content") { "Expected a file from the system picker" }
+        return contentResolver.openInputStream(uri)?.use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                require(output.size() + count <= MAX_JSON_BYTES) { "JSON file exceeds 2 MB" }
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray().toString(Charsets.UTF_8)
+        } ?: throw IllegalArgumentException("Could not read the selected JSON file")
+    }
+
+    private fun copyContentUriToImport(uri: Uri, fallbackName: String? = null): String? {
         return try {
-            val rawName = queryDisplayName(uri) ?: "imported_${System.currentTimeMillis()}.png"
+            val rawName = fallbackName ?: queryDisplayName(uri) ?: "imported_${System.currentTimeMillis()}.png"
             val cleanName = sanitizeFileName(rawName)
             val importsDir = File(filesDir, "aritsia/imports").apply { mkdirs() }
             val dest = File(importsDir, "${System.currentTimeMillis()}_$cleanName")

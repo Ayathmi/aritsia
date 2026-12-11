@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="open_json_failed">无法打开所选 JSON 文件。</string>
+</resources>

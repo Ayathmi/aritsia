@@ -14,6 +14,12 @@ export interface ToolSchemaSpec {
   parameters: Record<string, unknown>
 }
 
+const OFFICE_DOCUMENT_REFERENCE = {
+  attachment_id: { type: 'string', description: 'Exact Office attachment ID from a user message.' },
+  working_copy_id: { type: 'string', description: 'ID returned by copy_office_document.' },
+  workspace_file: { type: 'string', description: 'Path relative to the active workspace primary folder.' }
+}
+
 export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   list_workspace_files: {
     name: 'list_workspace_files',
@@ -38,13 +44,13 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   inspect_art_file: {
     name: 'inspect_art_file',
     description:
-      'Read-only: Inspect image dimensions, PNG transparency/8-bit info, GIF frame count, PSD layer/group hierarchy, or Office document structure for a file inside the workspace (or any accessible local file in Unrestricted mode).',
+      'Read-only: Inspect image dimensions, PNG transparency/8-bit info, GIF frame count or PSD layer/group hierarchy for an image inside the workspace (or an allowed external local file in Unrestricted mode).',
     parameters: {
       type: 'object',
       properties: {
         file_path: {
           type: 'string',
-          description: 'Path of an art or Office file (workspace path, or any accessible local path in Unrestricted mode).'
+          description: 'Path of an image or PSD file.'
         }
       },
       required: ['file_path'],
@@ -54,30 +60,21 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   inspect_office_doc: {
     name: 'inspect_office_doc',
     description:
-      'Read-only: Parse a Word (.doc/.docx), Excel (.xls/.xlsx), or PowerPoint (.ppt/.pptx) document inside the workspace (or any accessible local path in Unrestricted mode) and return its structured content and plain text summary.',
+      'Inspect a Word, Excel, PowerPoint or PDF document. Provide exactly one attachment ID, working copy ID or relative workspace file.',
     parameters: {
       type: 'object',
-      properties: {
-        file_path: {
-          type: 'string',
-          description: 'Path of an Office document (workspace path, or any accessible local path in Unrestricted mode).'
-        }
-      },
-      required: ['file_path'],
+      properties: OFFICE_DOCUMENT_REFERENCE,
       additionalProperties: false
     }
   },
   render_office_screenshots: {
     name: 'render_office_screenshots',
     description:
-      'Read-only: Render visual PNG page/sheet/slide screenshots and a stitched vertical long screenshot for a Word, Excel, or PowerPoint file inside the workspace (or any accessible local path in Unrestricted mode).',
+      'Render visual PNG page/sheet/slide screenshots for Word, Excel, PowerPoint or PDF. Provide exactly one attachment ID, working copy ID or relative workspace file.',
     parameters: {
       type: 'object',
       properties: {
-        file_path: {
-          type: 'string',
-          description: 'Path of an Office document (workspace path, or any accessible local path in Unrestricted mode).'
-        },
+        ...OFFICE_DOCUMENT_REFERENCE,
         max_pages: {
           type: 'integer',
           minimum: 1,
@@ -89,7 +86,81 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
           description: 'Whether to stitch all pages vertically into a single long screenshot PNG (default true).'
         }
       },
-      required: ['file_path'],
+      additionalProperties: false
+    }
+  },
+  copy_office_document: {
+    name: 'copy_office_document',
+    description:
+      'Copy an Office/PDF attachment or workspace file into the active workspace and return a working copy ID. Provide exactly one source identifier. This is required before any edits.',
+    parameters: {
+      type: 'object',
+      properties: {
+        attachment_id: OFFICE_DOCUMENT_REFERENCE.attachment_id,
+        workspace_file: OFFICE_DOCUMENT_REFERENCE.workspace_file,
+        convert_legacy: {
+          type: 'boolean',
+          description: 'Convert DOC/XLS/PPT into editable DOCX/XLSX/PPTX through content extraction. Legacy formatting, images, or other features may be lost.'
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  edit_office_document: {
+    name: 'edit_office_document',
+    description:
+      'Edit only the workspace copy identified by working_copy_id. Each call applies all operations atomically. Use 1-based indexes and Office inspection to find content.',
+    parameters: {
+      type: 'object',
+      properties: {
+        working_copy_id: OFFICE_DOCUMENT_REFERENCE.working_copy_id,
+        operations: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 100,
+          description: 'DOCX: append_paragraph(text, optional style), set_paragraph(paragraph, text), set_table_cell(table, row, column, text). XLSX: add_sheet(sheet), set_cell(sheet, cell, value), set_formula(sheet, cell, formula), clear_cell(sheet, cell). PPTX: append_slide(title, text), set_shape_text(slide, shape, text), set_notes(slide, text). PDF: rotate_page(page, degrees), add_text_annotation(page, rect [left, bottom, right, top] in points, text), set_form_field(page, field, text).',
+          items: {
+            type: 'object',
+            properties: {
+              action: { type: 'string' },
+              text: { type: 'string' },
+              style: { type: 'string' },
+              paragraph: { type: 'integer' },
+              table: { type: 'integer' },
+              row: { type: 'integer' },
+              column: { type: 'integer' },
+              sheet: { type: 'string' },
+              cell: { type: 'string' },
+              value: { type: ['string', 'number', 'boolean', 'null'] },
+              formula: { type: 'string' },
+              title: { type: 'string' },
+              slide: { type: 'integer' },
+              shape: { type: 'integer' },
+              page: { type: 'integer' },
+              degrees: { type: 'integer' },
+              rect: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4 },
+              field: { type: 'string' }
+            },
+            required: ['action'],
+            additionalProperties: false
+          }
+        }
+      },
+      required: ['working_copy_id', 'operations'],
+      additionalProperties: false
+    }
+  },
+  export_office_document: {
+    name: 'export_office_document',
+    description: 'Save a working copy as a separately named file in the workspace primary folder. You may also open the system save dialog. Existing workspace files are kept intact.',
+    parameters: {
+      type: 'object',
+      properties: {
+        working_copy_id: OFFICE_DOCUMENT_REFERENCE.working_copy_id,
+        output_name: { type: 'string', description: 'Output filename only. The original format is kept.' },
+        save_to_device: { type: 'boolean', description: 'Also ask the user to choose a system save location. Defaults to true on Android.' }
+      },
+      required: ['working_copy_id'],
       additionalProperties: false
     }
   },
@@ -517,14 +588,24 @@ export const ADOBE_WRITE_TOOLS = [
 ] as const
 
 export const OFFICE_READ_TOOLS = ['inspect_office_doc', 'render_office_screenshots'] as const
+export const OFFICE_WRITE_TOOLS = ['copy_office_document', 'edit_office_document', 'export_office_document'] as const
+
+interface AgentToolOptions {
+  enableAdobeTools?: boolean
+  enableOfficeTools?: boolean
+  allowSubAgents?: boolean
+  mcpTools?: McpToolInfo[]
+}
 
 export const SUBAGENT_TOOLS = ['spawn_subagent', 'message_subagent', 'stop_subagent'] as const
 
 export function getAllowedToolNames(
   mode: ControlMode,
-  options?: { enableAdobeTools?: boolean; allowSubAgents?: boolean }
+  options?: AgentToolOptions
 ): string[] {
   const adobeEnabled = options?.enableAdobeTools ?? true
+  const officeRead = options?.enableOfficeTools === true ? [...OFFICE_READ_TOOLS] : []
+  const officeWrite = options?.enableOfficeTools === true ? [...OFFICE_WRITE_TOOLS] : []
   const subAgentsEnabled = options?.allowSubAgents ?? true
   switch (mode) {
     case 'read_only':
@@ -533,7 +614,7 @@ export function getAllowedToolNames(
       return [
         'list_workspace_files',
         'inspect_art_file',
-        ...OFFICE_READ_TOOLS,
+        ...officeRead,
         'ask_user',
         'prepare_image_prompt',
         ...(subAgentsEnabled ? [...SUBAGENT_TOOLS] : []),
@@ -543,7 +624,8 @@ export function getAllowedToolNames(
       return [
         'list_workspace_files',
         'inspect_art_file',
-        ...OFFICE_READ_TOOLS,
+        ...officeRead,
+        ...officeWrite,
         'ask_user',
         'generate_image',
         ...(subAgentsEnabled ? [...SUBAGENT_TOOLS] : []),
@@ -554,7 +636,8 @@ export function getAllowedToolNames(
       return [
         'list_workspace_files',
         'inspect_art_file',
-        ...OFFICE_READ_TOOLS,
+        ...officeRead,
+        ...officeWrite,
         'ask_user',
         'set_iteration_goal',
         'generate_image',
@@ -566,7 +649,7 @@ export function getAllowedToolNames(
 
 export function getResponsesApiTools(
   mode: ControlMode,
-  options?: { enableAdobeTools?: boolean; allowSubAgents?: boolean; mcpTools?: McpToolInfo[] }
+  options?: AgentToolOptions
 ): Array<Record<string, unknown>> {
   const builtIn = getAllowedToolNames(mode, options).map((name) => {
     const spec = SAFE_AGENT_TOOL_SPECS[name]
@@ -594,7 +677,7 @@ export function getResponsesApiTools(
 
 export function getChatCompletionsTools(
   mode: ControlMode,
-  options?: { enableAdobeTools?: boolean; allowSubAgents?: boolean; mcpTools?: McpToolInfo[] }
+  options?: AgentToolOptions
 ): Array<Record<string, unknown>> {
   return getResponsesApiTools(mode, options).map((tool) => ({
     type: 'function',
@@ -615,20 +698,21 @@ export function buildModeSystemInstruction(
       return `Control Mode: Read-Only. Do NOT claim to invoke tools or generate images directly. Provide clear analysis and pure image-generation prompts so the artist can highlight and extract them manually.`
 
     case 'fill_prompt':
-      return `Control Mode: Fill Prompt. You have read-only inspection tools (workspace & Adobe inspect/screenshot) and "prepare_image_prompt".
+      return `Control Mode: Fill Prompt. You have read-only inspection tools and "prepare_image_prompt".
 When you have crafted a ready-to-use image prompt, call "prepare_image_prompt" with ONLY the pure visual prompt so Aritsia switches to Image Mode and fills the input box without auto-sending.`
 
     case 'auto_generate':
-      return `Control Mode: Auto Generate. You have inspection tools, "generate_image" (which automatically saves merged PSD copies when a source PSD is linked), and Adobe Photoshop/Illustrator automation tools (JSX execution, document inspection, drawing, layer modification, placing images).
+      return `Control Mode: Auto Generate. Use available inspection and automation tools or "generate_image" (which automatically saves merged PSD copies when a source PSD is linked).
 When asked to create, edit, or draw artwork, directly execute the appropriate tools without asking the user to copy-paste prompts manually.`
 
     case 'accelerate': {
       const goalContext =
         activeGoal && activeGoal.status !== 'ended'
           ? `\nActive Iteration Goal: "${activeGoal.title}" (Completed rounds so far: ${activeGoal.currentRound}; Criteria: ${activeGoal.criteria.join('; ')}). Incorporate the user's latest review feedback and any newly drawn mask/reference image to refine the prompt and run the next generation round.`
-          : `\nNo active iteration goal yet. First call "set_iteration_goal" to lay out the visual Goal and concrete criteria, then call "generate_image" for Round 1.`
-      return `Control Mode: Accelerate (Goal-Driven Multi-Round Iteration). You have workspace & Adobe tools, "set_iteration_goal", and "generate_image".
-Workflow for each turn:
+          : `\nWhen starting an image task without an active goal, first call "set_iteration_goal" to lay out the visual goal and criteria, then call "generate_image" for Round 1.`
+      return `Control Mode: Accelerate (Goal-Driven Multi-Round Iteration). You have the configured workspace and automation tools, "set_iteration_goal", and "generate_image".
+For Office-only requests, use the available Office tools without starting an image task.
+Workflow for image generation and review turns:
 1. Establish or update the Goal using "set_iteration_goal" when starting or when the user pivots direction.
 2. Call "generate_image" ONCE for this iteration round using the refined visual prompt (respecting any edited mask or original full reference image provided by the user).
 3. Immediately after "generate_image" finishes, present a concise review summary and wait for user review feedback or "End Iteration". Never run back-to-back generation rounds without pausing for user review.${goalContext}`
@@ -639,7 +723,7 @@ Workflow for each turn:
         activeGoal && activeGoal.status !== 'ended'
           ? `\nActive Iteration Goal: "${activeGoal.title}" (Round ${activeGoal.currentRound}; Criteria: ${activeGoal.criteria.join('; ')}).`
           : ''
-      return `Control Mode: Unrestricted. You have full access to all image generation, Office inspection/screenshot, Adobe automation, and SubAgent tools, AND you may pass external local file/directory paths outside the active workspace to file tools using standard user-level OS file access (no special privilege escalation).${goalContext}`
+      return `Control Mode: Unrestricted. Use the tools made available for this conversation. Image and workspace inspection tools may use external file paths when allowed. Office tools operate on an attachment identifier or workspace-relative reference, and require a working copy ID for edits.${goalContext}`
     }
   }
 }

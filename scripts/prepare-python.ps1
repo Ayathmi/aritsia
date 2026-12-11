@@ -15,9 +15,21 @@ New-Item -ItemType Directory -Force -Path $ResourcesDir | Out-Null
 New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
 
 $PythonExe = Join-Path $RuntimeDir "python.exe"
-$ReadyMarker = Join-Path $RuntimeDir ".aritsia-ready"
+$ReadyMarker = Join-Path $RuntimeDir ".aritsia-ready-office-pdf"
+$OfficePdfVersion = "6.20.0"
+$ExpectedRuntimeMarker = "python=$PythonVersion;pypdf=$OfficePdfVersion"
+$PdfModulePath = "Lib/site-packages/pypdf/__init__.py"
 
-if ((-not $Force) -and (Test-Path $ReadyMarker) -and (Test-Path $ArchivePath)) {
+function Test-OfficePdfArchive {
+    if (-not (Test-Path -LiteralPath $ArchivePath -PathType Leaf)) { return $false }
+    tar.exe -tf $ArchivePath $PdfModulePath 2>$null | Out-Null
+    return $LASTEXITCODE -eq 0
+}
+
+if ((-not $Force) -and (Test-Path -LiteralPath $ReadyMarker -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $RuntimeDir $PdfModulePath) -PathType Leaf) -and
+    (([string](Get-Content -LiteralPath $ReadyMarker -Raw)).Trim() -eq $ExpectedRuntimeMarker) -and
+    (Test-OfficePdfArchive)) {
     Write-Host "[Aritsia] Offline Python $PythonVersion runtime and archive already prepared."
     exit 0
 }
@@ -72,7 +84,8 @@ $Requirements = @(
     "openpyxl>=3.1.5",
     "python-pptx>=1.0.2",
     "xlrd>=2.0.1",
-    "olefile>=0.47"
+    "olefile>=0.47",
+    "pypdf==$OfficePdfVersion"
 )
 
 $UvExe = (Get-Command uv -ErrorAction SilentlyContinue)
@@ -100,10 +113,8 @@ Get-ChildItem -Path $SitePackages -Recurse -Directory -Include "__pycache__","te
 
 # Verify imports cleanly inside the isolated embeddable runtime
 Write-Host "[Aritsia] Verifying embedded Python imports..."
-& $PythonExe -c "import sys, PIL, numpy, scipy, aggdraw, psd_tools, docx, openpyxl, pptx, xlrd, olefile; print('Python:', sys.version); print('Pillow:', PIL.__version__, 'psd-tools:', psd_tools.__version__, 'docx:', docx.__version__, 'openpyxl:', openpyxl.__version__, 'pptx:', pptx.__version__)"
+& $PythonExe -c "import sys, PIL, numpy, scipy, aggdraw, psd_tools, docx, openpyxl, pptx, xlrd, olefile, pypdf; print('Python:', sys.version); print('Pillow:', PIL.__version__, 'psd-tools:', psd_tools.__version__, 'docx:', docx.__version__, 'openpyxl:', openpyxl.__version__, 'pptx:', pptx.__version__, 'pypdf:', pypdf.__version__)"
 if ($LASTEXITCODE -ne 0) { throw "Embedded Python verification failed!" }
-
-Set-Content -Path $ReadyMarker -Value "python=$PythonVersion" -Encoding UTF8
 
 # Pack offline archive for electron-builder extraResources & installer extraction
 if (Test-Path $ArchivePath) { Remove-Item -Force $ArchivePath }
@@ -117,4 +128,6 @@ try {
 }
 
 $SizeMB = [Math]::Round((Get-Item $ArchivePath).Length / 1MB, 2)
+if (-not (Test-OfficePdfArchive)) { throw "Bundled archive is missing the PDF editing dependency." }
+Set-Content -Path $ReadyMarker -Value $ExpectedRuntimeMarker -Encoding UTF8
 Write-Host "[Aritsia] Done! Offline Python archive ready ($SizeMB MB) at $ArchivePath"

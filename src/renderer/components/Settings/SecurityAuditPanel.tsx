@@ -67,7 +67,11 @@ export const SecurityAuditPanel: React.FC = () => {
 
   useEffect(() => {
     void refreshAll()
+    return window.aritsia.security?.onSecretStatusChanged?.(() => void refreshAll())
   }, [])
+
+  const reportError = (error: unknown) => showToast(error instanceof Error ? error.message : String(error))
+  const protectionFailed = secretStatus?.failed === true || (isAndroid && secretStatus?.available === false)
 
   const compaction = settings.compactionStrategy || {
     keepRecentTurns: 6,
@@ -137,7 +141,7 @@ export const SecurityAuditPanel: React.FC = () => {
   }
 
   const handleVerifyChain = async () => {
-    const res = await window.aritsia.security?.verifyAuditChain()
+    const res = await window.aritsia.security?.verifyAuditChain().catch(reportError)
     if (res) {
       setChainStatus(res)
       showToast(
@@ -146,14 +150,14 @@ export const SecurityAuditPanel: React.FC = () => {
             ? `审计哈希链校验通过 (${res.checkedCount} 条)`
             : `Audit chain verified (${res.checkedCount} entries)`
           : locale === 'zh_CN'
-            ? `警告：审计链在 ${res.brokenAtId} 处断裂！`
-            : `Warning: audit chain broken at ${res.brokenAtId}`
+            ? `审计链校验失败（第 ${res.checkedCount} 条）`
+            : `Audit chain verification failed at entry ${res.checkedCount}`
       )
     }
   }
 
   const handleExportAudit = async () => {
-    const res = await window.aritsia.security?.exportAuditReport(settings.redactPathsInLogs ?? true)
+    const res = await window.aritsia.security?.exportAuditReport(settings.redactPathsInLogs ?? true).catch(reportError)
     if (res && !res.canceled && res.outputPath) {
       showToast(
         locale === 'zh_CN'
@@ -164,7 +168,7 @@ export const SecurityAuditPanel: React.FC = () => {
   }
 
   const handleExportSafeConfig = async () => {
-    const res = await window.aritsia.security?.exportSafeConfig()
+    const res = await window.aritsia.security?.exportSafeConfig().catch(reportError)
     if (res && !res.canceled && res.outputPath) {
       showToast(
         locale === 'zh_CN'
@@ -175,8 +179,9 @@ export const SecurityAuditPanel: React.FC = () => {
   }
 
   const handleImportSafeConfig = async () => {
-    const res = await window.aritsia.security?.importSafeConfig()
+    const res = await window.aritsia.security?.importSafeConfig().catch(reportError)
     if (res && !res.canceled) {
+      if (res.settings) useAppStore.setState({ settings: res.settings })
       showToast(
         locale === 'zh_CN'
           ? `已导入 ${res.importedProviders ?? 0} 个供应商模板（请单独填入 API Key）`
@@ -194,7 +199,7 @@ export const SecurityAuditPanel: React.FC = () => {
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
             <span>{locale === 'zh_CN' ? '密钥保护与配置迁移' : 'Secret Keystore & Config'}</span>
           </h2>
-          {!isAndroid && (
+          {window.aritsia.security && (
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -217,20 +222,31 @@ export const SecurityAuditPanel: React.FC = () => {
         </div>
 
         <div
+          role="status"
           className={`p-3.5 rounded-xl border text-[12.5px] flex items-center gap-2.5 ${
-            secretStatus?.available
+            protectionFailed
+              ? 'bg-red-500/15 border-red-500/35 text-red-200'
+              : secretStatus?.available
               ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
               : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
           }`}
         >
-          {secretStatus?.available ? (
+          {protectionFailed ? (
+            <ShieldAlert className="w-4 h-4 shrink-0 text-red-400" />
+          ) : secretStatus?.available ? (
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
           ) : (
             <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300" />
           )}
           <div>
             <div className="font-medium">
-              {secretStatus?.available
+              {protectionFailed
+                ? locale === 'zh_CN'
+                  ? '加密系统出现故障，请谨慎开始工作'
+                  : 'Key protection failed. Proceed with caution.'
+                : !secretStatus
+                  ? locale === 'zh_CN' ? '正在检查系统密钥库' : 'Checking OS keystore'
+                  : secretStatus.available
                 ? locale === 'zh_CN'
                   ? `系统密钥库已启用 (${secretStatus.backend.toUpperCase()})`
                   : `OS Secret Storage Active (${secretStatus.backend.toUpperCase()})`
@@ -435,25 +451,37 @@ export const SecurityAuditPanel: React.FC = () => {
       </section>
 
       {/* 4. Network Request Privacy Audit (S13) */}
-      {!isAndroid && (
+      {window.aritsia.security && (
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
               <Globe className="w-4 h-4 text-sky-400" />
               <span>{locale === 'zh_CN' ? '网络请求隐私审计' : 'Network Privacy Audit'}</span>
             </h2>
-            <button
-              type="button"
-              onClick={() => void refreshAll()}
-              className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-ag-secondary"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void refreshAll()}
+                aria-label={locale === 'zh_CN' ? '刷新审计' : 'Refresh audit'}
+                className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-ag-secondary"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await window.aritsia.security?.clearNetworkAudit().then(refreshAll).catch(reportError)
+                }}
+                className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-red-500/20 text-[11.5px] text-ag-secondary hover:text-red-300"
+              >
+                {locale === 'zh_CN' ? '清空' : 'Clear'}
+              </button>
+            </div>
           </div>
           <div className="max-h-[160px] overflow-y-auto rounded-xl border border-white/[0.07] divide-y divide-white/[0.05] text-[11.5px]">
             {netLogs.length === 0 ? (
               <div className="p-4 text-center text-ag-muted">
-                {locale === 'zh_CN' ? '暂无本次会话外发请求记录' : 'No outbound requests recorded yet'}
+                {locale === 'zh_CN' ? '暂无外发请求记录' : 'No outbound requests recorded yet'}
               </div>
             ) : (
               netLogs.map((n) => (
@@ -464,11 +492,11 @@ export const SecurityAuditPanel: React.FC = () => {
                     <span className="text-ag-muted ml-1.5">· {n.model}</span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0 text-[10.5px]">
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
-                      PSD Uploaded: NO
+                    <span className={n.status === 'ok' ? 'text-emerald-300' : 'text-red-300'}>
+                      {n.status === 'ok' ? (locale === 'zh_CN' ? '成功' : 'OK') : (locale === 'zh_CN' ? '失败' : 'Failed')}
                     </span>
                     <span className="text-ag-muted">
-                      {(n.estimatedBytes / 1024).toFixed(1)} KB
+                      ≈ {(n.estimatedBytes / 1024).toFixed(1)} KB
                     </span>
                   </div>
                 </div>
@@ -479,7 +507,7 @@ export const SecurityAuditPanel: React.FC = () => {
       )}
 
       {/* 5. Tamper-Evident Hash-Chained Audit Log (Item #30) */}
-      {!isAndroid && (
+      {window.aritsia.security && (
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
@@ -510,8 +538,10 @@ export const SecurityAuditPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={async () => {
-                  await window.aritsia.security?.clearAuditLogs()
-                  await refreshAll()
+                  await window.aritsia.security?.clearAuditLogs().then(async () => {
+                    setChainStatus(null)
+                    await refreshAll()
+                  }).catch(reportError)
                 }}
                 className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-red-500/20 text-[11.5px] text-ag-secondary hover:text-red-300"
               >

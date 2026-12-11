@@ -46,7 +46,7 @@ export const FormalWelcome: React.FC<FormalWelcomeProps> = ({ onEnter }) => {
         <button
           onClick={onEnter}
           aria-label="Enter Aritsia"
-          className="group w-14 h-14 rounded-full bg-white/[0.06] hover:bg-white text-white hover:text-[#09090b] border border-white/20 hover:border-white flex items-center justify-center transition-all duration-250 shadow-[0_0_24px_rgba(255,255,255,0.1)] hover:shadow-[0_0_36px_rgba(255,255,255,0.34)] active:scale-95"
+          className="ag-primary-button group w-14 h-14 rounded-full flex items-center justify-center transition-all shadow-glow active:scale-95"
         >
           <svg
             width="22"

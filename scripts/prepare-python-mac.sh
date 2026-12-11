@@ -34,7 +34,8 @@ chmod +x "$PY_BIN"
 
 echo "[Aritsia] Installing Pillow, psd-tools, numpy, scipy, aggdraw & Office libs..."
 "$PY_BIN" -m pip install --no-cache-dir --upgrade pip
-"$PY_BIN" -m pip install --no-cache-dir pillow psd-tools numpy scipy aggdraw python-docx openpyxl python-pptx xlrd olefile
+"$PY_BIN" -m pip install --no-cache-dir pillow psd-tools numpy scipy aggdraw python-docx openpyxl python-pptx xlrd olefile pypdf==6.20.0
+"$PY_BIN" -c "import pypdf; print('pypdf:', pypdf.__version__)"
 
 echo "[Aritsia] Packing ${OUT_ARCHIVE}..."
 rm -rf "${PROJECT_ROOT}/python-runtime"

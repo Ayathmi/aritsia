@@ -12,11 +12,13 @@ import {
   Crop,
   CheckCircle2,
   Loader2,
-  MapPin
+  MapPin,
+  Share2
 } from 'lucide-react'
 import type { GeneratedImageItem, TimelineItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { ChatImageActions } from './ChatImageActions'
 
 interface GeneratedImageCardProps {
   workspaceId: string
@@ -78,6 +80,15 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
       showToast(err instanceof Error ? err.message : String(err))
     } finally {
       setSavingImage(false)
+    }
+  }
+
+  const handleShareImage = async () => {
+    if (!activeImage) return
+    try {
+      await window.aritsia.art.shareImage?.({ path: activeImage.path })
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -284,6 +295,21 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
             <span>{t(locale, 'reanalyzeBtn')}</span>
           </button>
         </div>
+
+        {activeImage && (
+          <ChatImageActions source={window.aritsia.toFileUrl(activeImage.path)} locale={locale} canExport={!isAndroid} />
+        )}
+
+        {isAndroid && activeImage && window.aritsia.art.shareImage && (
+          <button
+            type="button"
+            onClick={() => void handleShareImage()}
+            className="min-h-11 px-3 py-1.5 rounded-full border border-ag-border text-ag-text text-[12.5px] flex items-center gap-1.5"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span>{locale === 'zh_CN' ? '分享图像' : 'Share Image'}</span>
+          </button>
+        )}
 
         {activeImage &&
           (isAndroid ? (

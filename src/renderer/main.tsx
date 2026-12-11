@@ -8,6 +8,15 @@ import { App } from './App'
 
 installAndroidBridgeIfNeeded()
 
+if (window.aritsia?.platform !== 'android') {
+  type Capture = typeof import('@core/pdf-screenshots').capturePdfScreenshots
+  const host = window as Window & { __aritsiaCapturePdf?: Capture }
+  host.__aritsiaCapturePdf = async (...args) => {
+    const { capturePdfScreenshots } = await import('@core/pdf-screenshots')
+    return capturePdfScreenshots(...args)
+  }
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <App />

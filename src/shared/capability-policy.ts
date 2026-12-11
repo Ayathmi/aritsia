@@ -4,7 +4,7 @@ import type {
   McpServerConfig,
   SubAgentMode
 } from './types'
-import { CONTROL_MODE_ORDER } from './agent-tools'
+import { CONTROL_MODE_ORDER, OFFICE_WRITE_TOOLS } from './agent-tools'
 
 export function getControlModeRank(mode: ControlMode): number {
   const idx = CONTROL_MODE_ORDER.indexOf(mode)
@@ -39,6 +39,7 @@ export const SENSITIVE_WRITE_TOOLS = new Set([
   'illustrator_draw_shapes',
   'photoshop_modify_layers',
   'adobe_place_image',
+  ...OFFICE_WRITE_TOOLS,
   'generate_image'
 ])
 
@@ -52,6 +53,7 @@ export interface ToolAuthorizationInput {
   workspaceAllowedMcpTools?: string[]
   taintedByUntrustedData?: boolean
   dryRunHighRiskTools?: boolean
+  twoPhaseWorkspaceWrites?: boolean
   budgetLimits?: BudgetLimits
   toolCallsThisTurn: number
   generatedImagesThisTurn: number
@@ -83,6 +85,7 @@ export function evaluateToolAuthorization(
     workspaceAllowedMcpTools,
     taintedByUntrustedData,
     dryRunHighRiskTools,
+    twoPhaseWorkspaceWrites,
     budgetLimits,
     toolCallsThisTurn,
     generatedImagesThisTurn,
@@ -217,6 +220,15 @@ export function evaluateToolAuthorization(
       requiresConfirmation: true,
       riskLevel: 'high',
       reason: 'Custom Adobe ExtendScript JSX execution requires explicit review and approval.'
+    }
+  }
+
+  if (toolName === 'export_office_document' && twoPhaseWorkspaceWrites) {
+    return {
+      allowed: true,
+      requiresConfirmation: true,
+      riskLevel: 'medium',
+      reason: 'Confirm before committing the Office working copy as a separate workspace file.'
     }
   }
 

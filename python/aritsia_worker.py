@@ -23,6 +23,7 @@ import psd_tools
 
 import security_limits  # noqa: F401 - initializes global Image.MAX_IMAGE_PIXELS guard
 import image_engine
+import office_edit
 import office_engine
 import psd_engine
 
@@ -56,6 +57,12 @@ METHODS: Dict[str, Callable[..., Any]] = {
     "inspect_office_doc": office_engine.inspect_office_doc,
     "render_office_screenshots": office_engine.render_office_screenshots,
     "create_sample_office_docs": office_engine.create_sample_office_docs,
+    "copy_office_working_document": office_edit.copy_office_working_document,
+    "resolve_office_working_document": office_edit.resolve_office_working_document,
+    "resolve_workspace_office_document": office_edit.resolve_workspace_office_document,
+    "edit_office_working_document": office_edit.edit_office_working_document,
+    "export_office_working_document": office_edit.export_office_working_document,
+    "inspect_pdf_document": office_edit.inspect_pdf_document,
 }
 
 

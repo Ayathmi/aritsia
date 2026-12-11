@@ -23,6 +23,8 @@ import {
   normalizeBaseUrl
 } from '@shared/models'
 import { extname } from './path-utils'
+import { formatOfficeToolHistory, isOfficeToolHistory } from './office-tools'
+import { wrapUntrustedContent } from '@shared/security'
 
 // --- Auto Retry ---
 export const AUTO_RETRY_DELAYS_MS = [0, 1000, 5000, 10000, 30000] as const
@@ -95,7 +97,7 @@ export function isLocalOnlyAttachment(att: AttachmentItem): boolean {
   const target = att.selection?.extractedPath || att.path
   if (!target) return false
   const ext = extname(target).toLowerCase()
-  return ext === '.psd' || isOfficeDocFile(target)
+  return ext === '.psd' || ext === '.psb' || isOfficeDocFile(target)
 }
 
 export function buildOfficeAttachmentContextText(attachments?: AttachmentItem[]): string {
@@ -106,9 +108,9 @@ export function buildOfficeAttachmentContextText(attachments?: AttachmentItem[])
     const info = att.officeInfo
     const unitLabel =
       info.category === 'excel' ? 'sheet(s)' : info.category === 'powerpoint' ? 'slide(s)' : 'page(s)'
-    const header = `[Attached Office Document: ${att.name} (${info.format.toUpperCase()}, ${info.pageCount} ${unitLabel}, path: ${att.sourcePath})]`
+    const header = `[office attachment id=${att.id}] ${att.name} (${info.format.toUpperCase()}, ${info.pageCount} ${unitLabel})`
     const body = (info.summaryText || '').trim().slice(0, 12_000)
-    blocks.push(body ? `${header}\n${body}` : header)
+    blocks.push(wrapUntrustedContent('office_document', att.name, body ? `${header}\n${body}` : header))
   }
   return blocks.join('\n\n')
 }
@@ -243,7 +245,7 @@ Structure your summary cleanly with these sections:
 2. Active Art Assets, PSD Layers, Visual Style & Prompts
 3. User Constraints, Preferences & Feedback
 4. Current State & Immediate Next Steps
-Be factual, specific about file paths/layer names/model choices/visual details, and concise.`
+Be factual, specific about file paths/layer names/model choices/visual details, and concise. Preserve Office attachment IDs and working copy IDs as written.`
 
 export function buildTranscriptForCompaction(items: TimelineItem[]): string {
   const lines: string[] = []
@@ -256,14 +258,16 @@ export function buildTranscriptForCompaction(items: TimelineItem[]): string {
     const parts: string[] = []
     if (it.content?.trim()) parts.push(it.content.trim().slice(0, 3000))
     if (it.attachments && it.attachments.length > 0) {
-      parts.push(`Attachments: ${it.attachments.map((a) => a.name).join(', ')}`)
+      parts.push(`Attachments: ${it.attachments
+        .map((a) => a.kind === 'office' ? `[office attachment id=${a.id}] ${a.name}` : a.name).join(', ')}`)
     }
     if (it.toolCalls && it.toolCalls.length > 0) {
       parts.push(
         `Tools: ${it.toolCalls
           .map(
-            (tc) =>
-              `${tc.name}(${tc.argsSummary}) -> ${tc.finalResult || tc.resultSummary || tc.status}`
+            (tc) => isOfficeToolHistory(tc)
+              ? formatOfficeToolHistory(tc)
+              : `${tc.name}(${tc.argsSummary}) -> ${tc.finalResult || tc.resultSummary || tc.status}`
           )
           .join('; ')}`
       )
@@ -318,6 +322,7 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
     controlMode: 'read_only',
     autoMergePsdInAutoMode: true,
     enableAdobeTools: false,
+    enableOfficeTools: false,
     autoCompactionEnabled: true,
     compactionThresholdPercent: 90,
     minimizeToTray: false,

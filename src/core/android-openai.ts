@@ -54,6 +54,7 @@ import {
   withAutoRetry
 } from './pure-engine'
 import { basename, guessImageMimeType, joinPath } from './path-utils'
+import { buildOfficeWorkingCopyContext } from './office-tools'
 import { invokeNative, onNativeEvent, type NativeHttpResponse, type NativeSsePayload } from './native-protocol'
 
 const ART_SYSTEM_PROMPT = `You are Aritsia, a professional game art AI co-pilot embedded in a mobile & tablet art studio client.
@@ -489,10 +490,11 @@ async function executeResponsesNative(
         })
       }
       if (content.length > 0) inputMessages.push({ role: 'user', content })
-    } else if (item.role === 'assistant' && item.content.trim()) {
-      inputMessages.push({
+    } else if (item.role === 'assistant') {
+      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item)].filter(Boolean).join('\n\n')
+      if (text) inputMessages.push({
         role: 'assistant',
-        content: [{ type: 'output_text', text: item.content }]
+        content: [{ type: 'output_text', text }]
       })
     } else if (item.role === 'image_result' && item.images && item.images.length > 0) {
       const roundTag = item.iterationRound ? ` (Iteration Round ${item.iterationRound})` : ''
@@ -518,6 +520,7 @@ async function executeResponsesNative(
   const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? '').trim()
   const tools = getResponsesApiTools(mode, {
     enableAdobeTools: false,
+    enableOfficeTools: params.settings.enableOfficeTools === true,
     allowSubAgents: params.allowSubAgents ?? true
   })
 
@@ -945,8 +948,9 @@ async function executeChatCompletionsNative(
         }
         messages.push({ role: 'user', content: parts })
       }
-    } else if (item.role === 'assistant' && item.content.trim()) {
-      messages.push({ role: 'assistant', content: item.content })
+    } else if (item.role === 'assistant') {
+      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item)].filter(Boolean).join('\n\n')
+      if (text) messages.push({ role: 'assistant', content: text })
     } else if (item.role === 'image_result' && item.images && item.images.length > 0) {
       const roundTag = item.iterationRound ? ` (Iteration Round ${item.iterationRound})` : ''
       const parts: Array<Record<string, unknown>> = [
@@ -970,6 +974,7 @@ async function executeChatCompletionsNative(
   const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? '').trim()
   const tools = getChatCompletionsTools(mode, {
     enableAdobeTools: false,
+    enableOfficeTools: params.settings.enableOfficeTools === true,
     allowSubAgents: params.allowSubAgents ?? true
   })
 

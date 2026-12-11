@@ -41,7 +41,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
       style={{
         paddingTop: isAndroid ? 'var(--aritsia-inset-top, 0px)' : undefined
       }}
-      className={`shrink-0 bg-ag-sidebar select-none app-drag z-40 ${
+      className={`shrink-0 bg-ag-sidebar select-none z-40 ${isAndroid ? '' : 'app-drag'} ${
         isAndroid
           ? 'px-2.5'
           : isMac
@@ -56,13 +56,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
         }`}
       >
         {/* Left Zone: strictly non-wrapping */}
-        <div className="flex items-center gap-1.5 app-no-drag shrink-0 whitespace-nowrap">
+        <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
           {showMenuButton && onToggleMenu && (
             <button
               type="button"
               onClick={onToggleMenu}
               aria-label="Toggle Menu"
-              className="md:hidden p-1.5 -ml-1 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.08] transition shrink-0"
+              className="app-no-drag md:hidden p-1.5 -ml-1 rounded-lg text-ag-secondary hover:text-ag-text hover:bg-ag-hover transition shrink-0"
             >
               <Menu className="w-4 h-4" />
             </button>
@@ -90,7 +90,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
         </div>
 
         {/* Center Zone: compresses/truncates strictly within its own column */}
-        <div className="min-w-0 flex items-center justify-start app-no-drag overflow-hidden">
+        <div className="min-w-0 flex items-center justify-start overflow-hidden">
           {settings?.onboardingCompleted && activeWs && (
             <div className="relative flex items-center gap-1 text-[12px] text-ag-secondary pl-2 border-l border-white/[0.08] min-w-0 max-w-full">
               <button
@@ -101,7 +101,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
                     openWorkspaceHome(activeWs.id)
                   }
                 }}
-                className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/[0.06] text-ag-secondary hover:text-white transition min-w-0 max-w-[44%] sm:max-w-[180px]"
+                className="app-no-drag flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-ag-hover text-ag-secondary hover:text-ag-text transition min-w-0 max-w-[44%] sm:max-w-[180px]"
               >
                 <span className="truncate">{activeWs.name}</span>
                 {canSwitchWs && workspaces.length > 1 && (
@@ -132,7 +132,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
                           setEditingTitle(false)
                         }
                       }}
-                      className="px-1.5 py-0.5 rounded bg-ag-bg border border-white/25 text-[12px] text-white focus:outline-none min-w-0 flex-1 max-w-[220px]"
+                      className="app-no-drag px-1.5 py-0.5 rounded bg-ag-bg border border-ag-borderStrong text-[12px] text-ag-text focus:outline-none min-w-0 flex-1 max-w-[220px]"
                     />
                   ) : (
                     <button
@@ -142,7 +142,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
                         setEditingTitle(true)
                       }}
                       title={t(locale, 'rename')}
-                      className="group flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/[0.06] text-ag-text/90 hover:text-white transition min-w-0 flex-1"
+                      className="app-no-drag group flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-ag-hover text-ag-text/90 hover:text-ag-text transition min-w-0 flex-1"
                     >
                       <span className="truncate">{activeSession.title}</span>
                       <Pencil className="w-2.5 h-2.5 text-ag-muted opacity-0 group-hover:opacity-100 transition shrink-0 hidden sm:block" />
@@ -154,10 +154,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
               {wsDropdownOpen && canSwitchWs && (
                 <>
                   <div
-                    className="fixed inset-0 z-40"
+                    className="app-no-drag fixed inset-0 z-40"
                     onClick={() => setWsDropdownOpen(false)}
                   />
-                  <div className="fixed sm:absolute top-[52px] sm:top-full left-3 sm:left-2 mt-1 min-w-[200px] max-w-[80vw] bg-ag-elevated border border-ag-borderStrong rounded-xl shadow-panel py-1.5 z-50">
+                  <div className="app-no-drag fixed sm:absolute top-[52px] sm:top-full left-3 sm:left-2 mt-1 min-w-[200px] max-w-[80vw] bg-ag-elevated border border-ag-borderStrong rounded-xl shadow-panel py-1.5 z-50">
                     {workspaces.map((ws) => (
                       <button
                         key={ws.id}
@@ -183,10 +183,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
         </div>
 
         {/* Right Zone: Language switcher + Windows/Linux window controls — strictly non-wrapping */}
-        <div className="flex items-center h-full app-no-drag shrink-0 whitespace-nowrap">
+        <div className="flex items-center h-full shrink-0 whitespace-nowrap">
           <button
             onClick={() => setLocale(locale === 'zh_CN' ? 'en_US' : 'zh_CN')}
-            className={`h-7 px-2 rounded-md hover:bg-white/[0.07] text-[11px] text-ag-secondary hover:text-white flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
+            className={`app-no-drag h-7 px-2 rounded-md hover:bg-ag-hover text-[11px] text-ag-secondary hover:text-ag-text flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
               isMac || isAndroid ? '' : 'mr-1.5'
             }`}
             title="Switch Language / 切换语言"
@@ -199,21 +199,21 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
             <>
               <button
                 onClick={() => window.aritsia.window.minimize()}
-                className="h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-white/[0.07] hover:text-white transition shrink-0"
+                className="app-no-drag h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-ag-hover hover:text-ag-text transition shrink-0"
                 aria-label="Minimize"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={() => window.aritsia.window.maximizeToggle()}
-                className="h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-white/[0.07] hover:text-white transition shrink-0"
+                className="app-no-drag h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-ag-hover hover:text-ag-text transition shrink-0"
                 aria-label="Maximize"
               >
                 {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
               </button>
               <button
                 onClick={() => window.aritsia.window.close()}
-                className="h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-[#e53935] hover:text-white transition shrink-0"
+                className="app-no-drag ag-window-close h-full w-10 flex items-center justify-center text-ag-secondary transition shrink-0"
                 aria-label="Close"
               >
                 <X className="w-3.5 h-3.5" />

@@ -157,6 +157,22 @@ describe('Security & Privacy Defenses (S01–S16)', () => {
     expect(taintedDecision.allowed).toBe(true)
     expect(taintedDecision.requiresConfirmation).toBe(true)
 
+    const officeWrite = {
+      toolName: 'export_office_document',
+      controlMode: 'auto_generate' as const,
+      allowedBuiltInTools: ['copy_office_document', 'edit_office_document', 'export_office_document'],
+      isMcpTool: false,
+      twoPhaseWorkspaceWrites: true,
+      toolCallsThisTurn: 0,
+      generatedImagesThisTurn: 0
+    }
+    expect(evaluateToolAuthorization(officeWrite)).toMatchObject({
+      allowed: true, requiresConfirmation: true
+    })
+    expect(evaluateToolAuthorization({ ...officeWrite, toolName: 'edit_office_document' }))
+      .toMatchObject({ allowed: true, requiresConfirmation: false })
+    expect(evaluateToolAuthorization({ ...officeWrite, allowedBuiltInTools: [] }).allowed).toBe(false)
+
     // Circuit breaker triggers when tool calls exceed cap
     const circuitDecision = evaluateToolAuthorization({
       toolName: 'list_workspace_files',

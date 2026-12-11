@@ -127,7 +127,7 @@ export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value,
       {/* S03: Explicit High-Risk Mode Confirmation Modal */}
       {pendingConfirmMode && (
         <div className="fixed inset-0 z-[120] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-[#15161c] border border-white/12 shadow-2xl p-5 space-y-4">
+          <div className="w-full max-w-md rounded-2xl bg-ag-elevated border border-ag-borderStrong shadow-panel p-5 space-y-4">
             <div className="flex items-start gap-3">
               <div
                 className={`p-2 rounded-xl shrink-0 ${

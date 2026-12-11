@@ -2,6 +2,15 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.11
+
+- Report credential encryption failures and retain the warning until a key is protected successfully. Android now records audit events and supports importing and exporting credential-free configurations.
+- Add built-in Office tools for workspace copies, structured edits, screenshots, and exports. Model requests identify document attachments without including local paths.
+- Cancel in-flight batch items and preserve completed outputs. Isolate request events within a conversation and carry checkpoints through storage migration.
+- Expand desktop title-bar dragging, unify the send button across modes, and add message timestamps and rich-content copy and PNG export.
+- Keep workflow editing on desktop and Android tablets. Improve Android back navigation, phone selection tools, image sharing and picking, and JSON opening.
+- Adapt controls, editors, document previews, and charts to both appearances.
+
 ## v1.0.10 (Final Polish Release — Workflow Node Editor, Mobile/Pad UX & Settings Overhaul)
 
 - **Direct Image Generation Trace & Message Actions**: Trajectory trace now records direct user-initiated image generation requests from Composer; added quick Copy Message and Fork Conversation buttons on timeline messages.

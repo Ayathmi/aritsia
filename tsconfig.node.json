@@ -16,12 +16,16 @@
       "@core/*": ["src/core/*"]
     }
   },
+  "files": ["src/preload/index.d.ts"],
   "include": [
     "electron.vite.config.*",
     "src/main/**/*",
     "src/preload/**/*",
     "src/shared/**/*",
     "src/core/**/*",
+    "src/renderer/store/useAppStore.ts",
+    "src/renderer/utils/android-layout.ts",
+    "src/renderer/utils/back-navigation.ts",
     "tests/**/*"
   ]
 }

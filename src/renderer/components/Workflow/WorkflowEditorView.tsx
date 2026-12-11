@@ -30,9 +30,15 @@ import {
 } from '@shared/workflow-engine'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
+import { useAndroidPhoneLayout } from '../../utils/android-layout'
 
 const NODE_W = 210
 const NODE_H = 88
+
+interface CanvasPoint {
+  x: number
+  y: number
+}
 
 function defaultNewWorkflow(): WorkflowTemplate {
   const now = Date.now()
@@ -78,12 +84,12 @@ function defaultNewWorkflow(): WorkflowTemplate {
 }
 
 const NODE_TYPE_STYLES: Record<WorkflowNodeType, { badge: string; border: string; labelZh: string; labelEn: string }> = {
-  start: { badge: 'bg-emerald-500/20 text-emerald-300', border: 'border-emerald-400/40', labelZh: '开始', labelEn: 'Start' },
-  step: { badge: 'bg-sky-500/20 text-sky-300', border: 'border-sky-400/40', labelZh: '提示词步骤', labelEn: 'Prompt Step' },
-  logic: { badge: 'bg-amber-500/20 text-amber-300', border: 'border-amber-400/40', labelZh: '逻辑门', labelEn: 'Logic Gate' },
-  loop: { badge: 'bg-purple-500/20 text-purple-300', border: 'border-purple-400/40', labelZh: '次数循环', labelEn: 'Loop' },
-  jump: { badge: 'bg-cyan-500/20 text-cyan-300', border: 'border-cyan-400/40', labelZh: '跳转', labelEn: 'Jump' },
-  end: { badge: 'bg-white/15 text-white/80', border: 'border-white/25', labelZh: '结束', labelEn: 'End' }
+  start: { badge: 'bg-emerald-500/20 text-ag-success', border: 'border-emerald-400/40', labelZh: '开始', labelEn: 'Start' },
+  step: { badge: 'bg-sky-500/20 text-ag-accent', border: 'border-sky-400/40', labelZh: '提示词步骤', labelEn: 'Prompt Step' },
+  logic: { badge: 'bg-amber-500/20 text-ag-warn', border: 'border-amber-400/40', labelZh: '逻辑门', labelEn: 'Logic Gate' },
+  loop: { badge: 'bg-purple-500/20 text-ag-accentStrong', border: 'border-purple-400/40', labelZh: '次数循环', labelEn: 'Loop' },
+  jump: { badge: 'bg-cyan-500/20 text-ag-accentStrong', border: 'border-cyan-400/40', labelZh: '跳转', labelEn: 'Jump' },
+  end: { badge: 'bg-ag-active text-ag-secondary', border: 'border-ag-borderStrong', labelZh: '结束', labelEn: 'End' }
 }
 
 /**
@@ -98,6 +104,8 @@ export const WorkflowEditorView: React.FC = () => {
   const closeWorkflowEditor = useAppStore((s) => s.closeWorkflowEditor)
   const showToast = useAppStore((s) => s.showToast)
   const locale = settings.locale
+  const isAndroid = window.aritsia.platform === 'android'
+  const isAndroidPhone = useAndroidPhoneLayout()
 
   const savedWorkflows = settings.workflowTemplates || []
 
@@ -126,7 +134,10 @@ export const WorkflowEditorView: React.FC = () => {
     Array<{ nodeId: string; title: string; type: WorkflowNodeType; note: string }> | null
   >(null)
 
-  const dragRef = useRef<{ nodeId: string; startX: number; startY: number; origX: number; origY: number } | null>(null)
+  const dragRef = useRef<{ node: WorkflowNode; pointerId: number; start: CanvasPoint } | null>(null)
+  const touchesRef = useRef(new Map<number, CanvasPoint>())
+  const panAnchorRef = useRef<{ center: CanvasPoint; scroll: CanvasPoint } | null>(null)
+  const panGestureRef = useRef(false)
 
   useEffect(() => {
     setWf(initialWf)
@@ -138,6 +149,10 @@ export const WorkflowEditorView: React.FC = () => {
     closeWorkflowEditor()
     return true
   })
+
+  useEffect(() => {
+    if (isAndroidPhone) closeWorkflowEditor()
+  }, [isAndroidPhone, closeWorkflowEditor])
 
   const nodes = wf.nodes || []
   const edges = useMemo(() => deriveWorkflowEdges(nodes), [nodes])
@@ -258,40 +273,90 @@ export const WorkflowEditorView: React.FC = () => {
   const canvasW = Math.max(1240, nodes.reduce((m, n) => Math.max(m, n.x + NODE_W + 140), 1240))
   const canvasH = Math.max(640, nodes.reduce((m, n) => Math.max(m, n.y + NODE_H + 140), 640))
 
-  const handleNodePointerDown = (e: React.PointerEvent, node: WorkflowNode) => {
-    e.stopPropagation()
-    setSelectedNodeId(node.id)
-    dragRef.current = {
-      nodeId: node.id,
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: node.x,
-      origY: node.y
+  const getTouchCenter = (): CanvasPoint | null => {
+    const [first, second] = touchesRef.current.values()
+    if (!first || !second) return null
+    return { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 }
+  }
+
+  const anchorPan = (canvas: HTMLDivElement) => {
+    const center = getTouchCenter()
+    panAnchorRef.current = center
+      ? { center, scroll: { x: canvas.scrollLeft, y: canvas.scrollTop } }
+      : null
+  }
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    const canvas = e.currentTarget
+    const target = e.target as Element
+    const isButton = Boolean(target.closest('button'))
+    const point = { x: e.clientX, y: e.clientY }
+    const isTouch = isAndroid && e.pointerType === 'touch'
+
+    if (isTouch) {
+      const touches = touchesRef.current
+      touches.set(e.pointerId, point)
+      if (touches.size >= 2) {
+        dragRef.current = null
+        panGestureRef.current = true
+        anchorPan(canvas)
+        for (const pointerId of touches.keys()) canvas.setPointerCapture(pointerId)
+      }
+      if (panGestureRef.current) return
+    }
+
+    if (isButton) return
+    const nodeId = target.closest('[data-workflow-node]')?.getAttribute('data-workflow-node')
+    const node = nodes.find((candidate) => candidate.id === nodeId)
+    if (node) {
+      setSelectedNodeId(node.id)
+      dragRef.current = { node, pointerId: e.pointerId, start: point }
+    }
+    if (node || isTouch) canvas.setPointerCapture(e.pointerId)
+  }
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (touchesRef.current.has(e.pointerId)) {
+      touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (panGestureRef.current) {
+        const center = getTouchCenter()
+        const anchor = panAnchorRef.current
+        if (center && anchor) {
+          e.currentTarget.scrollLeft = anchor.scroll.x + anchor.center.x - center.x
+          e.currentTarget.scrollTop = anchor.scroll.y + anchor.center.y - center.y
+        }
+        return
+      }
+    }
+
+    const drag = dragRef.current
+    if (drag?.pointerId !== e.pointerId) return
+    const x = Math.max(16, Math.round(drag.node.x + e.clientX - drag.start.x))
+    const y = Math.max(16, Math.round(drag.node.y + e.clientY - drag.start.y))
+    updateNode(drag.node.id, (node) => ({ ...node, x, y }))
+  }
+
+  const handleCanvasPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null
+    if (touchesRef.current.delete(e.pointerId)) {
+      anchorPan(e.currentTarget)
+      if (touchesRef.current.size === 0) panGestureRef.current = false
     }
   }
 
-  const handleCanvasPointerMove = (e: React.PointerEvent) => {
-    const d = dragRef.current
-    if (!d) return
-    const nx = Math.max(16, Math.round(d.origX + (e.clientX - d.startX)))
-    const ny = Math.max(16, Math.round(d.origY + (e.clientY - d.startY)))
-    updateNode(d.nodeId, (n) => ({ ...n, x: nx, y: ny }))
-  }
-
-  const handleCanvasPointerUp = () => {
-    dragRef.current = null
-  }
+  if (isAndroidPhone) return null
 
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-ag-sidebar p-2 pt-0.5 overflow-hidden">
-      <div className="flex-1 flex flex-col min-w-0 min-h-0 rounded-[16px] bg-ag-bg border border-white/[0.08] overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 rounded-[16px] bg-ag-bg border border-ag-border overflow-hidden">
         {/* Top Bar */}
-        <header className="px-3.5 py-2.5 border-b border-white/[0.08] bg-[#111216] flex items-center justify-between gap-2 flex-wrap shrink-0">
+        <header className="px-3.5 py-2.5 border-b border-ag-border bg-ag-surface flex items-center justify-between gap-2 flex-wrap shrink-0">
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <button
               type="button"
               onClick={closeWorkflowEditor}
-              className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[12.5px] text-white flex items-center gap-1.5"
+              className="h-8 px-2.5 rounded-lg bg-ag-hover hover:bg-ag-active text-[12.5px] text-ag-text flex items-center gap-1.5"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>{locale === 'zh_CN' ? '返回' : 'Back'}</span>
@@ -300,12 +365,12 @@ export const WorkflowEditorView: React.FC = () => {
               type="text"
               value={wf.name}
               onChange={(e) => setWf((prev) => ({ ...prev, name: e.target.value }))}
-              className="px-2.5 py-1 rounded-lg bg-[#16171d] border border-white/[0.1] text-[13.5px] font-medium text-white min-w-[160px]"
+              className="px-2.5 py-1 rounded-lg bg-ag-elevated border border-ag-borderStrong text-[13.5px] font-medium text-ag-text min-w-[160px]"
             />
             <select
               value={wf.controlMode}
               onChange={(e) => setWf((prev) => ({ ...prev, controlMode: e.target.value as ControlMode }))}
-              className="h-8 px-2.5 rounded-lg bg-[#16171d] border border-white/[0.1] text-[12px] text-white"
+              className="h-8 px-2.5 rounded-lg bg-ag-elevated border border-ag-borderStrong text-[12px] text-ag-text"
             >
               <option value="read_only">{locale === 'zh_CN' ? '模式：只读' : 'Mode: Read Only'}</option>
               <option value="fill_prompt">{locale === 'zh_CN' ? '模式：帮我填写' : 'Mode: Fill Prompt'}</option>
@@ -316,7 +381,7 @@ export const WorkflowEditorView: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
-            <label className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[12px] text-ag-secondary hover:text-white flex items-center gap-1 cursor-pointer">
+            <label className="h-8 px-2.5 rounded-lg bg-ag-hover hover:bg-ag-active text-[12px] text-ag-secondary hover:text-ag-text flex items-center gap-1 cursor-pointer">
               <Download className="w-3.5 h-3.5" />
               <span>{locale === 'zh_CN' ? '导入 JSON' : 'Import'}</span>
               <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
@@ -324,7 +389,7 @@ export const WorkflowEditorView: React.FC = () => {
             <button
               type="button"
               onClick={handleExportJson}
-              className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[12px] text-ag-secondary hover:text-white flex items-center gap-1"
+              className="h-8 px-2.5 rounded-lg bg-ag-hover hover:bg-ag-active text-[12px] text-ag-secondary hover:text-ag-text flex items-center gap-1"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>{locale === 'zh_CN' ? '导出 JSON' : 'Export'}</span>
@@ -332,7 +397,7 @@ export const WorkflowEditorView: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleSave()}
-              className="h-8 px-4 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90 flex items-center gap-1.5"
+              className="h-8 px-4 rounded-full bg-ag-text text-ag-bg font-medium text-[12.5px] hover:bg-ag-text/90 flex items-center gap-1.5"
             >
               <Save className="w-3.5 h-3.5" />
               <span>{locale === 'zh_CN' ? '保存工作流' : 'Save Workflow'}</span>
@@ -341,12 +406,12 @@ export const WorkflowEditorView: React.FC = () => {
         </header>
 
         {/* Add Node Toolbar */}
-        <div className="px-3.5 py-2 border-b border-white/[0.06] bg-[#0e0f13] flex items-center gap-2 flex-wrap text-[12px] shrink-0">
+        <div className="px-3.5 py-2 border-b border-ag-border bg-ag-sidebar flex items-center gap-2 flex-wrap text-[12px] shrink-0">
           <span className="text-ag-muted">{locale === 'zh_CN' ? '添加节点：' : 'Add Node:'}</span>
           <button
             type="button"
             onClick={() => addNode('step')}
-            className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 flex items-center gap-1"
+            className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-ag-accent flex items-center gap-1"
           >
             <MessageSquarePlus className="w-3.5 h-3.5" />
             <span>{locale === 'zh_CN' ? '提示词步骤' : 'Prompt Step'}</span>
@@ -354,7 +419,7 @@ export const WorkflowEditorView: React.FC = () => {
           <button
             type="button"
             onClick={() => addNode('logic')}
-            className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 flex items-center gap-1"
+            className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-ag-warn flex items-center gap-1"
           >
             <GitBranch className="w-3.5 h-3.5" />
             <span>{locale === 'zh_CN' ? '逻辑门 (与/或/非/异或)' : 'Logic Gate'}</span>
@@ -362,7 +427,7 @@ export const WorkflowEditorView: React.FC = () => {
           <button
             type="button"
             onClick={() => addNode('loop')}
-            className="px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 flex items-center gap-1"
+            className="px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-ag-accentStrong flex items-center gap-1"
           >
             <Repeat className="w-3.5 h-3.5" />
             <span>{locale === 'zh_CN' ? '次数循环' : 'Count Loop'}</span>
@@ -370,7 +435,7 @@ export const WorkflowEditorView: React.FC = () => {
           <button
             type="button"
             onClick={() => addNode('jump')}
-            className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 flex items-center gap-1"
+            className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-ag-accentStrong flex items-center gap-1"
           >
             <CornerDownRight className="w-3.5 h-3.5" />
             <span>{locale === 'zh_CN' ? '跳转' : 'Jump'}</span>
@@ -378,27 +443,34 @@ export const WorkflowEditorView: React.FC = () => {
           <button
             type="button"
             onClick={() => addNode('end')}
-            className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-white flex items-center gap-1"
+            className="px-2.5 py-1 rounded-lg bg-ag-hover hover:bg-ag-active text-ag-text flex items-center gap-1"
           >
             <Flag className="w-3.5 h-3.5" />
             <span>{locale === 'zh_CN' ? '结束' : 'End'}</span>
           </button>
+          {isAndroid && (
+            <span className="text-ag-muted">
+              {locale === 'zh_CN' ? '双指移动画布 · 单指拖动节点' : 'Pan with two fingers · Drag nodes with one'}
+            </span>
+          )}
         </div>
 
         {/* Main Workspace: Node Graph Canvas + Right Node Inspector */}
         <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
           {/* Interactive Node Canvas */}
           <div
+            onPointerDown={handleCanvasPointerDown}
             onPointerMove={handleCanvasPointerMove}
-            onPointerUp={handleCanvasPointerUp}
-            className="flex-1 min-w-0 min-h-[280px] overflow-auto bg-[#0a0b0f] relative select-none"
+            onPointerUp={handleCanvasPointerEnd}
+            onPointerCancel={handleCanvasPointerEnd}
+            className={`flex-1 min-w-0 min-h-0 overflow-auto bg-ag-bg relative select-none ${isAndroid ? 'touch-none overscroll-contain' : ''}`}
           >
             <div
               className="relative"
               style={{
                 width: `${canvasW}px`,
                 height: `${canvasH}px`,
-                backgroundImage: 'radial-gradient(rgba(255,255,255,0.08) 1px, transparent 1px)',
+                backgroundImage: 'radial-gradient(var(--ag-grid) 1px, transparent 1px)',
                 backgroundSize: '24px 24px'
               }}
             >
@@ -406,7 +478,7 @@ export const WorkflowEditorView: React.FC = () => {
               <svg width={canvasW} height={canvasH} className="absolute inset-0 pointer-events-none">
                 <defs>
                   <marker id="wf-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-                    <path d="M0,0 L8,4 L0,8 Z" fill="#94a3b8" />
+                    <path d="M0,0 L8,4 L0,8 Z" fill="var(--ag-plot-axis)" />
                   </marker>
                 </defs>
                 {edges.map((edge) => {
@@ -426,12 +498,12 @@ export const WorkflowEditorView: React.FC = () => {
                   const midY = isBack ? Math.max(y1, y2) + 72 : (y1 + y2) / 2 - 8
                   const stroke =
                     edge.label === 'TRUE'
-                      ? '#34d399'
+                      ? 'rgb(var(--ag-success-rgb))'
                       : edge.label === 'FALSE'
-                        ? '#f87171'
+                        ? 'rgb(var(--ag-danger-rgb))'
                         : edge.label?.startsWith('LOOP')
-                          ? '#c084fc'
-                          : '#64748b'
+                          ? 'rgb(var(--ag-accent-strong-rgb))'
+                          : 'var(--ag-plot-axis)'
                   return (
                     <g key={edge.id}>
                       <path
@@ -466,10 +538,10 @@ export const WorkflowEditorView: React.FC = () => {
                 return (
                   <div
                     key={node.id}
-                    onPointerDown={(e) => handleNodePointerDown(e, node)}
+                    data-workflow-node={node.id}
                     style={{ left: `${node.x}px`, top: `${node.y}px`, width: `${NODE_W}px`, minHeight: `${NODE_H}px` }}
-                    className={`absolute rounded-xl bg-[#13141c] border p-2.5 cursor-grab active:cursor-grabbing shadow-panel transition ${
-                      isSel ? 'ring-2 ring-white/70 border-white/60' : st.border
+                    className={`absolute rounded-xl bg-ag-elevated border p-2.5 cursor-grab active:cursor-grabbing shadow-panel transition ${
+                      isSel ? 'ring-2 ring-ag-accent border-ag-accent' : st.border
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1.5 mb-1">
@@ -481,15 +553,14 @@ export const WorkflowEditorView: React.FC = () => {
                       {node.type !== 'start' && (
                         <button
                           type="button"
-                          onPointerDown={(e) => e.stopPropagation()}
                           onClick={() => deleteNode(node.id)}
-                          className="p-0.5 text-ag-muted hover:text-red-400"
+                          className="p-0.5 text-ag-muted hover:text-ag-danger"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
                       )}
                     </div>
-                    <div className="text-[12.5px] font-medium text-white truncate">{node.title}</div>
+                    <div className="text-[12.5px] font-medium text-ag-text truncate">{node.title}</div>
                     <div className="text-[11px] text-ag-muted truncate mt-0.5">
                       {node.type === 'step'
                         ? node.promptTemplate || (locale === 'zh_CN' ? '(点击右侧注入提示词)' : '(Edit prompt)')
@@ -508,7 +579,7 @@ export const WorkflowEditorView: React.FC = () => {
           </div>
 
           {/* Right Inspector & Dry-Run Logic Simulator */}
-          <div className="w-full lg:w-[360px] border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#111216] p-4 overflow-y-auto space-y-5 shrink-0">
+          <div className="w-full max-h-[40%] lg:max-h-none lg:w-[360px] border-t lg:border-t-0 lg:border-l border-ag-border bg-ag-surface p-4 overflow-y-auto space-y-5 shrink-0">
             {/* Workflow Meta */}
             <div className="space-y-2">
               <div className="text-[12px] font-medium text-ag-secondary">
@@ -519,15 +590,15 @@ export const WorkflowEditorView: React.FC = () => {
                 value={wf.description}
                 onChange={(e) => setWf((prev) => ({ ...prev, description: e.target.value }))}
                 placeholder={locale === 'zh_CN' ? '简述此工作流用途...' : 'Workflow summary...'}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
               />
             </div>
 
             {/* Selected Node Editor */}
             {selectedNode ? (
-              <div className="space-y-3 pt-3 border-t border-white/[0.07]">
+              <div className="space-y-3 pt-3 border-t border-ag-border">
                 <div className="flex items-center justify-between">
-                  <span className="text-[12.5px] font-medium text-white">
+                  <span className="text-[12.5px] font-medium text-ag-text">
                     {locale === 'zh_CN' ? '节点属性编辑' : 'Node Inspector'}
                   </span>
                   <span className="text-[11px] font-mono text-ag-muted">{selectedNode.type}</span>
@@ -541,7 +612,7 @@ export const WorkflowEditorView: React.FC = () => {
                     type="text"
                     value={selectedNode.title}
                     onChange={(e) => updateNode(selectedNode.id, (n) => ({ ...n, title: e.target.value }))}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
                   />
                 </div>
 
@@ -555,7 +626,7 @@ export const WorkflowEditorView: React.FC = () => {
                         type="text"
                         value={selectedNode.role || ''}
                         onChange={(e) => updateNode(selectedNode.id, (n) => ({ ...n, role: e.target.value }))}
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
                       />
                     </div>
                     <div>
@@ -573,7 +644,7 @@ export const WorkflowEditorView: React.FC = () => {
                             ? '输入此步骤专属的提示词指令...'
                             : 'Enter prompt injected at this step...'
                         }
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
                       />
                     </div>
                   </>
@@ -600,7 +671,7 @@ export const WorkflowEditorView: React.FC = () => {
                           nextNodeId: e.target.value || undefined
                         }))
                       }
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
                     >
                       <option value="">{locale === 'zh_CN' ? '（无 / 结束）' : '(None / End)'}</option>
                       {nodes
@@ -628,8 +699,8 @@ export const WorkflowEditorView: React.FC = () => {
                             onClick={() => updateNode(selectedNode.id, (n) => ({ ...n, gate: g }))}
                             className={`py-1.5 rounded-lg text-[11.5px] font-medium border transition ${
                               (selectedNode.gate || 'AND') === g
-                                ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
-                                : 'bg-ag-bg border-ag-border text-ag-secondary hover:text-white'
+                                ? 'bg-amber-500/25 border-amber-400/50 text-ag-warn'
+                                : 'bg-ag-bg border-ag-border text-ag-secondary hover:text-ag-text'
                             }`}
                           >
                             {g === 'AND'
@@ -668,7 +739,7 @@ export const WorkflowEditorView: React.FC = () => {
                               ]
                             }))
                           }
-                          className="px-2 py-0.5 rounded bg-white/[0.08] hover:bg-white/[0.15] text-[11px] text-white flex items-center gap-1"
+                          className="px-2 py-0.5 rounded bg-ag-hover hover:bg-ag-active text-[11px] text-ag-text flex items-center gap-1"
                         >
                           <Plus className="w-3 h-3" />
                           <span>{locale === 'zh_CN' ? '条件' : 'Add'}</span>
@@ -694,7 +765,7 @@ export const WorkflowEditorView: React.FC = () => {
                                 )
                               }))
                             }
-                            className="flex-1 px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-white"
+                            className="flex-1 px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-ag-text"
                           >
                             <option value="output_success">
                               {locale === 'zh_CN' ? '输出是否成功' : 'Output succeeded'}
@@ -722,7 +793,7 @@ export const WorkflowEditorView: React.FC = () => {
                                   )
                                 }))
                               }
-                              className="w-14 px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-white text-center"
+                              className="w-14 px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-ag-text text-center"
                             />
                           )}
                           <button
@@ -733,7 +804,7 @@ export const WorkflowEditorView: React.FC = () => {
                                 conditions: (n.conditions || []).filter((c) => c.id !== cond.id)
                               }))
                             }
-                            className="p-1 text-ag-muted hover:text-red-400"
+                            className="p-1 text-ag-muted hover:text-ag-danger"
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
@@ -743,7 +814,7 @@ export const WorkflowEditorView: React.FC = () => {
 
                     <div className="grid grid-cols-2 gap-2">
                       <div>
-                        <label className="block text-[11px] text-emerald-300 mb-1">
+                        <label className="block text-[11px] text-ag-success mb-1">
                           {locale === 'zh_CN' ? '成立 (TRUE) 跳转' : 'If TRUE'}
                         </label>
                         <select
@@ -754,7 +825,7 @@ export const WorkflowEditorView: React.FC = () => {
                               trueTargetId: e.target.value || undefined
                             }))
                           }
-                          className="w-full px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-white"
+                          className="w-full px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-ag-text"
                         >
                           <option value="">—</option>
                           {nodes
@@ -778,7 +849,7 @@ export const WorkflowEditorView: React.FC = () => {
                               falseTargetId: e.target.value || undefined
                             }))
                           }
-                          className="w-full px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-white"
+                          className="w-full px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-ag-text"
                         >
                           <option value="">—</option>
                           {nodes
@@ -811,11 +882,11 @@ export const WorkflowEditorView: React.FC = () => {
                             maxIterations: Math.max(1, Math.min(20, Number(e.target.value) || 1))
                           }))
                         }
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-purple-300 mb-1">
+                      <label className="block text-[11px] text-ag-accentStrong mb-1">
                         {locale === 'zh_CN' ? '循环体内执行节点' : 'Loop Body Target'}
                       </label>
                       <select
@@ -826,7 +897,7 @@ export const WorkflowEditorView: React.FC = () => {
                             loopBodyTargetId: e.target.value || undefined
                           }))
                         }
-                        className="w-full px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-white"
+                        className="w-full px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-ag-text"
                       >
                         <option value="">—</option>
                         {nodes
@@ -850,7 +921,7 @@ export const WorkflowEditorView: React.FC = () => {
                             loopExitTargetId: e.target.value || undefined
                           }))
                         }
-                        className="w-full px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-white"
+                        className="w-full px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-ag-text"
                       >
                         <option value="">—</option>
                         {nodes
@@ -872,9 +943,9 @@ export const WorkflowEditorView: React.FC = () => {
             )}
 
             {/* Logic Gate Dry Simulator */}
-            <div className="pt-3 border-t border-white/[0.07] space-y-2.5">
+            <div className="pt-3 border-t border-ag-border space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-[12px] font-medium text-white">
+                <span className="text-[12px] font-medium text-ag-text">
                   {locale === 'zh_CN' ? '逻辑与路径模拟验证' : 'Graph Logic Simulator'}
                 </span>
                 <button
@@ -921,16 +992,16 @@ export const WorkflowEditorView: React.FC = () => {
                     max={10}
                     value={simImgCount}
                     onChange={(e) => setSimImgCount(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-12 px-1.5 py-0.5 rounded bg-ag-bg border border-ag-border text-white text-center"
+                    className="w-12 px-1.5 py-0.5 rounded bg-ag-bg border border-ag-border text-ag-text text-center"
                   />
                 </label>
               </div>
               {simResult && (
-                <div className="max-h-[140px] overflow-y-auto space-y-1 p-2 rounded-lg bg-ag-bg border border-white/[0.06] text-[11px]">
+                <div className="max-h-[140px] overflow-y-auto space-y-1 p-2 rounded-lg bg-ag-bg border border-ag-border text-[11px]">
                   {simResult.map((step, i) => (
                     <div key={`${step.nodeId}_${i}`} className="flex items-center gap-1.5 text-ag-secondary">
                       <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                      <span className="text-white font-medium shrink-0">
+                      <span className="text-ag-text font-medium shrink-0">
                         {i + 1}. {step.title}
                       </span>
                       <span className="truncate text-ag-muted">{step.note}</span>

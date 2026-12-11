@@ -98,28 +98,28 @@ export const StatsView: React.FC = () => {
     {
       key: 'textTokens',
       title: t(locale, 'chartTextTokens'),
-      color: '#a8c7fa'
+      color: 'var(--ag-plot-blue)'
     },
     {
       key: 'textOutputSpeed',
       title: t(locale, 'chartTextSpeed'),
-      color: '#60e8c8',
+      color: 'var(--ag-plot-teal)',
       unit: ' tok/s'
     },
     {
       key: 'imageRequests',
       title: t(locale, 'chartImageReqs'),
-      color: '#c084fc'
+      color: 'var(--ag-plot-purple)'
     },
     {
       key: 'imagesObtained',
       title: t(locale, 'chartImagesObtained'),
-      color: '#fbbf24'
+      color: 'var(--ag-plot-amber)'
     },
     {
       key: 'imageSuccessRate',
       title: t(locale, 'chartImageSuccess'),
-      color: '#4ade80',
+      color: 'var(--ag-plot-green)',
       unit: '%',
       domain: [0, 100]
     }
@@ -197,7 +197,7 @@ export const StatsView: React.FC = () => {
           <div className="p-4 rounded-xl bg-[#111216] border border-white/[0.08]">
             <div className="flex items-center justify-between text-ag-muted text-[12px] mb-2">
               <span>{t(locale, 'kpiOutputSpeed')}</span>
-              <Gauge className="w-4 h-4 text-[#60e8c8]" />
+              <Gauge className="w-4 h-4 text-ag-success" />
             </div>
             <div className="text-[22px] font-medium text-white tabular-nums">
               {data?.totals.avgOutputSpeed || 0}
@@ -285,32 +285,32 @@ export const StatsView: React.FC = () => {
                     margin={{ top: 8, right: 12, left: -12, bottom: 0 }}
                   >
                     <CartesianGrid
-                      stroke="rgba(255,255,255,0.06)"
+                      stroke="var(--ag-grid)"
                       strokeDasharray="3 3"
                       vertical={false}
                     />
                     <XAxis
                       dataKey="label"
-                      stroke="#63636c"
-                      tick={{ fill: '#63636c', fontSize: 11 }}
+                      stroke="var(--ag-plot-axis)"
+                      tick={{ fill: 'var(--ag-plot-axis)', fontSize: 11 }}
                       tickLine={false}
-                      axisLine={{ stroke: 'rgba(255,255,255,0.08)' }}
+                      axisLine={{ stroke: 'var(--ag-border)' }}
                       minTickGap={22}
                     />
                     <YAxis
-                      stroke="#63636c"
-                      tick={{ fill: '#63636c', fontSize: 11 }}
+                      stroke="var(--ag-plot-axis)"
+                      tick={{ fill: 'var(--ag-plot-axis)', fontSize: 11 }}
                       tickLine={false}
                       axisLine={false}
                       domain={chart.domain}
                     />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#1d1d21',
-                        border: '1px solid rgba(255,255,255,0.13)',
+                        backgroundColor: 'rgb(var(--ag-elevated-rgb))',
+                        border: '1px solid var(--ag-border-strong)',
                         borderRadius: '10px',
                         fontSize: '12px',
-                        color: '#ededf0'
+                        color: 'rgb(var(--ag-text-rgb))'
                       }}
                       formatter={(val: number) => [`${val}${chart.unit || ''}`, chart.title]}
                     />
@@ -320,7 +320,7 @@ export const StatsView: React.FC = () => {
                       stroke={chart.color}
                       strokeWidth={2}
                       dot={false}
-                      activeDot={{ r: 4, fill: chart.color, stroke: '#09090b', strokeWidth: 2 }}
+                      activeDot={{ r: 4, fill: chart.color, stroke: 'var(--ag-plot-dot)', strokeWidth: 2 }}
                       isAnimationActive={false}
                     />
                   </LineChart>

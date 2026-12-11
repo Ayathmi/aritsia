@@ -17,7 +17,6 @@ import {
   Archive,
   ChevronRight,
   Loader2,
-  Unlock,
   History,
   FileDiff,
   Check
@@ -50,7 +49,6 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const activeAgentBySession = useAppStore((s) => s.activeAgentBySession)
   const compactingSessions = useAppStore((s) => s.compactingSessions)
   const setActiveSubAgent = useAppStore((s) => s.setActiveSubAgent)
-  const setControlMode = useAppStore((s) => s.setControlMode)
   const stopSubAgent = useAppStore((s) => s.stopSubAgent)
   const openTraceView = useAppStore((s) => s.openTraceView)
   const compactSessionContext = useAppStore((s) => s.compactSessionContext)
@@ -320,22 +318,6 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             <span className="hidden md:inline">{locale === 'zh_CN' ? '历史' : 'History'}</span>
           </button>
 
-          {/* S03: Persistent top-bar warning badge whenever Unrestricted mode is active */}
-          {(session.controlMode || settings.controlMode) === 'unrestricted' && (
-            <button
-              type="button"
-              onClick={() => void setControlMode('read_only')}
-              title={
-                locale === 'zh_CN'
-                  ? '当前处于「解除限制」模式（可访问工作区外文件），点击立刻降回只读'
-                  : 'Unrestricted mode active (external file access enabled). Click to reset to Read-Only.'
-              }
-              className="h-7 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-[11px] font-medium text-rose-300 flex items-center gap-1.5 transition shrink-0"
-            >
-              <Unlock className="w-3.5 h-3.5 shrink-0" />
-              <span>{locale === 'zh_CN' ? '解除限制 · 点击降级' : 'Unrestricted · Reset'}</span>
-            </button>
-          )}
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-[11.5px] flex-wrap">
@@ -603,11 +585,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                 onOpenImageLightbox={setLightboxPath}
                 onOpenOfficeDoc={setOfficeTargetAttachment}
                 onTogglePin={(itemId) => void togglePinMessage(session.id, itemId)}
-                onForkMessage={
-                  !activeSubAgent
-                    ? (itemId) => void forkSessionAtItem(session.id, itemId)
-                    : undefined
-                }
+                onForkMessage={(itemId) => void forkSessionAtItem(session.id, itemId, activeSubAgent?.id)}
               />
             )
           )}

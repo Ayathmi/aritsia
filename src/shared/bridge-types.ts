@@ -5,6 +5,7 @@ import type {
   AuditLogEntry,
   ControlMode,
   ExecutionCheckpoint,
+  GeneratedImageItem,
   GenerationRecord,
   GifDisassembleResult,
   ImageGenEvent,
@@ -30,6 +31,16 @@ import type { ModelVendor } from './models'
 
 export type AritsiaPlatform = 'win32' | 'darwin' | 'linux' | 'android' | string
 
+export interface GenerateImageRequest {
+  requestId: string
+  workspaceId: string
+  sessionId: string
+  itemId: string
+  providerId?: string
+  purpose?: 'batch'
+  params: ImageGenerationParams
+}
+
 export interface AritsiaBridge {
   platform: AritsiaPlatform
   getPathForFile: (file: File) => string
@@ -49,6 +60,7 @@ export interface AritsiaBridge {
       ) => void
     ) => () => void
     onSharedFiles: (cb: (paths: string[]) => void) => () => void
+    onOpenJson?: (cb: (paths: string[]) => void) => () => void
   }
 
   python: {
@@ -57,13 +69,14 @@ export interface AritsiaBridge {
 
   settings: {
     get: () => Promise<AppSettings>
-    update: (patch: Partial<AppSettings>) => Promise<AppSettings>
+    update: (patch: Partial<AppSettings>, options?: { verifySecrets?: boolean }) => Promise<AppSettings>
     migrateStorage: (newRoot: string) => Promise<AppSettings>
   }
 
   dialog: {
     pickFolders: (multi?: boolean) => Promise<string[]>
     pickArtFiles: (defaultPath?: string) => Promise<string[]>
+    pickImages?: () => Promise<string[]>
     pickPsdFile: (defaultPath?: string) => Promise<string | null>
     pickMcpbFile: () => Promise<string | null>
   }
@@ -95,6 +108,7 @@ export interface AritsiaBridge {
 
   security?: {
     getSecretStatus: () => Promise<SecretProtectionStatus>
+    onSecretStatusChanged?: (cb: () => void) => () => void
     deleteProviderSecret: (providerId: string) => Promise<boolean>
     listAuditLogs: (limit?: number) => Promise<AuditLogEntry[]>
     verifyAuditChain: () => Promise<{ valid: boolean; checkedCount: number; brokenAtId?: string }>
@@ -107,7 +121,9 @@ export interface AritsiaBridge {
     listNetworkAudit: (limit?: number) => Promise<NetworkAuditEntry[]>
     clearNetworkAudit: () => Promise<boolean>
     exportSafeConfig: () => Promise<{ canceled: boolean; outputPath?: string }>
-    importSafeConfig: () => Promise<{
+    readOpenedJson?: (path: string) => Promise<string>
+    releaseOpenedJson?: (path: string) => Promise<void>
+    importSafeConfig: (openedPath?: string) => Promise<{
       canceled: boolean
       importedProviders?: number
       settings?: AppSettings
@@ -206,14 +222,11 @@ export interface AritsiaBridge {
       history: TimelineItem[]
     }) => Promise<{ ok: boolean; error?: string }>
 
-    generateImage: (payload: {
-      requestId: string
-      workspaceId: string
-      sessionId: string
-      itemId: string
-      providerId?: string
-      params: ImageGenerationParams
-    }) => Promise<{ ok: boolean; error?: string }>
+    generateImage: (payload: GenerateImageRequest) => Promise<{
+      ok: boolean
+      images?: GeneratedImageItem[]
+      error?: string
+    }>
 
     abort: (requestId: string) => Promise<boolean>
     onTextEvent: (cb: (ev: TextStreamEvent) => void) => () => void
@@ -356,6 +369,9 @@ export interface AritsiaBridge {
       dataUrl: string
       suggestedName?: string
     }) => Promise<{ canceled: boolean; outputPath?: string }>
+
+    shareImage?: (payload: { path: string }) => Promise<void>
+    copyImageDataUrl?: (payload: { dataUrl: string }) => Promise<void>
 
     stageDataUrlPng: (payload: {
       sessionId: string

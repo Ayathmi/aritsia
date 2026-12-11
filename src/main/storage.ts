@@ -13,7 +13,7 @@ import type {
 } from '@shared/types'
 import { isImageModelId, isSupportedArtFile } from '@shared/models'
 import { recoverInterruptedSession } from '@shared/session-recovery'
-import { SecretStoreManager } from './secret-store'
+import { SECRET_FAILURE_FILE, SecretStoreManager } from './secret-store'
 
 interface BootstrapConfig {
   storageRoot: string
@@ -70,6 +70,7 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
     controlMode: 'read_only',
     autoMergePsdInAutoMode: true,
     enableAdobeTools: process.platform !== 'linux',
+    enableOfficeTools: false,
     autoCompactionEnabled: true,
     compactionThresholdPercent: 90,
     minimizeToTray: true,
@@ -437,8 +438,12 @@ export class StorageManager {
 
       // S01: Migrate any legacy plaintext API keys out of config.json into secrets.enc.json immediately
       if (migratedLegacyPlaintext) {
-        const diskSafe = this.secretStore.extractAndPersistSecrets(normalized)
-        this.writeJsonAtomic(cfgPath, diskSafe)
+        try {
+          const diskSafe = this.secretStore.extractAndPersistSecrets(normalized)
+          this.writeJsonAtomic(cfgPath, diskSafe)
+        } catch {
+          this.secretStore.markProtectionFailure()
+        }
       }
       return normalized
     } catch {
@@ -450,7 +455,7 @@ export class StorageManager {
     return structuredClone(this.settings)
   }
 
-  public updateSettings(patch: Partial<AppSettings>): AppSettings {
+  public updateSettings(patch: Partial<AppSettings>, options?: { verifySecrets?: boolean }): AppSettings {
     const next: AppSettings = {
       ...this.settings,
       ...patch,
@@ -459,7 +464,7 @@ export class StorageManager {
       stabilizer: { ...this.settings.stabilizer, ...(patch.stabilizer || {}) },
       modelProfiles:
         patch.modelProfiles !== undefined ? patch.modelProfiles : this.settings.modelProfiles,
-      providers: patch.providers !== undefined ? patch.providers : this.settings.providers,
+      providers: structuredClone(patch.providers ?? this.settings.providers),
       mcpServers: patch.mcpServers !== undefined ? patch.mcpServers : this.settings.mcpServers,
       storageRoot: this.storageRoot
     }
@@ -488,9 +493,14 @@ export class StorageManager {
         }
       }
     }
-    this.settings = normalizeProvidersOnSettings(next)
-    const diskSafe = this.secretStore.extractAndPersistSecrets(this.settings)
+    const normalized = normalizeProvidersOnSettings(next)
+    const verifySecrets = options?.verifySecrets === true && Boolean(
+      normalized.textApi.apiKey || normalized.imageApi.apiKey || normalized.providers.some((provider) => provider.apiKey)
+    )
+    const diskSafe = this.secretStore.extractAndPersistSecrets(normalized, verifySecrets)
     this.writeJsonAtomic(path.join(this.storageRoot, 'config.json'), diskSafe)
+    this.settings = normalized
+    if (verifySecrets) this.secretStore.clearProtectionFailure()
     return this.getSettings()
   }
 
@@ -512,6 +522,8 @@ export class StorageManager {
       throw new Error('New storage location cannot be a parent of the current storage directory.')
     }
 
+    // Protect any legacy keys before switching roots or copying any data.
+    const diskSafe = this.secretStore.extractAndPersistSecrets(this.settings)
     fs.mkdirSync(newRoot, { recursive: true })
 
     // Copy all managed items from oldRoot -> newRoot
@@ -521,13 +533,16 @@ export class StorageManager {
       'cache',
       'config.json',
       'secrets.enc.json',
+      SECRET_FAILURE_FILE,
       'workspaces.json',
       'usage.jsonl',
       'audit.jsonl',
       'generation-history.json',
+      'checkpoints.json',
       'workflows.json'
     ]
     for (const item of managedItems) {
+      if (item === 'config.json') continue
       const src = path.join(oldRoot, item)
       const dst = path.join(newRoot, item)
       if (!fs.existsSync(src)) continue
@@ -539,14 +554,12 @@ export class StorageManager {
       }
     }
 
+    this.writeJsonAtomic(path.join(newRoot, 'config.json'), { ...diskSafe, storageRoot: newRoot })
+
     // Rewrite absolute stored paths inside all sessions in memory and persist to newRoot
     this.storageRoot = newRoot
     this.ensureDirectories()
     this.settings.storageRoot = newRoot
-    // S01: Re-encrypt secret vault at the new storage root & write disk-safe config.json
-    this.secretStore.reprotectVaultAt(path.join(newRoot, 'secrets.enc.json'), this.settings)
-    const diskSafe = this.secretStore.extractAndPersistSecrets(this.settings)
-    this.writeJsonAtomic(path.join(newRoot, 'config.json'), diskSafe)
     this.saveBootstrap()
 
     for (const [sid, session] of this.sessions.entries()) {

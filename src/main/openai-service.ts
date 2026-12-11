@@ -46,6 +46,7 @@ import {
   wrapUntrustedContent
 } from '@shared/security'
 import { downgradeUnsupportedImageParams } from '@shared/model-capabilities'
+import { buildOfficeWorkingCopyContext } from '../core/office-tools'
 
 function guessMimeType(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase()
@@ -438,7 +439,7 @@ export function buildOfficeAttachmentContextText(attachments?: AttachmentItem[])
     const info = att.officeInfo
     const unitLabel =
       info.category === 'excel' ? 'sheet(s)' : info.category === 'powerpoint' ? 'slide(s)' : 'page(s)'
-    const header = `[Attached Office Document: ${att.name} (${info.format.toUpperCase()}, ${info.pageCount} ${unitLabel}, path: ${att.sourcePath})]`
+    const header = `[office attachment id=${att.id}] ${att.name} (${info.format.toUpperCase()}, ${info.pageCount} ${unitLabel})`
     const body = (info.summaryText || '').trim().slice(0, 12_000)
     // S05: Wrap external document text inside explicit untrusted boundary markers
     blocks.push(
@@ -633,10 +634,11 @@ async function executeResponsesTextStream(
       if (content.length > 0) {
         inputMessages.push({ role: 'user', content })
       }
-    } else if (item.role === 'assistant' && item.content.trim()) {
-      inputMessages.push({
+    } else if (item.role === 'assistant') {
+      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item)].filter(Boolean).join('\n\n')
+      if (text) inputMessages.push({
         role: 'assistant',
-        content: [{ type: 'output_text', text: item.content }]
+        content: [{ type: 'output_text', text }]
       })
     } else if (item.role === 'image_result' && item.images && item.images.length > 0) {
       const roundTag = item.iterationRound ? ` (Iteration Round ${item.iterationRound})` : ''
@@ -661,7 +663,8 @@ async function executeResponsesTextStream(
   const profile = resolveModelProfile(params.model, params.settings.modelProfiles)
   const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? '').trim()
   const tools = getResponsesApiTools(mode, {
-    enableAdobeTools: params.settings.enableAdobeTools ?? true,
+    enableAdobeTools: (process.platform === 'win32' || process.platform === 'darwin') && params.settings.enableAdobeTools,
+    enableOfficeTools: params.settings.enableOfficeTools === true,
     allowSubAgents: params.allowSubAgents ?? true,
     mcpTools: params.mcpTools
   })
@@ -1121,8 +1124,9 @@ async function executeChatCompletionsStream(
         }
         messages.push({ role: 'user', content: parts })
       }
-    } else if (item.role === 'assistant' && item.content.trim()) {
-      messages.push({ role: 'assistant', content: item.content })
+    } else if (item.role === 'assistant') {
+      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item)].filter(Boolean).join('\n\n')
+      if (text) messages.push({ role: 'assistant', content: text })
     } else if (item.role === 'image_result' && item.images && item.images.length > 0) {
       const roundTag = item.iterationRound ? ` (Iteration Round ${item.iterationRound})` : ''
       const parts: Array<Record<string, unknown>> = [
@@ -1145,7 +1149,8 @@ async function executeChatCompletionsStream(
   const profile = resolveModelProfile(params.model, params.settings.modelProfiles)
   const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? '').trim()
   const tools = getChatCompletionsTools(mode, {
-    enableAdobeTools: params.settings.enableAdobeTools ?? true,
+    enableAdobeTools: (process.platform === 'win32' || process.platform === 'darwin') && params.settings.enableAdobeTools,
+    enableOfficeTools: params.settings.enableOfficeTools === true,
     allowSubAgents: params.allowSubAgents ?? true,
     mcpTools: params.mcpTools
   })
