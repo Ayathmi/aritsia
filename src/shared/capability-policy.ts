@@ -40,6 +40,7 @@ export const SENSITIVE_WRITE_TOOLS = new Set([
   'photoshop_modify_layers',
   'adobe_place_image',
   ...OFFICE_WRITE_TOOLS,
+  'copy_generated_image_to_workspace',
   'generate_image'
 ])
 
@@ -223,12 +224,14 @@ export function evaluateToolAuthorization(
     }
   }
 
-  if (toolName === 'export_office_document' && twoPhaseWorkspaceWrites) {
+  if ((toolName === 'export_office_document' || toolName === 'copy_generated_image_to_workspace') && twoPhaseWorkspaceWrites) {
     return {
       allowed: true,
       requiresConfirmation: true,
       riskLevel: 'medium',
-      reason: 'Confirm before committing the Office working copy as a separate workspace file.'
+      reason: toolName === 'export_office_document'
+        ? 'Confirm before committing the Office working copy as a separate workspace file.'
+        : 'Confirm before saving the generated image as a workspace file.'
     }
   }
 

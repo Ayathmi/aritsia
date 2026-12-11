@@ -47,6 +47,7 @@ import {
 } from '@shared/security'
 import { downgradeUnsupportedImageParams } from '@shared/model-capabilities'
 import { buildOfficeWorkingCopyContext } from '../core/office-tools'
+import { buildGeneratedImageContext, getReferenceImageMimeType } from '../core/generated-image-tools'
 import { runTextTurn, TextRequestError, type TextFrameDisposition, type TextSseEvent } from '../core/text-turn'
 
 function guessMimeType(filePath: string): string {
@@ -59,9 +60,8 @@ function guessMimeType(filePath: string): string {
   return 'image/png'
 }
 
-function fileToDataUri(filePath: string): string {
+function fileToDataUri(filePath: string, mime = guessMimeType(filePath)): string {
   const buf = fs.readFileSync(filePath)
-  const mime = guessMimeType(filePath)
   return `data:${mime};base64,${buf.toString('base64')}`
 }
 
@@ -537,6 +537,7 @@ export interface StreamTextParams {
   mcpTools?: McpToolInfo[]
   history: TimelineItem[]
   generatedDir: string
+  generatedImages?: Map<string, GeneratedImageItem>
   signal: AbortSignal
   emit: (ev: TextStreamEvent) => void
   onTrace?: (ev: TraceEvent) => void
@@ -653,7 +654,7 @@ async function executeResponsesTextStream(
         inputMessages.push({ role: 'user', content })
       }
     } else if (item.role === 'assistant') {
-      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item)].filter(Boolean).join('\n\n')
+      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item), buildGeneratedImageContext(item)].filter(Boolean).join('\n\n')
       if (text) inputMessages.push({
         role: 'assistant',
         content: [{ type: 'output_text', text }]
@@ -663,7 +664,7 @@ async function executeResponsesTextStream(
       const content: Array<Record<string, unknown>> = [
         {
           type: 'input_text',
-          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]`
+          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]\n${buildGeneratedImageContext(item)}`
         }
       ]
       const firstImg = item.images[0]
@@ -702,6 +703,7 @@ async function executeResponsesTextStream(
     maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
     preferPreviousResponseId: new URL(baseUrl).hostname === 'api.openai.com',
     saveInlineImage: (base64) => saveBase64Image(base64, params.generatedDir, 'resp_img'),
+    generatedImages: params.generatedImages,
     request: (body, _requestId, consume) =>
       fetchTextStream(baseUrl + '/responses', apiKey, params.signal, body, consume)
   })
@@ -752,14 +754,14 @@ async function executeChatCompletionsStream(
         messages.push({ role: 'user', content: parts })
       }
     } else if (item.role === 'assistant') {
-      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item)].filter(Boolean).join('\n\n')
+      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item), buildGeneratedImageContext(item)].filter(Boolean).join('\n\n')
       if (text) messages.push({ role: 'assistant', content: text })
     } else if (item.role === 'image_result' && item.images && item.images.length > 0) {
       const roundTag = item.iterationRound ? ` (Iteration Round ${item.iterationRound})` : ''
       const parts: Array<Record<string, unknown>> = [
         {
           type: 'text',
-          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]`
+          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]\n${buildGeneratedImageContext(item)}`
         }
       ]
       const firstImg = item.images[0]
@@ -1025,7 +1027,7 @@ async function executeImagesApiGeneration(
       const isInpaint = att.selection?.submissionMode === 'inpaint_mask'
       const imgPath = isInpaint ? att.path : att.selection?.extractedPath || att.path
       const buf = fs.readFileSync(imgPath)
-      const mime = guessMimeType(imgPath)
+      const mime = getReferenceImageMimeType(att, imgPath) || guessMimeType(imgPath)
       const blob = new Blob([buf], { type: mime })
       form.append(useArrayField ? 'image[]' : 'image', blob, path.basename(imgPath))
 
@@ -1140,7 +1142,7 @@ async function executeResponsesImageGeneration(
     if (imgPath && fs.existsSync(imgPath)) {
       content.push({
         type: 'input_image',
-        image_url: fileToDataUri(imgPath),
+        image_url: fileToDataUri(imgPath, getReferenceImageMimeType(att, imgPath)),
         detail: 'high'
       })
     }
@@ -1252,7 +1254,7 @@ function collectValidAttachmentDataUris(attachments?: AttachmentItem[]): string[
         ? att.path
         : att.selection?.extractedPath || att.path
     if (p && fs.existsSync(p)) {
-      uris.push(fileToDataUri(p))
+      uris.push(fileToDataUri(p, getReferenceImageMimeType(att, p)))
     }
   }
   return uris

@@ -1017,6 +1017,7 @@ export interface TextStreamEvent {
     | 'done'
     | 'error'
   delta?: string
+  imageId?: string
   imagePath?: string
   partialIndex?: number
   revisedPrompt?: string

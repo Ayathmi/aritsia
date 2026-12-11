@@ -2,6 +2,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { spawn, execFileSync, type ChildProcessWithoutNullStreams } from 'child_process'
+import { version } from '../../package.json'
 import { isDangerousShellCommand, redactSensitiveText } from '@shared/security'
 import type {
   McpEnvPair,
@@ -383,7 +384,7 @@ class McpStdioClient {
       {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'Aritsia', version: '1.0.12' }
+        clientInfo: { name: 'Aritsia', version }
       },
       timeoutMs
     )

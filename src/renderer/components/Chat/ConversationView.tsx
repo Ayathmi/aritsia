@@ -25,6 +25,7 @@ import type { AttachmentItem, GeneratedImageItem, Session, TimelineItem, Workspa
 import { getModelContextLimit } from '@shared/models'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { useAndroidPhoneLayout } from '../../utils/android-layout'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { MessageItem } from './MessageItem'
 import { GeneratedImageCard } from './GeneratedImageCard'
@@ -67,6 +68,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const locale = settings.locale
   const isMac = window.aritsia.platform === 'darwin'
   const isAndroid = window.aritsia.platform === 'android'
+  const isAndroidPhone = useAndroidPhoneLayout()
   const activeSubAgentId = activeAgentBySession[session.id] || null
   const activeSubAgent = activeSubAgentId
     ? (session.subAgents || []).find((sub) => sub.id === activeSubAgentId) || null
@@ -579,6 +581,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
               <MessageItem
                 key={item.id}
                 item={item}
+                compactFooter={isAndroidPhone}
                 onContextMenuText={(e, selectedText) =>
                   setCtxMenu({ x: e.clientX, y: e.clientY, text: selectedText })
                 }

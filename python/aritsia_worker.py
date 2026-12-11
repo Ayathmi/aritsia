@@ -22,6 +22,7 @@ import PIL
 import psd_tools
 
 import security_limits  # noqa: F401 - initializes global Image.MAX_IMAGE_PIXELS guard
+from generated_image_copy import copy_generated_image_to_workspace, resolve_workspace_image
 import image_engine
 import office_edit
 import office_engine
@@ -54,6 +55,8 @@ METHODS: Dict[str, Callable[..., Any]] = {
     "prepare_outpaint_canvas": image_engine.prepare_outpaint_canvas,
     "apply_ai_provenance_png": image_engine.apply_ai_provenance_png,
     "convert_to_png": image_engine.convert_to_png,
+    "copy_generated_image_to_workspace": copy_generated_image_to_workspace,
+    "resolve_workspace_image": resolve_workspace_image,
     "inspect_office_doc": office_engine.inspect_office_doc,
     "render_office_screenshots": office_engine.render_office_screenshots,
     "create_sample_office_docs": office_engine.create_sample_office_docs,

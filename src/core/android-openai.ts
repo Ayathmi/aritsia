@@ -54,6 +54,7 @@ import {
 } from './pure-engine'
 import { basename, guessImageMimeType, joinPath } from './path-utils'
 import { buildOfficeWorkingCopyContext } from './office-tools'
+import { buildGeneratedImageContext, getReferenceImageMimeType } from './generated-image-tools'
 import { runTextTurn, TextRequestError, type TextFrameDisposition, type TextProtocol, type TextSseEvent } from './text-turn'
 import { validateEndpointBaseUrl } from '@shared/security'
 import { invokeNative, onNativeEvent, type NativeHttpResponse, type NativeSsePayload } from './native-protocol'
@@ -74,9 +75,8 @@ function parseHttpErrorText(status: number, text: string): string {
   return `HTTP ${status}: ${text.slice(0, 400)}`
 }
 
-async function fileToDataUri(filePath: string): Promise<string> {
+async function fileToDataUri(filePath: string, mime = guessImageMimeType(filePath)): Promise<string> {
   const b64 = await invokeNative<string>('fs.readBase64', { path: filePath })
-  const mime = guessImageMimeType(filePath)
   return `data:${mime};base64,${b64}`
 }
 
@@ -136,7 +136,7 @@ async function collectValidAttachmentDataUrisNative(
         ? att.path
         : att.selection?.extractedPath || att.path
     if (p && (await invokeNative<boolean>('fs.exists', { path: p }))) {
-      uris.push(await fileToDataUri(p))
+      uris.push(await fileToDataUri(p, getReferenceImageMimeType(att, p)))
     }
   }
   return uris
@@ -339,6 +339,7 @@ export interface NativeStreamTextParams {
   activeGoal?: IterationGoal | null
   history: TimelineItem[]
   generatedDir: string
+  generatedImages?: Map<string, GeneratedImageItem>
   signal: AbortSignal
   emit: (ev: TextStreamEvent) => void
   onTrace?: (ev: TraceEvent) => void
@@ -488,7 +489,7 @@ async function executeResponsesNative(
       }
       if (content.length > 0) inputMessages.push({ role: 'user', content })
     } else if (item.role === 'assistant') {
-      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item)].filter(Boolean).join('\n\n')
+      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item), buildGeneratedImageContext(item)].filter(Boolean).join('\n\n')
       if (text) inputMessages.push({
         role: 'assistant',
         content: [{ type: 'output_text', text }]
@@ -498,7 +499,7 @@ async function executeResponsesNative(
       const content: Array<Record<string, unknown>> = [
         {
           type: 'input_text',
-          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]`
+          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]\n${buildGeneratedImageContext(item)}`
         }
       ]
       const firstImg = item.images[0]
@@ -536,6 +537,7 @@ async function executeResponsesNative(
     maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
     preferPreviousResponseId: new URL(baseUrl).hostname === 'api.openai.com',
     saveInlineImage: (base64) => saveBase64ImageNative(base64, params.generatedDir, 'resp_img'),
+    generatedImages: params.generatedImages,
     request: (body, requestId, consume) =>
       fetchTextStreamNative(baseUrl + '/responses', apiKey, 'responses', params.signal, body, requestId, consume)
   })
@@ -581,14 +583,14 @@ async function executeChatCompletionsNative(
         messages.push({ role: 'user', content: parts })
       }
     } else if (item.role === 'assistant') {
-      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item)].filter(Boolean).join('\n\n')
+      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item), buildGeneratedImageContext(item)].filter(Boolean).join('\n\n')
       if (text) messages.push({ role: 'assistant', content: text })
     } else if (item.role === 'image_result' && item.images && item.images.length > 0) {
       const roundTag = item.iterationRound ? ` (Iteration Round ${item.iterationRound})` : ''
       const parts: Array<Record<string, unknown>> = [
         {
           type: 'text',
-          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]`
+          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]\n${buildGeneratedImageContext(item)}`
         }
       ]
       const firstImg = item.images[0]
@@ -770,7 +772,7 @@ async function executeImagesApiNative(
         field: validAttachments.length > 1 ? 'image[]' : 'image',
         filePath: p,
         fileName: basename(p),
-        mimeType: guessImageMimeType(p)
+        mimeType: getReferenceImageMimeType(att, p) || guessImageMimeType(p)
       })
       if (
         !maskPath &&
@@ -1235,7 +1237,7 @@ async function executeGeminiImageNative(
       const b64 = await invokeNative<string>('fs.readBase64', { path: imgPath })
       parts.push({
         inlineData: {
-          mimeType: guessImageMimeType(imgPath),
+          mimeType: getReferenceImageMimeType(att, imgPath) || guessImageMimeType(imgPath),
           data: b64
         }
       })

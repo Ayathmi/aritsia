@@ -160,11 +160,14 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
           type: 'array',
           minItems: 1,
           maxItems: 100,
-          description: 'Ordered format-specific actions. DOCX supports paragraph/run/section/table/style edits; XLSX supports range/formula/style/chart edits; PPTX supports slide/shape/table/chart edits. Use image_attachment_id to embed a user-provided image.',
+          description: 'Ordered format-specific actions. DOCX supports paragraph/run/section/table/style edits; XLSX supports range/formula/style/chart edits; PPTX supports slide/shape/table/chart edits. To embed an image use one of image_attachment_id (user attachment), image_id (generated result), or workspace_image (workspace-relative file).',
           items: {
             type: 'object',
             properties: {
-              action: { type: 'string', description: 'An action listed in the editing guide for this format.' }
+              action: { type: 'string', description: 'An action listed in the editing guide for this format.' },
+              image_attachment_id: { type: 'string' },
+              image_id: { type: 'string' },
+              workspace_image: { type: 'string' }
             },
             required: ['action'],
             additionalProperties: true
@@ -231,10 +234,32 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
       additionalProperties: false
     }
   },
+  list_generated_images: {
+    name: 'list_generated_images',
+    description: 'List up to 30 generated images from this conversation, newest first. Use an image ID to copy, edit, or embed an image. Continue with next_offset if returned.',
+    parameters: {
+      type: 'object',
+      properties: { offset: { type: 'integer', minimum: 0 } },
+      additionalProperties: false
+    }
+  },
+  copy_generated_image_to_workspace: {
+    name: 'copy_generated_image_to_workspace',
+    description: 'Copy a generated image by its image ID into the active workspace primary folder. Use the returned relativePath as a workspace image file for further editing or Office insertion. Existing files are preserved.',
+    parameters: {
+      type: 'object',
+      properties: {
+        image_id: { type: 'string', description: 'ID from generate_image, list_generated_images, or the conversation history.' },
+        output_name: { type: 'string', description: 'Optional new file name, without a directory. Omit the extension to use the actual image format.' }
+      },
+      required: ['image_id'],
+      additionalProperties: false
+    }
+  },
   generate_image: {
     name: 'generate_image',
     description:
-      'Directly invoke the configured Image Generation model to generate or edit an image using a pure visual prompt and optional reference/selection attachments from this conversation.',
+      'Directly invoke the configured Image Generation model to generate or edit an image using a pure visual prompt. Reference generated images by ID, workspace image files by relative path, or user reference/selection attachments. Returns image IDs for later operations.',
     parameters: {
       type: 'object',
       properties: {
@@ -266,7 +291,15 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
         use_source_images: {
           type: 'boolean',
           description:
-            'If true (default when user attached images or masks), passes conversation reference/selection images to the image model.'
+            'Include the latest user reference or selection attachments. Defaults to true when no explicit image references are supplied.'
+        },
+        reference_image_ids: {
+          type: 'array', maxItems: 10, items: { type: 'string' },
+          description: 'Generated image IDs from this conversation to provide as the editing input.'
+        },
+        workspace_image_files: {
+          type: 'array', maxItems: 10, items: { type: 'string' },
+          description: 'Image paths relative to the active workspace primary folder to provide as the editing input.'
         }
       },
       required: ['prompt'],
@@ -643,6 +676,7 @@ export function getAllowedToolNames(
     case 'fill_prompt':
       return [
         'list_workspace_files',
+        'list_generated_images',
         'inspect_art_file',
         ...officeRead,
         'ask_user',
@@ -653,6 +687,8 @@ export function getAllowedToolNames(
     case 'auto_generate':
       return [
         'list_workspace_files',
+        'list_generated_images',
+        'copy_generated_image_to_workspace',
         'inspect_art_file',
         ...officeRead,
         ...officeWrite,
@@ -665,6 +701,8 @@ export function getAllowedToolNames(
     case 'unrestricted':
       return [
         'list_workspace_files',
+        'list_generated_images',
+        'copy_generated_image_to_workspace',
         'inspect_art_file',
         ...officeRead,
         ...officeWrite,
@@ -747,7 +785,7 @@ For Office-only requests, use the available Office tools without starting an ima
 Workflow for image generation and review turns:
 1. Establish or update the Goal using "set_iteration_goal" when starting or when the user pivots direction.
 2. Call "generate_image" ONCE for this iteration round using the refined visual prompt (respecting any edited mask or original full reference image provided by the user).
-3. Immediately after "generate_image" finishes, present a concise review summary and wait for user review feedback or "End Iteration". Never run back-to-back generation rounds without pausing for user review.${goalContext}`
+3. After "generate_image" finishes, complete any requested workspace copy or document actions, then present a concise review summary and wait for user review feedback or "End Iteration". Never run back-to-back generation rounds without pausing for user review.${goalContext}`
     }
 
     case 'unrestricted': {

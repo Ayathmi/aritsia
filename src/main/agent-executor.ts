@@ -6,6 +6,7 @@ import type {
   AskQuestionState,
   AttachmentItem,
   ControlMode,
+  GeneratedImageItem,
   ImageGenerationParams,
   ImageInspectResult,
   IterationGoal,
@@ -20,6 +21,7 @@ import { attenuateSubAgentMode, evaluateToolAuthorization } from '@shared/capabi
 import { isOfficeDocFile } from '@shared/models'
 import { analyzeJsxRisks, redactSensitiveText, wrapUntrustedContent } from '@shared/security'
 import { executeOfficeAgentTool, isOfficeAgentTool, isOfficeContentReadTool, isOfficeWriteTool } from '../core/office-tools'
+import { describeGeneratedImage, executeGeneratedImageTool, resolveImageEditReferences, type GeneratedImageContext } from '../core/generated-image-tools'
 import type { renderPdfOfficeScreenshots } from './pdf-screenshots'
 import type { StorageManager } from './storage'
 import type { UsageStore } from './usage-store'
@@ -184,6 +186,7 @@ export interface AgentToolContext {
   settings: AppSettings
   history: TimelineItem[]
   officeAttachmentHistory?: TimelineItem[]
+  generatedImages: Map<string, GeneratedImageItem>
   primaryPsdPath?: string
   currentGoal: IterationGoal | null
   generatedDir: string
@@ -411,6 +414,8 @@ export async function executeSafeAgentTool(
           : `[Security Confirmation · Triggered after untrusted external data]`
         : toolName === 'export_office_document' && ctx.settings.twoPhaseWorkspaceWrites
           ? isZh ? '[办公文档导出确认]' : '[Office Export Confirmation]'
+          : toolName === 'copy_generated_image_to_workspace' && ctx.settings.twoPhaseWorkspaceWrites
+            ? isZh ? '[生成图保存确认]' : '[Generated Image Save Confirmation]'
           : isZh
             ? `[操作预演 Dry Run · ${toolName}]`
             : `[Dry Run Confirmation · ${toolName}]`
@@ -493,6 +498,12 @@ export async function executeSafeAgentTool(
 
   try {
     const ws = ctx.storage.getWorkspace(ctx.workspaceId)
+    const imageContext: GeneratedImageContext = {
+      workspaceRoot: ws?.primaryFolder,
+      history: ctx.officeAttachmentHistory || ctx.history,
+      generatedImages: ctx.generatedImages,
+      callPython: (method, params) => ctx.python.call(method, params)
+    }
     const allowedRoots: string[] = [
       ...(ws?.folders || []),
       ctx.generatedDir,
@@ -639,12 +650,12 @@ export async function executeSafeAgentTool(
           }
         }
       }
+    } else if (toolName === 'list_generated_images' || toolName === 'copy_generated_image_to_workspace') {
+      output = await executeGeneratedImageTool(toolName, args, imageContext)
     } else if (isOfficeAgentTool(toolName)) {
       if (isOfficeContentReadTool(toolName)) ctx.taintedByUntrustedData = true
       output = await executeOfficeAgentTool(toolName, args, {
-        workspaceRoot: ws?.primaryFolder,
-        history: ctx.officeAttachmentHistory || ctx.history,
-        callPython: (method, params) => ctx.python.call(method, params),
+        ...imageContext,
         outputDir: path.join(ctx.storage.getCacheDir(), 'office_renders', crypto.randomUUID()),
         saveToDevice: ctx.saveOfficeDocumentToDevice,
         renderPdf: ctx.renderPdfOfficeScreenshots
@@ -751,8 +762,12 @@ export async function executeSafeAgentTool(
           throw new Error('No image generation model configured in Settings.')
         }
 
-        const useSource = args.use_source_images !== false
-        const sourceAttachments = useSource ? collectLatestReferenceAttachments(ctx.history) : []
+        const explicitReferences = await resolveImageEditReferences(args, imageContext)
+        const useSource = args.use_source_images ?? !explicitReferences.length
+        const sourceAttachments = [
+          ...(useSource ? collectLatestReferenceAttachments(ctx.history) : []),
+          ...explicitReferences
+        ]
 
         // Normalize BMP/GIF attachments to PNG for OpenAI Images API reliability
         const normalizedAttachments: AttachmentItem[] = []
@@ -762,7 +777,7 @@ export async function executeSafeAgentTool(
               ? att.path
               : att.selection?.extractedPath || att.path
           const ext = path.extname(targetPath || '').toLowerCase()
-          if (targetPath && (ext === '.bmp' || ext === '.gif')) {
+          if (targetPath && (ext === '.bmp' || ext === '.gif' || att.mimeType === 'image/bmp' || att.mimeType === 'image/gif')) {
             const convOut = path.join(
               ctx.storage.getCacheDir(),
               `conv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.png`
@@ -771,7 +786,7 @@ export async function executeSafeAgentTool(
               source_path: targetPath,
               output_path: convOut
             })
-            normalizedAttachments.push({ ...att, path: convOut })
+            normalizedAttachments.push({ ...att, path: convOut, mimeType: 'image/png' })
           } else {
             normalizedAttachments.push(att)
           }
@@ -852,6 +867,7 @@ export async function executeSafeAgentTool(
           } catch {
             // optional metadata
           }
+          ctx.generatedImages.set(img.id, img)
         }
 
         ctx.usageStore.record({
@@ -955,19 +971,13 @@ export async function executeSafeAgentTool(
             imageCount: images.length,
             iterationRound,
             autoMergedPsdPath,
-            images: images.map((im) => ({
-              fileName: path.basename(im.path),
-              path: im.path,
-              width: im.width,
-              height: im.height,
-              revisedPrompt: im.revisedPrompt
-            })),
+            images: images.map(describeGeneratedImage),
             instruction:
               ctx.controlMode === 'accelerate'
-                ? `Round ${iterationRound} image has been delivered to the user for review. Summarize this round briefly and wait for user review feedback or "End Iteration".`
+                ? `Round ${iterationRound} image has been delivered for review. Finish any requested workspace copy or Office actions, then summarize and wait for user feedback or "End Iteration".`
                 : autoMergedPsdPath
                   ? `The generated image has been displayed and automatically merged into a new PSD copy: ${autoMergedPsdPath}. Summarize briefly.`
-                  : 'The generated image has been displayed to the user in the timeline. Summarize briefly.'
+                  : 'The generated image is visible in the timeline. Use its image ID for any further actions requested by the user.'
           }
         }
       }
@@ -1250,6 +1260,7 @@ export async function executeSafeAgentTool(
         textModel: childModel,
         history: [userMsg],
         officeAttachmentHistory: [userMsg],
+        generatedImages: new Map(),
         signal: childCtrl.signal,
         generatedCountThisTurn: 0,
         toolCallsThisTurn: 0
@@ -1273,6 +1284,7 @@ export async function executeSafeAgentTool(
           mcpTools: ctx.mcpManager?.getAllDiscoveredTools(),
           history: [userMsg],
           generatedDir: ctx.generatedDir,
+          generatedImages: childToolCtx.generatedImages,
           signal: childCtrl.signal,
           emit: ctx.emitText,
           onTrace: ctx.onTrace,
@@ -1291,6 +1303,7 @@ export async function executeSafeAgentTool(
                   isReasoningActive: false,
                   content: subOutcome.text || it.content,
                   reasoning: subOutcome.reasoning || it.reasoning,
+                  images: [...childToolCtx.generatedImages.values()],
                   usage: subOutcome.usage
                 }
               : it
@@ -1446,6 +1459,7 @@ export async function executeSafeAgentTool(
           textModel: targetSub.selectedTextModel,
           history: nextHistory,
           officeAttachmentHistory: nextHistory,
+          generatedImages: new Map(),
           signal: childCtrl.signal,
           generatedCountThisTurn: 0
         }
@@ -1465,6 +1479,7 @@ export async function executeSafeAgentTool(
             mcpTools: ctx.mcpManager?.getAllDiscoveredTools(),
             history: nextHistory,
             generatedDir: ctx.generatedDir,
+            generatedImages: childToolCtx.generatedImages,
             signal: childCtrl.signal,
             emit: ctx.emitText,
             onTrace: ctx.onTrace,
@@ -1483,6 +1498,7 @@ export async function executeSafeAgentTool(
                     isReasoningActive: false,
                     content: subOutcome.text || it.content,
                     reasoning: subOutcome.reasoning || it.reasoning,
+                    images: [...childToolCtx.generatedImages.values()],
                     usage: subOutcome.usage
                   }
                 : it

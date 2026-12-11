@@ -3,6 +3,7 @@ import { isOfficeDocFile } from '../shared/models'
 import { OFFICE_EDITING_GUIDES } from '../shared/office-editing-guide'
 import { wrapUntrustedContent } from '../shared/security'
 import type { AttachmentItem, OfficeDocInfo, OfficeRenderResult, TimelineItem, ToolCallRecord } from '../shared/types'
+import { resolveGeneratedImage, resolveWorkspaceImage, type GeneratedImageContext } from './generated-image-tools'
 
 const OFFICE_TOOLS = new Set<string>([...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS])
 
@@ -70,28 +71,50 @@ function officeImagePath(attachment: AttachmentItem): string | undefined {
   if (path && /\.(png|jpe?g|webp|gif|bmp)$/i.test(path)) return path
 }
 
-function resolveOfficeImageSources(operations: unknown, history: TimelineItem[]): Record<string, string> {
-  if (!Array.isArray(operations) || operations.length > 100) return {}
+async function prepareOfficeImages(operations: unknown, ctx: OfficeContext) {
+  if (!Array.isArray(operations) || operations.length > 100) return { operations, image_sources: {} }
   const sources = new Map<string, string>()
+  const references = new Map<string, string>()
+  const prepared: unknown[] = []
   for (const operation of operations) {
-    if (!operation || typeof operation !== 'object' || !('image_attachment_id' in operation)) continue
+    if (!operation || typeof operation !== 'object') {
+      prepared.push(operation)
+      continue
+    }
+    const { image_id: imageId, workspace_image: workspaceImage, ...other } = operation as Record<string, unknown>
+    if (imageId !== undefined || workspaceImage !== undefined) {
+      if (other.image_attachment_id !== undefined || (imageId !== undefined && workspaceImage !== undefined)) {
+        throw new Error('Specify one image source per Office operation.')
+      }
+      const reference = imageId !== undefined ? `generated:${imageId}` : `workspace:${workspaceImage}`
+      let key = references.get(reference)
+      if (!key) {
+        const image = imageId !== undefined
+          ? resolveGeneratedImage(imageId, ctx)
+          : await resolveWorkspaceImage(workspaceImage, ctx)
+        key = `@image-ref-${references.size}`
+        references.set(reference, key)
+        sources.set(key, image.path)
+      }
+      prepared.push({ ...other, image_attachment_id: key })
+      continue
+    }
+    prepared.push(operation)
+    if (!('image_attachment_id' in operation)) continue
     const id = operation.image_attachment_id
     if (typeof id !== 'string' || !id.length || id.length > 160) throw new Error('Invalid Office image attachment ID.')
     if (sources.has(id)) continue
-    const attachment = history
+    const attachment = ctx.history
       .find((item) => item.role === 'user' && item.attachments?.some((entry) => entry.id === id))
       ?.attachments?.find((entry) => entry.id === id)
     const path = attachment && officeImagePath(attachment)
     if (!path) throw new Error('Select a supported image attachment from a user message in this conversation.')
     sources.set(id, path)
   }
-  return Object.fromEntries(sources)
+  return { operations: prepared, image_sources: Object.fromEntries(sources) }
 }
 
-interface OfficeContext {
-  workspaceRoot?: string
-  history: TimelineItem[]
-  callPython: <T>(method: string, params: Record<string, unknown>) => Promise<T>
+interface OfficeContext extends GeneratedImageContext {
   outputDir: string
   saveToDeviceDefault?: boolean
   saveToDevice: (path: string, name: string) => Promise<boolean>
@@ -191,6 +214,9 @@ export async function executeOfficeAgentTool(
       summary: `Office editing guide for ${format.toUpperCase()}`,
       payload: {
         ok: true, format, ...OFFICE_EDITING_GUIDES[format],
+        ...(format === 'pdf' ? {} : {
+          image_sources: 'Use one of image_attachment_id (user image attachment), image_id (generated image in this conversation), or workspace_image (workspace-relative file) on an image insertion or replacement operation.'
+        }),
         attachments: wrapUntrustedContent('office_document', 'Conversation attachment names', JSON.stringify(attachments))
       }
     }
@@ -226,8 +252,7 @@ export async function executeOfficeAgentTool(
     if (editing) {
       const result = await callOfficeWorker<Record<string, unknown>>(ctx, 'edit_office_working_document', {
         ...params,
-        operations: args.operations,
-        image_sources: resolveOfficeImageSources(args.operations, ctx.history)
+        ...await prepareOfficeImages(args.operations, ctx)
       })
       return { ok: true, summary: `Edited ${result.name}`, payload: { ok: true, ...result } }
     }

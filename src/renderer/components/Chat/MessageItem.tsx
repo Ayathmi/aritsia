@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useId, useMemo, useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
@@ -30,6 +30,7 @@ import type {
   AskQuestionState,
   AssistantContentBlock,
   AttachmentItem,
+  GeneratedImageItem,
   Locale,
   TimelineItem,
   ToolCallRecord
@@ -42,6 +43,7 @@ import { ChatImageActions } from './ChatImageActions'
 
 interface MessageItemProps {
   item: TimelineItem
+  compactFooter: boolean
   onContextMenuText: (e: React.MouseEvent, selectedText: string) => void
   onOpenImageLightbox: (path: string) => void
   onOpenOfficeDoc?: (attachment: AttachmentItem) => void
@@ -474,8 +476,70 @@ const CompactionCheckpointCard: React.FC<{
   )
 }
 
+const InlineGeneratedImages: React.FC<{
+  images: GeneratedImageItem[]
+  locale: Locale
+  onOpenImageLightbox: (path: string) => void
+}> = ({ images, locale, onOpenImageLightbox }) => {
+  const [expanded, setExpanded] = useState(true)
+  const contentId = useId()
+  const zh = locale === 'zh_CN'
+  const collapseLabel = zh ? '折叠生成结果' : 'Collapse image results'
+  const expandLabel = zh ? '展开生成结果' : 'Expand image results'
+  const toggleLabel = expanded ? collapseLabel : expandLabel
+
+  return (
+    <section className="w-full">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={contentId}
+        aria-label={toggleLabel}
+        title={toggleLabel}
+        onClick={() => setExpanded((value) => !value)}
+        className="app-no-drag flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-ag-secondary transition hover:bg-white/[0.04]"
+      >
+        {expanded ? (
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+        ) : (
+          <ChevronRight className="size-3.5 shrink-0" aria-hidden />
+        )}
+        <ImageIcon className="size-3.5 shrink-0" aria-hidden />
+        <span>{zh ? '生成结果' : 'Image results'}</span>
+        <span className="text-ag-muted">
+          {zh ? `${images.length} 张` : `${images.length} ${images.length === 1 ? 'image' : 'images'}`}
+        </span>
+      </button>
+      <div id={contentId} hidden={!expanded}>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          {images.map((img) => {
+            const source = window.aritsia.toFileUrl(img.path)
+            return (
+              <div key={img.id} className="flex flex-col">
+                <button
+                  type="button"
+                  onClick={() => onOpenImageLightbox(img.path)}
+                  className="rounded-xl overflow-hidden bg-checkerboard border border-ag-border hover:border-ag-borderStrong transition"
+                >
+                  <img
+                    src={source}
+                    alt={zh ? '生成的图片' : 'Generated image'}
+                    className="w-full max-h-[300px] object-contain"
+                  />
+                </button>
+                <ChatImageActions source={source} locale={locale} />
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    </section>
+  )
+}
+
 export const MessageItem: React.FC<MessageItemProps> = ({
   item,
+  compactFooter,
   onContextMenuText,
   onOpenImageLightbox,
   onOpenOfficeDoc,
@@ -549,7 +613,11 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     const copyLabel = zh ? '复制消息' : 'Copy message'
     const pinLabel = zh ? '置顶消息（上下文压缩时保留）' : 'Pin message to preserve during compaction'
     return (
-      <footer className={`flex flex-wrap items-center gap-1.5 text-[11px] text-ag-muted ${item.role === 'user' ? 'justify-end' : ''}`}>
+      <footer
+        className={`flex flex-wrap items-center text-[11px] text-ag-muted ${
+          compactFooter ? 'ag-message-footer--compact gap-0.5' : 'gap-1.5'
+        } ${item.role === 'user' ? 'justify-end' : ''}`}
+      >
         {validTime && (
           <time dateTime={timestamp.toISOString()} title={timestamp.toLocaleString(language)} className="tabular-nums">
             {timestamp.toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' })}
@@ -797,25 +865,12 @@ export const MessageItem: React.FC<MessageItemProps> = ({
           </div>
         )}
 
-        {/* Inline images */}
         {item.images && item.images.length > 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            {item.images.map((img) => {
-              const source = window.aritsia.toFileUrl(img.path)
-              return (
-                <div key={img.id} className="flex flex-col">
-                  <button
-                    type="button"
-                    onClick={() => onOpenImageLightbox(img.path)}
-                    className="rounded-xl overflow-hidden bg-checkerboard border border-ag-border hover:border-ag-borderStrong transition"
-                  >
-                    <img src={source} alt="Inline generated" className="w-full max-h-[300px] object-contain" />
-                  </button>
-                  <ChatImageActions source={source} locale={locale} />
-                </div>
-              )
-            })}
-          </div>
+          <InlineGeneratedImages
+            images={item.images}
+            locale={locale}
+            onOpenImageLightbox={onOpenImageLightbox}
+          />
         )}
 
         {/* Error Display */}

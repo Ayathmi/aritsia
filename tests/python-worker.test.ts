@@ -5,7 +5,7 @@ import os from 'os'
 import path from 'path'
 import readline from 'readline'
 import { createAndroidAritsiaBridge } from '../src/core/android-bridge'
-import { runTextStreamNativeWithRetry } from '../src/core/android-openai'
+import { runImageGenerationNativeWithRetry, runTextStreamNativeWithRetry } from '../src/core/android-openai'
 import type { NativeEnvInfo } from '../src/core/native-protocol'
 import { executeOfficeAgentTool } from '../src/core/office-tools'
 import { runTextTurn, TextRequestError } from '../src/core/text-turn'
@@ -13,6 +13,7 @@ import { getChatCompletionsTools } from '../src/shared/agent-tools'
 
 vi.mock('../src/core/android-openai', async (load) => ({
   ...await load<typeof import('../src/core/android-openai')>(),
+  runImageGenerationNativeWithRetry: vi.fn(),
   runTextStreamNativeWithRetry: vi.fn()
 }))
 
@@ -211,6 +212,67 @@ describe('Bundled offline Python JSON-RPC worker', () => {
         }]
       })).toEqual({ ok: true })
       expect(fs.readFileSync(docx)).toEqual(original)
+    } finally {
+      vi.unstubAllGlobals()
+      fs.rmSync(storageRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('copies a newly generated image and reuses the workspace file for image and Office edits on Android', async () => {
+    const storageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-android-image-workflow-'))
+    try {
+      fs.writeFileSync(path.join(storageRoot, 'config.json'), JSON.stringify({
+        enableOfficeTools: true, enableSystemNotifications: false,
+        dryRunHighRiskTools: false, twoPhaseWorkspaceWrites: false
+      }))
+      const bridge = stubAndroidHost(storageRoot)
+      const [workspace] = await bridge.workspace.list()
+      const session = await bridge.session.create({ workspaceId: workspace.id, kind: 'chat' })
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGMMaFrFwMDAxAAGABGgAYC2ZXPWAAAAAElFTkSuQmCC', 'base64')
+      const generatedPath = path.join(storageRoot, 'generated', 'original.png')
+      const savedPath = path.join(workspace.primaryFolder, 'poster.png')
+      fs.mkdirSync(path.dirname(generatedPath), { recursive: true })
+      fs.writeFileSync(generatedPath, png)
+      vi.mocked(runImageGenerationNativeWithRetry)
+        .mockResolvedValueOnce([{ id: 'img_poster', path: generatedPath }])
+        .mockImplementationOnce(async ({ params }) => {
+          expect(params.attachments).toEqual([expect.objectContaining({ path: savedPath, mimeType: 'image/png' })])
+          return [{ id: 'img_revised', path: generatedPath }]
+        })
+      vi.mocked(runTextStreamNativeWithRetry).mockImplementationOnce(async ({ executeTool }) => {
+        if (!executeTool) throw new Error('Agent tools were not available')
+        const call = (tool: string, args: Record<string, unknown>) => executeTool(tool, tool, JSON.stringify(args))
+        const generated = await call('generate_image', { prompt: 'A game poster' })
+        expect(generated.payload.images).toEqual([expect.objectContaining({ image_id: 'img_poster' })])
+        const copy = await call('copy_generated_image_to_workspace', { image_id: 'img_poster', output_name: 'poster' })
+        expect(copy.payload).toMatchObject({ ok: true, relativePath: 'poster.png' })
+        expect(fs.readFileSync(savedPath)).toEqual(png)
+
+        for (const format of ['docx', 'pptx']) {
+          const doc = await call('create_office_document', { format })
+          expect(doc.ok).toBe(true)
+          const operations = format === 'docx'
+            ? [{ action: 'insert_image', workspace_image: copy.payload.relativePath }]
+            : [{ action: 'append_slide', layout: 7 }, {
+                action: 'add_image', slide: 1, image_id: 'img_poster', left_pt: 12, top_pt: 12, width_pt: 120
+              }]
+          const edited = await call('edit_office_document', { working_copy_id: doc.payload.workingCopyId, operations })
+          if (!edited.ok) throw new Error(`${format} image edit: ${edited.payload.error}`)
+          const officeBytes = fs.readFileSync(path.join(workspace.primaryFolder, String(doc.payload.relativePath)))
+          expect(officeBytes.includes(`${format === 'docx' ? 'word' : 'ppt'}/media/image1.png`)).toBe(true)
+        }
+        expect((await call('generate_image', { prompt: 'Change the palette', workspace_image_files: [copy.payload.relativePath] })).ok).toBe(true)
+        return {
+          text: 'Done', reasoning: '', inlineImages: [],
+          usage: { inputTokens: 1, outputTokens: 1, reasoningTokens: 0, totalTokens: 2 }
+        }
+      })
+      expect(await bridge.openai.sendText({
+        requestId: 'request', sessionId: session.id, workspaceId: workspace.id, itemId: 'reply',
+        model: 'test-text-model', imageModel: 'test-image-model', controlMode: 'auto_generate',
+        history: [{ id: 'request-message', role: 'user', mode: 'text', createdAt: 1, content: 'Generate a poster' }]
+      })).toEqual({ ok: true })
+      expect(fs.readFileSync(generatedPath)).toEqual(png)
     } finally {
       vi.unstubAllGlobals()
       fs.rmSync(storageRoot, { recursive: true, force: true })

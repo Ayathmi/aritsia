@@ -75,6 +75,7 @@ export interface TextTurnOptions {
   executeTool?: (id: string, name: string, args: string) => Promise<{ payload: Data }>
   request: (body: Data, requestId: string, consume: (event: TextSseEvent) => TextFrameDisposition) => Promise<string | undefined>
   saveInlineImage?: (base64: string) => Promise<string> | string
+  generatedImages?: Map<string, GeneratedImageItem>
 }
 
 export interface TextTurnOutcome {
@@ -499,8 +500,10 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
           hasProgress = true
           const imagePath = await options.saveInlineImage(item.result)
           const revisedPrompt = string(item.revised_prompt) || undefined
-          inlineImages.push({ id: `img_${Date.now()}_${inlineImages.length}`, path: imagePath, revisedPrompt })
-          emit({ type: 'inline_image', imagePath, revisedPrompt })
+          const image = { id: `img_${Date.now()}_${inlineImages.length}_${Math.random().toString(36).slice(2, 8)}`, path: imagePath, revisedPrompt }
+          inlineImages.push(image)
+          options.generatedImages?.set(image.id, image)
+          emit({ type: 'inline_image', imageId: image.id, imagePath, revisedPrompt })
         }
       }
       if (!round.calls.length) break

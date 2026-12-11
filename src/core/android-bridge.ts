@@ -11,6 +11,7 @@ import type {
   AskQuestionState,
   AttachmentItem,
   ControlMode,
+  GeneratedImageItem,
   GenerationRecord,
   GifDisassembleResult,
   ImageGenEvent,
@@ -43,6 +44,7 @@ import { evaluateToolAuthorization } from '@shared/capability-policy'
 import { redactSensitiveText, validateEndpointBaseUrl } from '@shared/security'
 import { importSafeConfigTemplate, stripSecretsForExport } from '@shared/safe-config'
 import { executeOfficeAgentTool, isOfficeAgentTool, isOfficeContentReadTool, isOfficeWriteTool, officeMaxPages } from './office-tools'
+import { describeGeneratedImage, executeGeneratedImageTool, resolveImageEditReferences, type GeneratedImageContext } from './generated-image-tools'
 import { renderPdfOfficeScreenshotsAndroid } from './android-pdf-screenshots'
 import {
   buildStatsOverview,
@@ -740,12 +742,13 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
       settings: AppSettings
       history: TimelineItem[]
       officeAttachmentHistory?: TimelineItem[]
+      generatedImages: Map<string, GeneratedImageItem>
       primaryPsdPath?: string
       currentGoal: import('@shared/types').IterationGoal | null
       generatedDir: string
       signal: AbortSignal
       generatedCountThisTurn: number
-      officeToolCallsThisTurn?: number
+      protectedToolCallsThisTurn?: number
       officeContentRead?: boolean
     }
   ): Promise<{ ok: boolean; summary: string; payload: Record<string, unknown> }> => {
@@ -796,6 +799,12 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
     const env = await getEnv()
     const wss = await loadWorkspaces()
     const ws = wss.find((w) => w.id === ctx.workspaceId)
+    const imageContext: GeneratedImageContext = {
+      workspaceRoot: ws?.primaryFolder,
+      history: ctx.officeAttachmentHistory || ctx.history,
+      generatedImages: ctx.generatedImages,
+      callPython
+    }
     const allowedRoots = [
       ...(ws?.folders || []),
       ctx.generatedDir,
@@ -809,6 +818,64 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
       let summary = 'done'
       let payload: Record<string, unknown> = { ok: true }
       let previewImages: string[] | undefined
+
+      const officeTool = isOfficeAgentTool(toolName)
+      const savesGeneratedImage = toolName === 'copy_generated_image_to_workspace'
+      if (officeTool || savesGeneratedImage || (toolName === 'generate_image' && args.workspace_image_files !== undefined)) {
+        const decision = evaluateToolAuthorization({
+          toolName,
+          controlMode: ctx.controlMode,
+          allowedBuiltInTools: allowed,
+          isMcpTool: false,
+          taintedByUntrustedData: ctx.officeContentRead || imageContext.history.some(
+            (item) => item.attachments?.some((attachment) => attachment.kind === 'office')
+          ),
+          dryRunHighRiskTools: ctx.settings.dryRunHighRiskTools,
+          twoPhaseWorkspaceWrites: ctx.settings.twoPhaseWorkspaceWrites,
+          budgetLimits: ws?.budgetLimits || ctx.settings.budgetLimits,
+          toolCallsThisTurn: ctx.protectedToolCallsThisTurn || 0,
+          generatedImagesThisTurn: ctx.generatedCountThisTurn
+        })
+        if (!decision.allowed) throw new Error(decision.reason || 'Tool operation is not permitted.')
+        ctx.protectedToolCallsThisTurn = (ctx.protectedToolCallsThisTurn || 0) + 1
+        if (decision.requiresConfirmation) {
+          const zh = ctx.settings.locale === 'zh_CN'
+          const approve = zh ? '允许本次执行' : 'Approve once'
+          const operation = officeTool
+            ? zh ? '确认办公文档操作' : 'Confirm Office document operation'
+            : zh ? '确认图像操作' : 'Confirm image operation'
+          const ask: AskQuestionState = {
+            askId: `ask_tool_${ctx.sessionId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            question: `${operation}\n${rawCommand.slice(0, 800)}`,
+            options: [approve, zh ? '拒绝执行' : 'Deny'],
+            status: 'pending',
+            createdAt: Date.now()
+          }
+          const askEvent = {
+            requestId: ctx.requestId,
+            sessionId: ctx.sessionId,
+            agentId: ctx.agentId,
+            itemId: ctx.itemId
+          }
+          emitText({ ...askEvent, type: 'ask_prompt', ask })
+          notifyAndroid(
+            zh ? 'Aritsia 需要安全操作确认' : 'Aritsia Security Confirmation',
+            toolName, false, ctx.sessionId, ctx.agentId
+          )
+          const reply = await waitForUserAsk(ask, ctx.signal)
+          emitText({
+            ...askEvent,
+            type: 'ask_resolved',
+            ask: {
+              ...ask,
+              status: reply.skipped ? 'skipped' : 'answered',
+              answer: reply.skipped ? undefined : reply.answer,
+              answeredAt: Date.now()
+            }
+          })
+          if (reply.skipped || reply.answer !== approve) throw new Error('Tool operation was declined.')
+        }
+      }
 
       if (toolName === 'list_workspace_files') {
         const allFiles: WorkspaceFileEntry[] = []
@@ -878,57 +945,12 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           summary = `${img.format} ${img.width}×${img.height}`
           payload = { ok: true, ...img }
         }
-      } else if (isOfficeAgentTool(toolName)) {
-        const decision = evaluateToolAuthorization({
-          toolName,
-          controlMode: ctx.controlMode,
-          allowedBuiltInTools: allowed,
-          isMcpTool: false,
-          taintedByUntrustedData: ctx.officeContentRead || (ctx.officeAttachmentHistory || ctx.history).some(
-            (item) => item.attachments?.some((attachment) => attachment.kind === 'office')
-          ),
-          dryRunHighRiskTools: ctx.settings.dryRunHighRiskTools,
-          twoPhaseWorkspaceWrites: ctx.settings.twoPhaseWorkspaceWrites,
-          budgetLimits: ws?.budgetLimits || ctx.settings.budgetLimits,
-          toolCallsThisTurn: ctx.officeToolCallsThisTurn || 0,
-          generatedImagesThisTurn: ctx.generatedCountThisTurn
-        })
-        if (!decision.allowed) throw new Error(decision.reason || 'Office tool is not permitted.')
-        ctx.officeToolCallsThisTurn = (ctx.officeToolCallsThisTurn || 0) + 1
-        if (decision.requiresConfirmation) {
-          const zh = ctx.settings.locale === 'zh_CN'
-          const approve = zh ? '允许本次执行' : 'Approve once'
-          const ask: AskQuestionState = {
-            askId: `ask_office_${ctx.sessionId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-            question: `${zh ? '确认办公文档操作' : 'Confirm Office document operation'}\n${rawCommand.slice(0, 800)}`,
-            options: [approve, zh ? '拒绝执行' : 'Deny'],
-            status: 'pending',
-            createdAt: Date.now()
-          }
-          const askEvent = {
-            requestId: ctx.requestId,
-            sessionId: ctx.sessionId,
-            agentId: ctx.agentId,
-            itemId: ctx.itemId
-          }
-          emitText({ ...askEvent, type: 'ask_prompt', ask })
-          notifyAndroid(
-            zh ? 'Aritsia 需要安全操作确认' : 'Aritsia Security Confirmation',
-            toolName, false, ctx.sessionId, ctx.agentId
-          )
-          const reply = await waitForUserAsk(ask, ctx.signal)
-          emitText({
-            ...askEvent,
-            type: 'ask_resolved',
-            ask: {
-              ...ask,
-              status: reply.skipped ? 'skipped' : 'answered',
-              answer: reply.skipped ? undefined : reply.answer,
-              answeredAt: Date.now()
-            }
-          })
-          if (reply.skipped || reply.answer !== approve) throw new Error('Office operation was declined.')
-        }
+      } else if (toolName === 'list_generated_images' || savesGeneratedImage) {
+        if (savesGeneratedImage && imageContext.workspaceRoot) await ensureWorkspaceDirectories([imageContext.workspaceRoot])
+        const result = await executeGeneratedImageTool(toolName, args, imageContext)
+        summary = result.summary
+        payload = result.payload
+      } else if (officeTool) {
         const workspaceRoot = ws?.primaryFolder
         const writesOfficeDocument = isOfficeWriteTool(toolName)
         // v1.0.11 stored some Android workspace paths before creating the directories.
@@ -939,9 +961,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         }
         if (isOfficeContentReadTool(toolName)) ctx.officeContentRead = true
         const rendered = await executeOfficeAgentTool(toolName, args, {
-          workspaceRoot,
-          history: ctx.officeAttachmentHistory || ctx.history,
-          callPython,
+          ...imageContext,
           outputDir: joinPath(env.cacheDir, 'office_renders', `${Date.now()}_${Math.random().toString(36).slice(2)}`),
           saveToDeviceDefault: true,
           saveToDevice: async (sourcePath, suggestedName) => {
@@ -1009,8 +1029,10 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           ok = false
         } else {
           // Collect latest sendable (non-PSD) attachments
+          const explicitReferences = await resolveImageEditReferences(args, imageContext)
           let refAtts: AttachmentItem[] = []
-          if (args.use_latest_attachments !== false) {
+          const useSource = args.use_source_images ?? args.use_latest_attachments ?? !explicitReferences.length
+          if (useSource) {
             for (let i = ctx.history.length - 1; i >= 0; i--) {
               const it = ctx.history[i]
               if (it.role === 'user' && it.attachments && it.attachments.length > 0) {
@@ -1036,7 +1058,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
               typeof args.n === 'number'
                 ? Math.max(1, Math.min(10, Math.round(args.n)))
                 : ctx.imageDefaults.n,
-            attachments: refAtts
+            attachments: [...refAtts, ...explicitReferences]
           }
           const images = await runImageGenerationNativeWithRetry({
             requestId: `${ctx.requestId}_img_${Date.now()}`,
@@ -1073,6 +1095,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
             } catch {
               // optional
             }
+            ctx.generatedImages.set(img.id, img)
           }
           ctx.generatedCountThisTurn += 1
           const nextRound = ctx.currentGoal ? ctx.currentGoal.currentRound + 1 : undefined
@@ -1116,7 +1139,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           })
           previewImages = images.map((im) => im.path)
           summary = `Generated ${images.length} image(s)`
-          payload = { ok: true, count: images.length, paths: previewImages }
+          payload = { ok: true, count: images.length, images: images.map(describeGeneratedImage) }
         }
       } else if (toolName === 'ask_user') {
         const question = String(args.question || '').trim()
@@ -1262,6 +1285,19 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         ctx.signal.addEventListener('abort', onParentAbort, { once: true })
 
         try {
+          const childHistory = [userItem]
+          const childToolCtx = {
+            ...ctx,
+            agentId: subId,
+            itemId: assistantItemId,
+            history: childHistory,
+            officeAttachmentHistory: childHistory,
+            generatedImages: new Map<string, GeneratedImageItem>(),
+            signal: subCtrl.signal,
+            generatedCountThisTurn: 0,
+            protectedToolCallsThisTurn: 0,
+            officeContentRead: false
+          }
           const outcome = await runTextStreamNativeWithRetry({
             requestId: `subreq_${now}`,
             sessionId: ctx.sessionId,
@@ -1274,19 +1310,13 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
             allowSubAgents: depth + 1 < 4,
             maxToolCalls: (ws?.budgetLimits || ctx.settings.budgetLimits)?.maxToolCallsPerTask,
             systemPromptOverride: `You are SubAgent "${title}" (${role}). Complete your parent agent's task clearly and concisely.`,
-            history: [userItem],
+            history: childHistory,
             generatedDir: ctx.generatedDir,
+            generatedImages: childToolCtx.generatedImages,
             signal: subCtrl.signal,
             emit: (ev) => emitText({ ...ev, agentId: subId }),
             onTrace: (tr) => void appendTraceEvent(ctx.sessionId, tr),
-            executeTool: (cId, tName, rArgs) =>
-              executeAndroidAgentTool(cId, tName, rArgs, {
-                ...ctx,
-                agentId: subId,
-                itemId: assistantItemId,
-                history: [userItem],
-                signal: subCtrl.signal
-              })
+            executeTool: (cId, tName, rArgs) => executeAndroidAgentTool(cId, tName, rArgs, childToolCtx)
           })
 
           const freshRoot = (await loadSessions()).get(ctx.sessionId)
@@ -1302,6 +1332,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
                   ...assistantPlaceholder,
                   content: outcome.text,
                   reasoning: outcome.reasoning,
+                  images: [...childToolCtx.generatedImages.values()],
                   isStreaming: false,
                   usage: outcome.usage
                 }
@@ -1928,6 +1959,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           settings,
           history: effectiveHistory,
           officeAttachmentHistory: payload.history,
+          generatedImages: new Map<string, GeneratedImageItem>(),
           primaryPsdPath: payload.primaryPsdPath,
           currentGoal: payload.activeGoal ?? null,
           generatedDir,
@@ -1951,6 +1983,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
             activeGoal: payload.activeGoal ?? null,
             history: effectiveHistory,
             generatedDir,
+            generatedImages: toolCtx.generatedImages,
             signal: controller.signal,
             emit: (ev) => emitText({ ...ev, agentId: ev.agentId ?? activeAgentId }),
             onTrace: (tr) => void appendTraceEvent(payload.sessionId, tr),

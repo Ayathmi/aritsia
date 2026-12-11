@@ -1705,7 +1705,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (ev.type === 'inline_image' && ev.imagePath) {
       const inlineImg: GeneratedImageItem = {
-        id: `inline_${Date.now()}`,
+        id: ev.imageId || `inline_${Date.now()}`,
         path: ev.imagePath,
         revisedPrompt: ev.revisedPrompt
       }

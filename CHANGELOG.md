@@ -2,10 +2,12 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
-## Unreleased
+## v1.0.13
 
 - Expand Office Agent editing with blank working copies, structured reads, and format-specific tools for DOCX, XLSX, and PPTX.
 - Continue conversations after repeated tool calls. When the tool budget is exhausted, generate a final text response. Retry interrupted requests only when the current round can be replayed safely.
+- Let the Agent save generated images to the workspace and reuse them in Office documents or subsequent image edits.
+- Make generated image results collapsible and reduce the size and spacing of Pin, Fork, and Copy on Android phones.
 
 ## v1.0.12
 

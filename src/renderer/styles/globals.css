@@ -237,6 +237,11 @@ input[type='number'] {
   }
 }
 
+.ag-message-footer--compact .ag-message-action {
+  width: 32px;
+  height: 36px;
+}
+
 /* Antigravity refined ultra-thin scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
