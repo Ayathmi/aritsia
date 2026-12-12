@@ -7,6 +7,7 @@ import type {
   TraceEvent
 } from '@shared/types'
 import type { StorageManager } from './storage'
+import { getAgentDepth } from '../core/pure-engine'
 
 export interface TrayAgentTreeEntry {
   sessionId: string
@@ -106,62 +107,6 @@ export function buildRunningAgentTreeItems(
   }
 
   return entries
-}
-
-/**
- * Item #8 strict hierarchy rule:
- * An agent (root session or SubAgent) can ONLY communicate with (or start/stop):
- * 1) its direct parent (`parentId`), OR
- * 2) its direct children (`child.parentId === callerId`).
- * Siblings, cousins, grandparents, and grandchildren are strictly rejected.
- */
-export function canAgentCommunicate(
-  callerId: string,
-  targetId: string,
-  rootSessionId: string,
-  subAgents: SubAgentSession[]
-): { allowed: boolean; relation: 'parent' | 'child' | 'none'; reason?: string } {
-  if (!callerId || !targetId || callerId === targetId) {
-    return { allowed: false, relation: 'none', reason: 'Cannot message self or empty agent ID.' }
-  }
-
-  const targetSub = subAgents.find((s) => s.id === targetId)
-  // Direct child check
-  if (targetSub && targetSub.parentId === callerId) {
-    return { allowed: true, relation: 'child' }
-  }
-
-  // Direct parent check (caller must be a SubAgent whose parentId === targetId)
-  if (callerId !== rootSessionId) {
-    const callerSub = subAgents.find((s) => s.id === callerId)
-    if (callerSub && callerSub.parentId === targetId) {
-      return { allowed: true, relation: 'parent' }
-    }
-  }
-
-  return {
-    allowed: false,
-    relation: 'none',
-    reason: `Hierarchy violation: agent "${callerId}" may only communicate with its direct parent or direct children (denied target "${targetId}").`
-  }
-}
-
-export function getAgentDepth(
-  agentId: string,
-  rootSessionId: string,
-  subAgents: SubAgentSession[]
-): number {
-  let depth = 0
-  let cur = agentId
-  const visited = new Set<string>()
-  while (cur && cur !== rootSessionId && !visited.has(cur)) {
-    visited.add(cur)
-    const found = subAgents.find((s) => s.id === cur)
-    if (!found) break
-    depth++
-    cur = found.parentId
-  }
-  return depth
 }
 
 export class SubAgentManager {

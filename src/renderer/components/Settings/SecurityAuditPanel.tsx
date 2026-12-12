@@ -21,14 +21,6 @@ import { NumberInput } from '../ui/NumberInput'
 
 type ExecutionWriteMode = 'dry_run' | 'staging' | 'unleash'
 
-/**
- * Agent Settings Panel ("智能体设置"):
- * - Secret Keystore & Config Export/Import (Items #18, #19)
- * - Security Settings / Agent Guardrails + 3-way Write Mode + PNG Provenance/Watermark (Items #20-#26)
- * - Agent Behavior Settings: Compaction Strategy + Unrestricted External Allowlist (Items #27, #28)
- * - Network Privacy Audit & Tamper-Evident Audit Log (Item #30)
- * (Cache & Backup Quota moved to Storage & Paths tab per Item #29)
- */
 export const SecurityAuditPanel: React.FC = () => {
   const settings = useAppStore((s) => s.settings)!
   const updateSettings = useAppStore((s) => s.updateSettings)
@@ -49,17 +41,19 @@ export const SecurityAuditPanel: React.FC = () => {
   )
   const [busy, setBusy] = useState(false)
 
+  const security = window.aritsia.security
+  const reportError = (error: unknown) => showToast(error instanceof Error ? error.message : String(error))
+
   const refreshAll = async () => {
     setBusy(true)
     try {
-      const [sec, logs, net] = await Promise.all([
-        window.aritsia.security?.getSecretStatus().catch(() => null),
-        window.aritsia.security?.listAuditLogs(80).catch(() => []),
-        window.aritsia.security?.listNetworkAudit(50).catch(() => [])
+      await Promise.all([
+        security.getSecretStatus().then(setSecretStatus),
+        security.listAuditLogs(80).then(setAuditLogs),
+        security.listNetworkAudit(50).then(setNetLogs)
       ])
-      if (sec) setSecretStatus(sec)
-      if (Array.isArray(logs)) setAuditLogs(logs)
-      if (Array.isArray(net)) setNetLogs(net)
+    } catch (error) {
+      reportError(error)
     } finally {
       setBusy(false)
     }
@@ -67,10 +61,9 @@ export const SecurityAuditPanel: React.FC = () => {
 
   useEffect(() => {
     void refreshAll()
-    return window.aritsia.security?.onSecretStatusChanged?.(() => void refreshAll())
-  }, [])
+    return security.onSecretStatusChanged(() => void refreshAll())
+  }, [security])
 
-  const reportError = (error: unknown) => showToast(error instanceof Error ? error.message : String(error))
   const protectionFailed = secretStatus?.failed === true || (isAndroid && secretStatus?.available === false)
 
   const compaction = settings.compactionStrategy || {
@@ -80,52 +73,29 @@ export const SecurityAuditPanel: React.FC = () => {
     preservePinned: true
   }
 
-  // Items #22, #23, #24: 3-way horizontal segmented switch (Dry Run / Staging / Unleash)
   const activeWriteMode: ExecutionWriteMode = settings.dryRunHighRiskTools
     ? 'dry_run'
     : settings.twoPhaseWorkspaceWrites
       ? 'staging'
       : 'unleash'
 
-  const handleSelectWriteMode = (mode: ExecutionWriteMode) => {
-    if (mode === 'dry_run') {
-      void updateSettings({ dryRunHighRiskTools: true, twoPhaseWorkspaceWrites: false })
-    } else if (mode === 'staging') {
-      void updateSettings({ dryRunHighRiskTools: false, twoPhaseWorkspaceWrites: true })
-    } else {
-      void updateSettings({ dryRunHighRiskTools: false, twoPhaseWorkspaceWrites: false })
+  const handleSelectWriteMode = (mode: ExecutionWriteMode) =>
+    updateSettings({ dryRunHighRiskTools: mode === 'dry_run', twoPhaseWorkspaceWrites: mode === 'staging' })
+
+  const writeModes = {
+    dry_run: {
+      label: locale === 'zh_CN' ? '预演模式' : 'Dry Run',
+      desc: locale === 'zh_CN' ? '执行高风险操作前请求批准。' : 'Ask before running high-risk tools.'
+    },
+    staging: {
+      label: locale === 'zh_CN' ? '暂存区模式' : 'Staging',
+      desc: locale === 'zh_CN' ? '将暂存结果写入工作区前请求批准。' : 'Ask before committing staged files to the workspace.'
+    },
+    unleash: {
+      label: locale === 'zh_CN' ? '解限模式' : 'Unleash',
+      desc: locale === 'zh_CN' ? '直接将结果写入工作区。' : 'Write results directly to the workspace.'
     }
   }
-
-  const writeModeOptions: Array<{ id: ExecutionWriteMode; label: string; desc: string }> = [
-    {
-      id: 'dry_run',
-      label: locale === 'zh_CN' ? '预演模式' : 'Dry Run',
-      desc:
-        locale === 'zh_CN'
-          ? '只输出不保存模式，用于验一下模型成色'
-          : 'Output preview only without saving files'
-    },
-    {
-      id: 'staging',
-      label: locale === 'zh_CN' ? '暂存区模式' : 'Staging',
-      desc:
-        locale === 'zh_CN'
-          ? 'AI改完文件，先过目再决定要不要留下'
-          : 'Review AI file edits in staging before committing'
-    },
-    {
-      id: 'unleash',
-      label: locale === 'zh_CN' ? '解限模式' : 'Unleash',
-      desc:
-        locale === 'zh_CN'
-          ? 'AI会直接把结果输出到工作区'
-          : 'AI writes results directly into the workspace'
-    }
-  ]
-
-  const currentWriteModeMeta =
-    writeModeOptions.find((o) => o.id === activeWriteMode) || writeModeOptions[1]
 
   const handleSaveAllowedDirs = async () => {
     const dirs = allowedDirsText
@@ -141,7 +111,7 @@ export const SecurityAuditPanel: React.FC = () => {
   }
 
   const handleVerifyChain = async () => {
-    const res = await window.aritsia.security?.verifyAuditChain().catch(reportError)
+    const res = await security.verifyAuditChain().catch(reportError)
     if (res) {
       setChainStatus(res)
       showToast(
@@ -157,7 +127,7 @@ export const SecurityAuditPanel: React.FC = () => {
   }
 
   const handleExportAudit = async () => {
-    const res = await window.aritsia.security?.exportAuditReport(settings.redactPathsInLogs ?? true).catch(reportError)
+    const res = await security.exportAuditReport(settings.redactPathsInLogs ?? true).catch(reportError)
     if (res && !res.canceled && res.outputPath) {
       showToast(
         locale === 'zh_CN'
@@ -168,7 +138,7 @@ export const SecurityAuditPanel: React.FC = () => {
   }
 
   const handleExportSafeConfig = async () => {
-    const res = await window.aritsia.security?.exportSafeConfig().catch(reportError)
+    const res = await security.exportSafeConfig().catch(reportError)
     if (res && !res.canceled && res.outputPath) {
       showToast(
         locale === 'zh_CN'
@@ -179,7 +149,7 @@ export const SecurityAuditPanel: React.FC = () => {
   }
 
   const handleImportSafeConfig = async () => {
-    const res = await window.aritsia.security?.importSafeConfig().catch(reportError)
+    const res = await security.importSafeConfig().catch(reportError)
     if (res && !res.canceled) {
       if (res.settings) useAppStore.setState({ settings: res.settings })
       showToast(
@@ -191,52 +161,49 @@ export const SecurityAuditPanel: React.FC = () => {
   }
 
   return (
-    <div className="space-y-9">
-      {/* 1. OS Secret Keystore Status & Config Export/Import (Items #18 & #19) */}
+    <div className="space-y-8">
       <section className="space-y-4">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <ShieldCheck className="w-4 h-4 text-ag-secondary" />
             <span>{locale === 'zh_CN' ? '密钥保护与配置迁移' : 'Secret Keystore & Config'}</span>
           </h2>
-          {window.aritsia.security && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handleExportSafeConfig()}
-                className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[12px] text-white flex items-center gap-1.5"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>{locale === 'zh_CN' ? '导出配置' : 'Export Config'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleImportSafeConfig()}
-                className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[12px] text-white flex items-center gap-1.5"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{locale === 'zh_CN' ? '导入配置模板' : 'Import Config'}</span>
-              </button>
-            </div>
-          )}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleExportSafeConfig()}
+              className="ag-toolbar-action"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{locale === 'zh_CN' ? '导出配置' : 'Export Config'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleImportSafeConfig()}
+              className="ag-toolbar-action"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{locale === 'zh_CN' ? '导入配置模板' : 'Import Config'}</span>
+            </button>
+          </div>
         </div>
 
         <div
           role="status"
-          className={`p-3.5 rounded-xl border text-[12.5px] flex items-center gap-2.5 ${
+          className={`text-[13px] flex items-start gap-2.5 leading-relaxed ${
             protectionFailed
-              ? 'bg-red-500/15 border-red-500/35 text-red-200'
+              ? 'text-ag-danger'
               : secretStatus?.available
-              ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
-              : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+              ? 'text-ag-success'
+              : 'text-ag-warn'
           }`}
         >
           {protectionFailed ? (
-            <ShieldAlert className="w-4 h-4 shrink-0 text-red-400" />
+            <ShieldAlert className="size-4 shrink-0 mt-0.5" />
           ) : secretStatus?.available ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+            <CheckCircle2 className="size-4 shrink-0 mt-0.5" />
           ) : (
-            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300" />
+            <AlertTriangle className="size-4 shrink-0 mt-0.5" />
           )}
           <div>
             <div className="font-medium">
@@ -251,8 +218,8 @@ export const SecurityAuditPanel: React.FC = () => {
                   ? `系统密钥库已启用 (${secretStatus.backend.toUpperCase()})`
                   : `OS Secret Storage Active (${secretStatus.backend.toUpperCase()})`
                 : locale === 'zh_CN'
-                  ? '系统密钥库不可用（当前处于降级保护模式）'
-                  : 'OS Keystore Unavailable (Fallback Mode)'}
+                  ? '系统密钥库不可用'
+                  : 'OS Keystore Unavailable'}
             </div>
             {secretStatus?.warning && (
               <div className="text-[11.5px] opacity-80 mt-0.5">{secretStatus.warning}</div>
@@ -261,7 +228,6 @@ export const SecurityAuditPanel: React.FC = () => {
         </div>
       </section>
 
-      {/* 2. Security Settings — Agent Guardrails ONLY (Items #20 - #26) */}
       <section className="space-y-4">
         <h2 className="text-[14px] font-medium text-white">
           {locale === 'zh_CN' ? '安全设置' : 'Security Settings'}
@@ -286,36 +252,42 @@ export const SecurityAuditPanel: React.FC = () => {
             />
           </div>
 
-          {/* Items #22, #23, #24: 3-Way Horizontal Switch (预演模式 / 暂存区模式 / 解限模式) */}
           <div className="space-y-2">
             <div className="text-[13px] text-white">
               {locale === 'zh_CN' ? '文件写入策略' : 'Workspace Write Mode'}
             </div>
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#13141a] border border-white/[0.08]">
-              {writeModeOptions.map((opt) => {
-                const active = opt.id === activeWriteMode
+            <div className="grid grid-cols-3 border-b border-ag-border">
+              {(Object.keys(writeModes) as ExecutionWriteMode[]).map((mode) => {
+                const active = mode === activeWriteMode
                 return (
                   <button
-                    key={opt.id}
+                    key={mode}
                     type="button"
-                    onClick={() => handleSelectWriteMode(opt.id)}
-                    className={`py-2 px-2.5 rounded-lg text-[12.5px] transition text-center ${
+                    onClick={() => void handleSelectWriteMode(mode)}
+                    aria-pressed={active}
+                    className={`border-b-2 px-1 py-2 text-[13px] transition ${
                       active
-                        ? opt.id === 'unleash'
-                          ? 'bg-rose-500/20 text-rose-200 font-medium'
-                          : 'bg-white/[0.14] text-white font-medium'
-                        : 'text-ag-secondary hover:text-white hover:bg-white/[0.04]'
+                        ? mode === 'unleash'
+                          ? 'border-ag-danger text-ag-danger font-medium'
+                          : 'border-ag-accent text-ag-accent font-medium'
+                        : 'border-transparent text-ag-secondary hover:text-ag-text hover:bg-ag-hover'
                     }`}
                   >
-                    {opt.label}
+                    {writeModes[mode].label}
                   </button>
                 )
               })}
             </div>
-            <div className="text-[11.5px] text-ag-muted">{currentWriteModeMeta.desc}</div>
+            <p className="text-xs leading-relaxed text-ag-secondary">
+              {writeModes[activeWriteMode].desc}
+              {settings.enableOfficeTools && activeWriteMode !== 'unleash' && (
+                locale === 'zh_CN'
+                  ? '「自动生成」档位下，内置办公文档工具直接操作工作区副本，无需批准。'
+                  : ' In Auto Generate, built-in Office tools work on workspace copies without approval.'
+              )}
+            </p>
           </div>
 
-          {/* Item #25: Renamed, description removed */}
           <div className="flex items-center justify-between gap-4">
             <div className="text-[13px] text-white">
               {locale === 'zh_CN' ? '为PNG标注为AI生成' : 'Mark PNG as AI-Generated'}
@@ -327,7 +299,6 @@ export const SecurityAuditPanel: React.FC = () => {
             />
           </div>
 
-          {/* Item #26: Renamed */}
           <div className="flex items-center justify-between gap-4">
             <div className="text-[13px] text-white">
               {locale === 'zh_CN' ? 'PNG导出附带AI生成水印' : 'Attach AI Watermark on PNG Export'}
@@ -341,7 +312,6 @@ export const SecurityAuditPanel: React.FC = () => {
         </div>
       </section>
 
-      {/* 3. Agent Behavior Settings (Items #27 & #28) */}
       <section className="space-y-5">
         <h2 className="text-[14px] font-medium text-white">
           {locale === 'zh_CN' ? '智能体行为设置' : 'Agent Behavior Settings'}
@@ -416,7 +386,6 @@ export const SecurityAuditPanel: React.FC = () => {
           </div>
         </div>
 
-        {/* Sub-header B: Unrestricted Mode Settings (Item #28) */}
         {!isAndroid && (
           <div className="space-y-2.5 pt-2">
             <div className="text-[12.5px] font-medium text-ag-text">
@@ -434,7 +403,7 @@ export const SecurityAuditPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleSaveAllowedDirs()}
-                className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[11.5px] text-white shrink-0"
+                className="ag-toolbar-action shrink-0"
               >
                 {locale === 'zh_CN' ? '保存白名单' : 'Save List'}
               </button>
@@ -444,167 +413,162 @@ export const SecurityAuditPanel: React.FC = () => {
               value={allowedDirsText}
               onChange={(e) => setAllowedDirsText(e.target.value)}
               placeholder="D:\ArtAssets\Shared"
-              className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12px] font-mono text-white"
+              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-xs font-mono text-ag-text"
             />
           </div>
         )}
       </section>
 
       {/* 4. Network Request Privacy Audit (S13) */}
-      {window.aritsia.security && (
-        <section className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
-              <Globe className="w-4 h-4 text-sky-400" />
-              <span>{locale === 'zh_CN' ? '网络请求隐私审计' : 'Network Privacy Audit'}</span>
-            </h2>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void refreshAll()}
-                aria-label={locale === 'zh_CN' ? '刷新审计' : 'Refresh audit'}
-                className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-ag-secondary"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await window.aritsia.security?.clearNetworkAudit().then(refreshAll).catch(reportError)
-                }}
-                className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-red-500/20 text-[11.5px] text-ag-secondary hover:text-red-300"
-              >
-                {locale === 'zh_CN' ? '清空' : 'Clear'}
-              </button>
-            </div>
-          </div>
-          <div className="max-h-[160px] overflow-y-auto rounded-xl border border-white/[0.07] divide-y divide-white/[0.05] text-[11.5px]">
-            {netLogs.length === 0 ? (
-              <div className="p-4 text-center text-ag-muted">
-                {locale === 'zh_CN' ? '暂无外发请求记录' : 'No outbound requests recorded yet'}
-              </div>
-            ) : (
-              netLogs.map((n) => (
-                <div key={n.id} className="px-3 py-2 flex items-center justify-between gap-2">
-                  <div className="min-w-0 truncate text-white">
-                    <span className="uppercase text-ag-accent mr-1.5">{n.kind}</span>
-                    <span>{n.endpointHost}</span>
-                    <span className="text-ag-muted ml-1.5">· {n.model}</span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0 text-[10.5px]">
-                    <span className={n.status === 'ok' ? 'text-emerald-300' : 'text-red-300'}>
-                      {n.status === 'ok' ? (locale === 'zh_CN' ? '成功' : 'OK') : (locale === 'zh_CN' ? '失败' : 'Failed')}
-                    </span>
-                    <span className="text-ag-muted">
-                      ≈ {(n.estimatedBytes / 1024).toFixed(1)} KB
-                    </span>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* 5. Tamper-Evident Hash-Chained Audit Log (Item #30) */}
-      {window.aritsia.security && (
-        <section className="space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
-              <FileSearch className="w-4 h-4 text-amber-300" />
-              <span>
-                {locale === 'zh_CN'
-                  ? `防篡改安全审计日志 (${auditLogs.length})`
-                  : `Tamper-Evident Audit Log (${auditLogs.length})`}
-              </span>
-            </h2>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void handleVerifyChain()}
-                className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                <span>{locale === 'zh_CN' ? '校验完整性' : 'Verify Chain'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleExportAudit()}
-                className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>{locale === 'zh_CN' ? '导出报告' : 'Export Report'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await window.aritsia.security?.clearAuditLogs().then(async () => {
-                    setChainStatus(null)
-                    await refreshAll()
-                  }).catch(reportError)
-                }}
-                className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-red-500/20 text-[11.5px] text-ag-secondary hover:text-red-300"
-              >
-                {locale === 'zh_CN' ? '清空' : 'Clear'}
-              </button>
-            </div>
-          </div>
-
-          {chainStatus && (
-            <div
-              className={`px-3 py-1.5 rounded-lg text-[11.5px] flex items-center gap-1.5 ${
-                chainStatus.valid
-                  ? 'bg-emerald-500/10 text-emerald-300'
-                  : 'bg-red-500/15 text-red-300'
-              }`}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
+            <Globe className="w-4 h-4 text-sky-400" />
+            <span>{locale === 'zh_CN' ? '网络请求隐私审计' : 'Network Privacy Audit'}</span>
+          </h2>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void refreshAll()}
+              aria-label={locale === 'zh_CN' ? '刷新审计' : 'Refresh audit'}
+              className="ag-toolbar-action"
             >
-              {chainStatus.valid ? (
-                <ShieldCheck className="w-3.5 h-3.5" />
-              ) : (
-                <ShieldAlert className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {chainStatus.valid
-                  ? `SHA-256 chain valid across ${chainStatus.checkedCount} entries`
-                  : `Integrity mismatch at entry ${chainStatus.brokenAtId}`}
-              </span>
-            </div>
-          )}
-
-          <div className="max-h-[210px] overflow-y-auto rounded-xl border border-white/[0.07] divide-y divide-white/[0.05] text-[11.5px]">
-            {auditLogs.length === 0 ? (
-              <div className="p-4 text-center text-ag-muted">
-                {locale === 'zh_CN' ? '暂无高危/写入审计记录' : 'No audit events recorded yet'}
-              </div>
-            ) : (
-              auditLogs.map((log) => (
-                <div key={log.id} className="px-3 py-2 space-y-0.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-white">
-                      [{log.category}] {log.action}
-                    </span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] ${
-                        log.outcome === 'blocked' || log.outcome === 'error'
-                          ? 'bg-red-500/20 text-red-300'
-                          : log.outcome === 'confirmed'
-                            ? 'bg-amber-500/20 text-amber-200'
-                            : 'bg-emerald-500/15 text-emerald-300'
-                      }`}
-                    >
-                      {log.outcome}
-                    </span>
-                  </div>
-                  <div className="text-ag-secondary break-all">{log.summary}</div>
-                  <div className="text-[10px] text-ag-muted font-mono">
-                    {new Date(log.timestamp).toLocaleString()} · #{log.hash?.slice(0, 12)}
-                  </div>
-                </div>
-              ))
-            )}
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await security.clearNetworkAudit().then(refreshAll).catch(reportError)
+              }}
+              className="ag-toolbar-action"
+            >
+              {locale === 'zh_CN' ? '清空' : 'Clear'}
+            </button>
           </div>
-        </section>
-      )}
+        </div>
+        <div className="max-h-[160px] overflow-y-auto border-y border-ag-border divide-y divide-ag-border text-xs [overflow-wrap:anywhere]">
+          {netLogs.length === 0 ? (
+            <div className="p-4 text-center text-ag-muted">
+              {locale === 'zh_CN' ? '暂无外发请求记录' : 'No outbound requests recorded yet'}
+            </div>
+          ) : (
+            netLogs.map((n) => (
+              <div key={n.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0 text-ag-text">
+                  <span className="uppercase text-ag-accent mr-1.5">{n.kind}</span>
+                  <span>{n.endpointHost}</span>
+                  <span className="text-ag-muted ml-1.5">· {n.model}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 text-[10.5px]">
+                  <span className={n.status === 'ok' ? 'text-emerald-300' : 'text-red-300'}>
+                    {n.status === 'ok' ? (locale === 'zh_CN' ? '成功' : 'OK') : (locale === 'zh_CN' ? '失败' : 'Failed')}
+                  </span>
+                  <span className="text-ag-muted">
+                    ≈ {(n.estimatedBytes / 1024).toFixed(1)} KB
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
+            <FileSearch className="w-4 h-4 text-amber-300" />
+            <span>
+              {locale === 'zh_CN'
+                ? `防篡改安全审计日志 (${auditLogs.length})`
+                : `Tamper-Evident Audit Log (${auditLogs.length})`}
+            </span>
+          </h2>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleVerifyChain()}
+              className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{locale === 'zh_CN' ? '校验完整性' : 'Verify Chain'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportAudit()}
+              className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{locale === 'zh_CN' ? '导出报告' : 'Export Report'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await security.clearAuditLogs().then(async () => {
+                  setChainStatus(null)
+                  await refreshAll()
+                }).catch(reportError)
+              }}
+              className="ag-toolbar-action"
+            >
+              {locale === 'zh_CN' ? '清空' : 'Clear'}
+            </button>
+          </div>
+        </div>
+
+        {chainStatus && (
+          <div
+            className={`px-3 py-1.5 rounded-lg text-[11.5px] flex items-center gap-1.5 ${
+              chainStatus.valid
+                ? 'bg-emerald-500/10 text-emerald-300'
+                : 'bg-red-500/15 text-red-300'
+            }`}
+          >
+            {chainStatus.valid ? (
+              <ShieldCheck className="w-3.5 h-3.5" />
+            ) : (
+              <ShieldAlert className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {chainStatus.valid
+                ? `SHA-256 chain valid across ${chainStatus.checkedCount} entries`
+                : `Integrity mismatch at entry ${chainStatus.brokenAtId}`}
+            </span>
+          </div>
+        )}
+
+        <div className="max-h-[210px] overflow-y-auto border-y border-ag-border divide-y divide-ag-border text-xs [overflow-wrap:anywhere]">
+          {auditLogs.length === 0 ? (
+            <div className="p-4 text-center text-ag-muted">
+              {locale === 'zh_CN' ? '暂无高危/写入审计记录' : 'No audit events recorded yet'}
+            </div>
+          ) : (
+            auditLogs.map((log) => (
+              <div key={log.id} className="px-3 py-2 space-y-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-white">
+                    [{log.category}] {log.action}
+                  </span>
+                  <span
+                    className={`shrink-0 text-[11px] font-medium ${
+                      log.outcome === 'blocked' || log.outcome === 'error'
+                        ? 'text-ag-danger'
+                        : log.outcome === 'confirmed'
+                          ? 'text-ag-warn'
+                          : 'text-ag-success'
+                    }`}
+                  >
+                    {log.outcome}
+                  </span>
+                </div>
+                <div className="text-ag-secondary [overflow-wrap:anywhere]">{log.summary}</div>
+                <div className="text-[10px] text-ag-muted font-mono">
+                  {new Date(log.timestamp).toLocaleString()} · #{log.hash?.slice(0, 12)}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
     </div>
   )
 }

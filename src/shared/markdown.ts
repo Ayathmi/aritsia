@@ -66,7 +66,7 @@ hljs.registerLanguage('toml', ini)
 hljs.registerLanguage('plaintext', plaintext)
 hljs.registerLanguage('text', plaintext)
 
-export function escapeMarkdownHtml(str: string): string {
+function escapeMarkdownHtml(str: string): string {
   return str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -116,17 +116,13 @@ function preprocessMathToPlaceholders(source: string): {
   const renderMath = (expr: string, displayMode: boolean): string => {
     const trimmed = expr.trim()
     if (!trimmed) return ''
-    try {
-      const html = katex.renderToString(trimmed, {
-        displayMode,
-        throwOnError: false,
-        strict: false,
-        trust: false
-      })
-      return displayMode ? `<div class="ag-math-block">${html}</div>` : html
-    } catch {
-      return escapeMarkdownHtml(expr)
-    }
+    const html = katex.renderToString(trimmed, {
+      displayMode,
+      throwOnError: false,
+      strict: false,
+      trust: false
+    })
+    return displayMode ? `<div class="ag-math-block">${html}</div>` : html
   }
 
   // Temporarily shield fenced code blocks and inline code spans from math parsing
@@ -175,23 +171,11 @@ function createMarkdownParser(copyLabel: string): Marked {
     renderer: {
       code({ text, lang }: { text: string; lang?: string }) {
         const cleanLang = (lang || '').trim().split(/\s+/)[0].toLowerCase()
-        let highlighted: string
-        if (cleanLang && hljs.getLanguage(cleanLang)) {
-          try {
-            highlighted = hljs.highlight(text, { language: cleanLang, ignoreIllegals: true }).value
-          } catch {
-            highlighted = escapeMarkdownHtml(text)
-          }
-        } else {
-          try {
-            highlighted = hljs.highlightAuto(text).value
-          } catch {
-            highlighted = escapeMarkdownHtml(text)
-          }
-        }
+        const highlighted = cleanLang && hljs.getLanguage(cleanLang)
+          ? hljs.highlight(text, { language: cleanLang, ignoreIllegals: true }).value
+          : hljs.highlightAuto(text).value
         const displayLang = escapeMarkdownHtml(cleanLang || 'text')
-        const encodedRaw = encodeURIComponent(text)
-        return `<div class="ag-code-block"><div class="ag-code-header"><span class="ag-code-lang">${displayLang}</span><button type="button" class="ag-code-copy" data-copy-code="${encodedRaw}">${escapeMarkdownHtml(copyLabel)}</button></div><pre><code class="hljs language-${displayLang}">${highlighted}</code></pre></div>`
+        return `<div class="ag-code-block"><div class="ag-code-header"><span class="ag-code-lang">${displayLang}</span><button type="button" class="ag-code-copy" data-copy-code="">${escapeMarkdownHtml(copyLabel)}</button></div><pre><code class="hljs language-${displayLang}">${highlighted}</code></pre></div>`
       },
       table(token) {
         let headerHtml = ''
@@ -233,7 +217,8 @@ function createMarkdownParser(copyLabel: string): Marked {
         return `<img src="${escapeMarkdownHtml(safeUrl)}" alt="${escapeMarkdownHtml(text || '')}"${titleAttr} loading="lazy" />`
       },
       html({ text }) {
-        return escapeMarkdownHtml(text)
+        // Strip attributes only from raw HTML. Code examples can contain literal "onclick = …".
+        return escapeMarkdownHtml(sanitizeHtmlString(text))
       }
     }
   })
@@ -258,5 +243,5 @@ export function renderFullMarkdownToHtml(
   if (placeholders.size > 0) {
     html = html.replace(/@@ARITSIA_MATH_\d+@@/g, (key) => placeholders.get(key) ?? key)
   }
-  return sanitizeHtmlString(html)
+  return html
 }

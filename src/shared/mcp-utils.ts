@@ -164,8 +164,3 @@ export function buildShellPreviewCommand(
   lines.push([quotePosixToken(cmd), ...args.map(quotePosixToken)].join(' '))
   return lines.join('\n')
 }
-
-/** Backward-compatible alias for pwsh preview helper */
-export function buildPwshPreviewCommand(server: McpServerConfig): string {
-  return buildShellPreviewCommand({ ...server, terminalShell: 'pwsh' }, 'pwsh')
-}

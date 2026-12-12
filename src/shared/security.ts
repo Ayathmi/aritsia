@@ -138,8 +138,8 @@ export function validateEndpointBaseUrl(rawUrl: string): {
 }
 
 /**
- * S12: Lightweight deterministic HTML sanitizer used on top of Marked output (and before DOMPurify in browser)
- * so both Node/Vitest tests and runtime WebViews neutralize XSS vectors cleanly.
+ * Sanitize raw Markdown HTML tokens before escaping them. The renderer applies
+ * DOMPurify to the assembled content before inserting it into the document.
  */
 export function sanitizeHtmlString(html: string): string {
   if (!html) return ''
@@ -215,29 +215,6 @@ export function redactSensitiveText(
   }
 
   return out
-}
-
-export function redactObjectDeep<T>(obj: T, options?: { redactPaths?: boolean }): T {
-  const walk = (val: unknown, keyHint?: string): unknown => {
-    if (typeof val === 'string') {
-      if (keyHint && /^(apiKey|api_key|authorization|password|secret|token|keyPassword|storePassword)$/i.test(keyHint)) {
-        return val.trim() ? '[REDACTED]' : ''
-      }
-      return redactSensitiveText(val, options)
-    }
-    if (Array.isArray(val)) {
-      return val.map((item) => walk(item))
-    }
-    if (val && typeof val === 'object') {
-      const out: Record<string, unknown> = {}
-      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-        out[k] = walk(v, k)
-      }
-      return out
-    }
-    return val
-  }
-  return walk(obj) as T
 }
 
 export function scanTextForPrivacyLeaks(input: string): Array<{ kind: string; count: number }> {

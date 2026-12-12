@@ -17,7 +17,6 @@ import type {
 } from '@shared/types'
 import {
   getDefaultImageBaseUrl,
-  isOfficeDocFile,
   normalizeBaseUrl,
   OFFICIAL_OPENAI_BASE_URL,
   resolveModelProfile
@@ -37,14 +36,19 @@ import {
   stripGeminiModelPrefix,
   supportsGptImageStreaming
 } from '@shared/image-response'
-import { estimateTimelineTokens, pruneHistoryForPrompt } from './compaction'
-import { withAutoRetry } from './retry'
 import {
   redactSensitiveText,
   UNTRUSTED_CONTENT_SYSTEM_RULE,
-  validateEndpointBaseUrl,
-  wrapUntrustedContent
+  validateEndpointBaseUrl
 } from '@shared/security'
+import {
+  buildOfficeAttachmentContextText,
+  estimateTimelineTokens,
+  isLocalOnlyAttachment,
+  pruneHistoryForPrompt,
+  sleepAbortable,
+  withAutoRetry
+} from '../core/pure-engine'
 import { downgradeUnsupportedImageParams } from '@shared/model-capabilities'
 import { buildOfficeWorkingCopyContext } from '../core/office-tools'
 import { buildGeneratedImageContext, getReferenceImageMimeType } from '../core/generated-image-tools'
@@ -431,39 +435,6 @@ export function resolveEffectiveImageConfig(settings: AppSettings, providerId?: 
   }
 }
 
-/**
- * PSD container and raw Office document binaries are strictly local-only for image uploads
- * (PSD is used for layer extraction / Merge-to-PSD; Office docs inject parsed text context into text models
- * and are never uploaded as raw binary images). Extracted `psd_layer` PNGs and rendered screenshots ARE sent.
- */
-export function isLocalOnlyAttachment(att: AttachmentItem): boolean {
-  if (att.kind === 'psd' || att.kind === 'office') return true
-  const target = att.selection?.extractedPath || att.path
-  if (!target) return false
-  const ext = path.extname(target).toLowerCase()
-  return ext === '.psd' || ext === '.psb' || isOfficeDocFile(target)
-}
-
-export function buildOfficeAttachmentContextText(attachments?: AttachmentItem[]): string {
-  if (!attachments || attachments.length === 0) return ''
-  const blocks: string[] = []
-  for (const att of attachments) {
-    if (att.kind !== 'office' || !att.officeInfo) continue
-    const info = att.officeInfo
-    const unitLabel =
-      info.category === 'excel' ? 'sheet(s)' : info.category === 'powerpoint' ? 'slide(s)' : 'page(s)'
-    const header = `[office attachment id=${att.id}] ${att.name} (${info.format.toUpperCase()}, ${info.pageCount} ${unitLabel})`
-    const body = (info.summaryText || '').trim().slice(0, 12_000)
-    // S05: Wrap external document text inside explicit untrusted boundary markers
-    blocks.push(
-      body
-        ? wrapUntrustedContent('office_document', att.name, `${header}\n${body}`)
-        : wrapUntrustedContent('office_document', att.name, header)
-    )
-  }
-  return blocks.join('\n\n')
-}
-
 export function getSendableAttachmentPaths(attachments?: AttachmentItem[]): string[] {
   if (!attachments || attachments.length === 0) return []
   const paths: string[] = []
@@ -475,43 +446,6 @@ export function getSendableAttachmentPaths(attachments?: AttachmentItem[]): stri
     }
   }
   return paths
-}
-
-/**
- * Item #10: Thinking counts as output context, and output speed strictly equals
- * total output tokens (including thinking) divided by active output time only.
- */
-export function computeStepUsageMetrics(input: {
-  serverInputTokens: number
-  fallbackInputTokens: number
-  serverOutputTokens: number
-  serverReasoningTokens: number
-  fullReasoningChars: number
-  fullTextChars: number
-  activeOutputDurationMs: number
-}): TokenUsageInfo {
-  const estReasoning =
-    input.fullReasoningChars > 0 ? Math.max(1, Math.ceil(input.fullReasoningChars / 3.2)) : 0
-  const estText =
-    input.fullTextChars > 0 ? Math.max(1, Math.ceil(input.fullTextChars / 3.2)) : 0
-  const reasoningTokens = Math.max(input.serverReasoningTokens, estReasoning)
-  const outputTokens = Math.max(input.serverOutputTokens, reasoningTokens + estText)
-  const inputTokens =
-    input.serverInputTokens > 0 ? input.serverInputTokens : input.fallbackInputTokens
-  const totalTokens = inputTokens + outputTokens
-  const activeMs = Math.max(0, Math.round(input.activeOutputDurationMs))
-  const tokensPerSecond =
-    outputTokens > 0 && activeMs > 0
-      ? Number((outputTokens / Math.max(0.05, activeMs / 1000)).toFixed(1))
-      : 0
-  return {
-    inputTokens,
-    outputTokens,
-    reasoningTokens,
-    totalTokens,
-    tokensPerSecond,
-    activeOutputDurationMs: activeMs
-  }
 }
 
 export type ToolCallExecutor = (
@@ -616,7 +550,7 @@ async function executeResponsesTextStream(
     }
   ]
 
-  const prunedHistory = pruneHistoryForPrompt(params.history)
+  const prunedHistory = pruneHistoryForPrompt(params.history, 6, params.settings.compactionStrategy)
 
   for (const item of prunedHistory) {
     if (item.compactionSummary?.summary) {
@@ -720,7 +654,7 @@ async function executeChatCompletionsStream(
 
   const messages: Array<Record<string, unknown>> = [{ role: 'system', content: systemText }]
 
-  const prunedHistory = pruneHistoryForPrompt(params.history)
+  const prunedHistory = pruneHistoryForPrompt(params.history, 6, params.settings.compactionStrategy)
 
   for (const item of prunedHistory) {
     if (item.compactionSummary?.summary) {
@@ -1225,24 +1159,6 @@ async function executeResponsesImageGeneration(
     throw new Error('Responses API completed without returning an image_generation_call result')
   }
   return results
-}
-
-function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException('Aborted', 'AbortError'))
-      return
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    const onAbort = () => {
-      clearTimeout(timer)
-      reject(new DOMException('Aborted', 'AbortError'))
-    }
-    signal?.addEventListener('abort', onAbort, { once: true })
-  })
 }
 
 function collectValidAttachmentDataUris(attachments?: AttachmentItem[]): string[] {

@@ -106,9 +106,9 @@ export interface AritsiaBridge {
     detectShells: () => Promise<McpTerminalShell[]>
   }
 
-  security?: {
+  security: {
     getSecretStatus: () => Promise<SecretProtectionStatus>
-    onSecretStatusChanged?: (cb: () => void) => () => void
+    onSecretStatusChanged: (cb: () => void) => () => void
     deleteProviderSecret: (providerId: string) => Promise<boolean>
     listAuditLogs: (limit?: number) => Promise<AuditLogEntry[]>
     verifyAuditChain: () => Promise<{ valid: boolean; checkedCount: number; brokenAtId?: string }>

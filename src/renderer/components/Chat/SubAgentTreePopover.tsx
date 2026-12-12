@@ -182,23 +182,22 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`h-7 px-2.5 rounded-lg border text-[11.5px] flex items-center gap-1.5 transition ${
-          activeSubAgentId
-            ? 'bg-sky-500/15 border-sky-400/30 text-sky-200'
-            : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-ag-secondary hover:text-white'
-        }`}
+        className="ag-toolbar-action"
+        aria-expanded={open}
+        aria-pressed={Boolean(activeSubAgentId)}
+        title={t(locale, 'subAgentsBtn')}
       >
-        <GitBranch className="w-3.5 h-3.5" />
-        <span>{t(locale, 'subAgentsBtn')}</span>
+        <GitBranch className="size-4" />
+        <span className="sr-only sm:not-sr-only">{t(locale, 'subAgentsBtn')}</span>
         {subAgents.length > 0 && (
-          <span className="px-1.5 py-0.2 rounded-full bg-white/[0.1] text-[10.5px] tabular-nums">
+          <span className="text-xs tabular-nums">
             {subAgents.length}
           </span>
         )}
         {runningCount > 0 && (
           <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
         )}
-        <ChevronDown className="w-3 h-3 opacity-70" />
+        <ChevronDown className="hidden sm:block w-3 h-3 opacity-70" />
       </button>
 
       {open && (

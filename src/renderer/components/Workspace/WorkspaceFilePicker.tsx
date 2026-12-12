@@ -53,7 +53,7 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/72 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[624px] rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel p-4 flex flex-col max-h-[80vh] animate-ag-fade-up">
+      <div className="w-full max-w-[624px] rounded-xl bg-ag-elevated border border-ag-border shadow-panel p-4 flex flex-col max-h-[80vh] animate-ag-fade-up">
         <div className="flex items-center justify-between mb-3.5">
           <h3 className="text-[16px] font-medium text-white">{t(locale, 'workspaceFilesTitle')}</h3>
           <div className="flex items-center gap-1.5">
@@ -79,11 +79,11 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t(locale, 'searchFilesPlaceholder')}
-            className="w-full pl-9 pr-3 py-2 rounded-xl bg-ag-bg border border-ag-border text-[13px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent/60"
+            className="w-full pl-9 pr-3 py-2 rounded-md bg-ag-bg border border-ag-border text-[13px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent/60"
           />
         </div>
 
-        <div className="flex-1 overflow-y-auto space-y-1 pr-1 min-h-[200px]">
+        <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-ag-border">
           {filtered.length === 0 ? (
             <div className="py-12 text-center text-[13px] text-ag-muted">
               {t(locale, 'workspaceFilesEmpty')}
@@ -98,10 +98,10 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
               return (
                 <label
                   key={f.path}
-                  className={`flex items-center gap-3 px-3 py-2 rounded-xl cursor-pointer border transition ${
+                  className={`flex items-center gap-3 px-2 py-2.5 cursor-pointer ${
                     checked
-                      ? 'bg-ag-accent/10 border-ag-accent/40 text-white'
-                      : 'bg-ag-bg/40 border-transparent hover:bg-white/[0.04] text-ag-secondary'
+                      ? 'bg-ag-active text-ag-text'
+                      : 'hover:bg-ag-hover text-ag-secondary'
                   }`}
                 >
                   <input
@@ -110,7 +110,7 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
                     onChange={(e) =>
                       setSelected((prev) => ({ ...prev, [f.path]: e.target.checked }))
                     }
-                    className="w-3.5 h-3.5 accent-[#9cc2ff]"
+                    className="size-4 accent-ag-accent"
                   />
                   {isPsd ? (
                     <Layers className="w-4 h-4 text-ag-accent shrink-0" />
@@ -124,10 +124,10 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
                     <FileImage className="w-4 h-4 text-ag-secondary shrink-0" />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-[13px] text-ag-text truncate">{f.name}</div>
-                    <div className="text-[11px] text-ag-muted truncate">{f.relativePath}</div>
+                    <div className="text-[13px] text-ag-text [overflow-wrap:anywhere]">{f.name}</div>
+                    <div className="text-[11px] text-ag-muted [overflow-wrap:anywhere]">{f.relativePath}</div>
                   </div>
-                  <span className="text-[11px] uppercase px-1.5 py-0.5 rounded bg-white/[0.05] text-ag-muted">
+                  <span className="text-[11px] uppercase text-ag-muted">
                     {f.ext.slice(1)}
                   </span>
                 </label>
@@ -149,7 +149,7 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
               onSelectPaths(chosenPaths)
               onClose()
             }}
-            className="px-5 py-1.5 rounded-full bg-white text-[#0c0d10] font-medium text-[13px] disabled:opacity-40 hover:bg-white/90 transition"
+            className="ag-primary-button px-5 py-2 rounded-lg font-medium text-[13px] disabled:opacity-40"
           >
             {t(locale, 'confirm')} ({chosenPaths.length})
           </button>

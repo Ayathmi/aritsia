@@ -5,7 +5,7 @@ module.exports = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['"AritsiaSans"', '"Google Sans"', '"Noto Sans CJK SC"', 'system-ui', 'sans-serif'],
+        sans: ['"Google Sans"', '"Noto Sans CJK SC"', 'system-ui', 'sans-serif'],
         mono: ['"Cascadia Code"', '"JetBrains Mono"', 'Consolas', 'monospace']
       },
       colors: {
@@ -30,8 +30,7 @@ module.exports = {
       },
       boxShadow: {
         glow: 'var(--ag-shadow-glow)',
-        panel: 'var(--ag-shadow-panel)',
-        composer: 'var(--ag-shadow-composer)'
+        panel: 'var(--ag-shadow-panel)'
       }
     }
   },

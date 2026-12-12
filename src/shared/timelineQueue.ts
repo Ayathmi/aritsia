@@ -23,6 +23,14 @@ export function createInitialQueueState(): TimelineQueueState {
   }
 }
 
+/** Keep the uncompressed tail, including messages that arrived during summarization. */
+export function insertCompactionCheckpoint(items: TimelineItem[], checkpoint: TimelineItem): TimelineItem[] {
+  const before = checkpoint.compactionSummary!.beforeItemId
+  const index = items.findIndex((item) => item.id === before)
+  if (index < 0) return items // The target was removed while the request was in flight.
+  return [...items.slice(0, index), checkpoint, ...items.slice(index)]
+}
+
 export function enqueueImageResult(
   items: TimelineItem[],
   queue: TimelineQueueState,

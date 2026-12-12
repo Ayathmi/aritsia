@@ -4,27 +4,19 @@ import os from 'os'
 import path from 'path'
 import type {
   AppSettings,
-  ProviderConfig,
-  ProviderModelEntry,
   SecretProtectionStatus,
   Session,
   Workspace,
   WorkspaceFileEntry
 } from '@shared/types'
-import { isImageModelId, isSupportedArtFile } from '@shared/models'
+import { isSupportedArtFile } from '@shared/models'
+import { sanitizeFsName } from '../core/path-utils'
+import { normalizeProvidersOnSettings } from '../core/pure-engine'
 import { recoverInterruptedSession } from '@shared/session-recovery'
 import { SECRET_FAILURE_FILE, SecretStoreManager } from './secret-store'
 
 interface BootstrapConfig {
   storageRoot: string
-}
-
-export function sanitizeFsName(name: string, fallback = 'untitled'): string {
-  const cleaned = (name || '')
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-    .replace(/\.+$/g, '')
-    .trim()
-  return (cleaned.slice(0, 64) || fallback).trim()
 }
 
 export function getDefaultStorageRoot(): string {
@@ -102,127 +94,6 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
     watermarkExportedImages: false,
     redactPathsInLogs: false
   }
-}
-
-/**
- * Ensures multi-provider array is cleanly populated from legacy textApi/imageApi configs,
- * and keeps legacy textApi/imageApi in sync with the default providers.
- */
-export function normalizeProvidersOnSettings(settings: AppSettings): AppSettings {
-  let providers: ProviderConfig[] = Array.isArray(settings.providers)
-    ? structuredClone(settings.providers)
-    : []
-
-  if (providers.length === 0 && (settings.textApi.apiKey || settings.imageApi.apiKey)) {
-    const textModels: ProviderModelEntry[] = Array.from(
-      new Set([settings.defaultTextModel, ...(settings.cachedTextModels || [])].filter(Boolean))
-    ).map((id) => ({ id, enabled: true, kind: 'text' }))
-
-    const imageModels: ProviderModelEntry[] = Array.from(
-      new Set([settings.defaultImageModel, ...(settings.cachedImageModels || [])].filter(Boolean))
-    ).map((id) => ({ id, enabled: true, kind: 'image' }))
-
-    if (settings.useSameApiKey) {
-      const mergedMap = new Map<string, ProviderModelEntry>()
-      for (const m of textModels) mergedMap.set(m.id, m)
-      for (const m of imageModels) {
-        if (mergedMap.has(m.id)) mergedMap.set(m.id, { id: m.id, enabled: true, kind: 'both' })
-        else mergedMap.set(m.id, m)
-      }
-      const pId = 'provider_default'
-      providers = [
-        {
-          id: pId,
-          name: 'Default Provider',
-          apiKey: settings.textApi.apiKey,
-          useCustomBaseUrl: settings.textApi.useCustomBaseUrl,
-          customBaseUrl: settings.textApi.customBaseUrl,
-          textApiType: settings.textApi.apiType,
-          imageApiType: settings.imageApi.apiType,
-          enableTextModels: true,
-          enableImageModels: true,
-          models: Array.from(mergedMap.values())
-        }
-      ]
-      settings.defaultTextProviderId = settings.defaultTextProviderId || pId
-      settings.defaultImageProviderId = settings.defaultImageProviderId || pId
-    } else {
-      const tId = 'provider_text_default'
-      const iId = 'provider_image_default'
-      providers = [
-        {
-          id: tId,
-          name: 'Text Provider',
-          apiKey: settings.textApi.apiKey,
-          useCustomBaseUrl: settings.textApi.useCustomBaseUrl,
-          customBaseUrl: settings.textApi.customBaseUrl,
-          textApiType: settings.textApi.apiType,
-          imageApiType: 'images',
-          enableTextModels: true,
-          enableImageModels: false,
-          models: textModels
-        },
-        {
-          id: iId,
-          name: 'Image Provider',
-          apiKey: settings.imageApi.apiKey,
-          useCustomBaseUrl: settings.imageApi.useCustomBaseUrl,
-          customBaseUrl: settings.imageApi.customBaseUrl,
-          textApiType: 'responses',
-          imageApiType: settings.imageApi.apiType,
-          enableTextModels: false,
-          enableImageModels: true,
-          models: imageModels
-        }
-      ]
-      settings.defaultTextProviderId = settings.defaultTextProviderId || tId
-      settings.defaultImageProviderId = settings.defaultImageProviderId || iId
-    }
-  }
-
-  // Ensure every provider has valid text/image enable flags (default true) & model kinds
-  for (const p of providers) {
-    p.enableTextModels = p.enableTextModels !== false
-    p.enableImageModels = p.enableImageModels !== false
-    p.models = (p.models || []).map((m) => ({
-      id: m.id,
-      enabled: m.enabled !== false,
-      kind: m.kind || (isImageModelId(m.id) ? 'image' : 'text')
-    }))
-  }
-
-  if (providers.length > 0) {
-    const firstTextP = providers.find((p) => p.enableTextModels !== false) || providers[0]
-    const firstImgP = providers.find((p) => p.enableImageModels !== false) || providers[0]
-    if (!providers.some((p) => p.id === settings.defaultTextProviderId && p.enableTextModels !== false)) {
-      settings.defaultTextProviderId = firstTextP.id
-    }
-    if (!providers.some((p) => p.id === settings.defaultImageProviderId && p.enableImageModels !== false)) {
-      settings.defaultImageProviderId = firstImgP.id
-    }
-
-    const defTextP = providers.find((p) => p.id === settings.defaultTextProviderId)
-    if (defTextP) {
-      settings.textApi = {
-        apiKey: defTextP.apiKey,
-        apiType: defTextP.textApiType,
-        useCustomBaseUrl: defTextP.useCustomBaseUrl,
-        customBaseUrl: defTextP.customBaseUrl
-      }
-    }
-    const defImgP = providers.find((p) => p.id === settings.defaultImageProviderId)
-    if (defImgP) {
-      settings.imageApi = {
-        apiKey: defImgP.apiKey,
-        apiType: defImgP.imageApiType,
-        useCustomBaseUrl: defImgP.useCustomBaseUrl,
-        customBaseUrl: defImgP.customBaseUrl
-      }
-    }
-  }
-
-  settings.providers = providers
-  return settings
 }
 
 function copyDirRecursiveSync(src: string, dest: string): void {

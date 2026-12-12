@@ -89,10 +89,6 @@ export function ensureNativeCallbacksRegistered(): void {
   }
 }
 
-export function isAndroidNativeHost(): boolean {
-  return typeof window !== 'undefined' && Boolean(window.AritsiaNative)
-}
-
 export function invokeNative<T = unknown>(
   method: string,
   params: Record<string, unknown> = {}

@@ -1391,7 +1391,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                   </button>
                 </div>
               </div>
-              <pre className="flex-1 min-h-0 overflow-auto p-4 text-xs text-white/80 font-mono whitespace-pre-wrap leading-relaxed select-text">
+              <pre className="flex-1 min-h-0 overflow-auto p-4 text-xs text-ag-text font-mono whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed select-text">
                 {docInfo.summaryText || '(empty document)'}
               </pre>
             </div>

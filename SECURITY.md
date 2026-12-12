@@ -21,7 +21,8 @@ Aritsia is designed for professional digital art and game-studio workflows where
    - Agent file tools enforce canonical `fs.realpathSync` boundary verification, reject `..` traversal, UNC paths, null bytes, and symlinks pointing outside authorized workspace roots.
    - Unrestricted Mode requires explicit user risk confirmation, displays a persistent top-bar warning banner, automatically resets to Read-Only on restart, and supports an optional directory allowlist.
 5. **Prompt Injection & Tool Capability Guardrails (`S03–S05`, `S07–S09`)**
-   - External Office documents, PDF text, and tool outputs are isolated with explicit untrusted-data boundary markers and taint tracking; tainted turns escalate sensitive tools to explicit user approval.
+   - External Office documents, PDF text, and tool outputs are isolated with explicit untrusted-data boundary markers and taint tracking. Sensitive tools can require explicit approval after reading untrusted content.
+   - In Auto Generate, enabled built-in Office tools create, copy, edit and export documents without per-operation approval, including after reading untrusted content and when dry-run or two-phase writes are enabled. Edits target workspace copies. This exception does not apply to external MCP servers or custom Adobe scripts.
    - SubAgents strictly inherit attenuated capability permissions (never escalating above their parent).
    - Imported `.mcpb` MCP bundles undergo pre-import SHA-256 + command/env inspection, default to `restricted` trust, receive minimal sanitized environment variables (no API key inheritance), and block dangerous shell patterns.
    - Custom Adobe ExtendScript (`adobe_run_jsx`) execution requires risk inspection, user confirmation, and automatic active-document backup.

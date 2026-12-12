@@ -187,19 +187,17 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
             : 'gpt-image-1 / gpt-image-1.5'
 
   return (
-    <div className="flex-1 w-full overflow-y-auto bg-ag-bg flex flex-col justify-start sm:justify-center">
-      <div className="w-full max-w-[840px] mx-auto px-4 sm:px-8 py-5 animate-ag-fade-up">
-        {/* Compact Header */}
+    <div className="flex-1 w-full overflow-y-auto bg-ag-bg flex flex-col">
+      <div className="w-full max-w-[840px] m-auto px-4 sm:px-8 py-5 animate-ag-fade-up">
         <div className="mb-4">
           <h2 className="text-[22px] font-medium text-white tracking-tight">
             {t(locale, 'wizardTitle')}
           </h2>
         </div>
 
-        <div className="space-y-3.5">
-          {/* Text Model Section — single flat rounded container */}
-          <div className="rounded-2xl bg-[#111216] border border-white/[0.08] p-4 space-y-3">
-            <div className="text-[12.5px] font-medium text-white tracking-wide">
+        <div className="divide-y divide-ag-border">
+          <div className="py-5 space-y-3">
+            <div className="text-sm font-medium text-ag-text">
               {t(locale, 'textApiSection')}
             </div>
 
@@ -213,7 +211,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                   value={textKey}
                   onChange={(e) => setTextKey(e.target.value)}
                   placeholder={t(locale, 'apiKeyPlaceholder')}
-                  className="w-full px-3 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-white/30"
+                  className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
                 />
               </div>
 
@@ -224,7 +222,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                 <select
                   value={textApiType}
                   onChange={(e) => setTextApiType(e.target.value as TextApiType)}
-                  className="w-full px-3 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12.5px] text-white focus:outline-none focus:border-white/30"
+                  className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text focus:outline-none focus:border-ag-accent"
                 >
                   <option value="responses">{t(locale, 'apiTypeResponses')}</option>
                   <option value="chat_completions">{t(locale, 'apiTypeChat')}</option>
@@ -248,7 +246,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                   value={textCustomUrl}
                   onChange={(e) => setTextCustomUrl(e.target.value)}
                   placeholder={t(locale, 'customBaseUrlPlaceholder')}
-                  className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-white/30"
+                  className="flex-1 min-w-0 px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
                 />
               ) : (
                 <span className="text-[11.5px] text-ag-muted truncate">
@@ -258,10 +256,9 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
             </div>
           </div>
 
-          {/* Image Generation Model Section — embedded "Use Text Model API Key" toggle (Item #1) */}
-          <div className="rounded-2xl bg-[#111216] border border-white/[0.08] p-4 space-y-3">
+          <div className="py-5 space-y-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
-              <span className="text-[12.5px] font-medium text-white tracking-wide">
+              <span className="text-sm font-medium text-ag-text">
                 {t(locale, 'imageApiSection')}
               </span>
               <div
@@ -290,7 +287,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                     value={imageKey}
                     onChange={(e) => setImageKey(e.target.value)}
                     placeholder={t(locale, 'apiKeyPlaceholder')}
-                    className="w-full px-3 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-white/30"
+                    className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
                   />
                 </div>
               )}
@@ -302,7 +299,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                 <select
                   value={imageApiType}
                   onChange={(e) => setImageApiType(e.target.value as ImageApiType)}
-                  className="w-full px-3 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12.5px] text-white focus:outline-none focus:border-white/30"
+                  className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text focus:outline-none focus:border-ag-accent"
                 >
                   <option value="images">{t(locale, 'apiTypeImages')}</option>
                   <option value="responses">{t(locale, 'apiTypeResponsesImage')}</option>
@@ -341,7 +338,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                     value={imageCustomUrl}
                     onChange={(e) => setImageCustomUrl(e.target.value)}
                     placeholder={imageDefaultUrl}
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-white/30"
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
                   />
                 ) : (
                   <span className="text-[11.5px] text-ag-muted truncate">
@@ -352,8 +349,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
             )}
           </div>
 
-          {/* Default Models Section */}
-          <div className="rounded-2xl bg-[#111216] border border-white/[0.08] p-4 space-y-3">
+          <div className="py-5 space-y-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <span className="text-[12.5px] font-medium text-white">
                 {t(locale, 'defaultModelsSection')}
@@ -361,7 +357,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
               <button
                 onClick={handleFetchModels}
                 disabled={fetching}
-                className="px-3 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 text-[12px] text-white flex items-center gap-1.5 transition disabled:opacity-50"
+                className="ag-toolbar-action"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${fetching ? 'animate-spin' : ''}`} />
                 <span>{fetching ? t(locale, 'fetchingModels') : t(locale, 'fetchModelsBtn')}</span>
@@ -370,10 +366,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
 
             {fetchMsg && (
               <div
-                className={`flex items-center gap-2 text-[11.5px] px-3 py-1.5 rounded-lg border ${
+                className={`flex items-center gap-2 text-xs [overflow-wrap:anywhere] ${
                   fetchMsg.kind === 'ok'
-                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
-                    : 'bg-red-500/10 border-red-500/25 text-red-300'
+                    ? 'text-ag-success'
+                    : 'text-ag-danger'
                 }`}
               >
                 {fetchMsg.kind === 'ok' ? (
@@ -394,7 +390,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                   <select
                     value={defaultTextModel}
                     onChange={(e) => setDefaultTextModel(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12.5px] text-white focus:outline-none focus:border-white/30"
+                    className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text focus:outline-none focus:border-ag-accent"
                   >
                     {!textModels.includes(defaultTextModel) && defaultTextModel && (
                       <option value={defaultTextModel}>{defaultTextModel}</option>
@@ -411,7 +407,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                     value={defaultTextModel}
                     onChange={(e) => setDefaultTextModel(e.target.value)}
                     placeholder="gpt-5 / gpt-4.1 / gpt-4o"
-                    className="w-full px-3 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-white/30"
+                    className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
                   />
                 )}
               </div>
@@ -424,7 +420,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                   <select
                     value={defaultImageModel}
                     onChange={(e) => setDefaultImageModel(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12.5px] text-white focus:outline-none focus:border-white/30"
+                    className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text focus:outline-none focus:border-ag-accent"
                   >
                     {!imageModels.includes(defaultImageModel) && defaultImageModel && (
                       <option value={defaultImageModel}>{defaultImageModel}</option>
@@ -441,7 +437,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                     value={defaultImageModel}
                     onChange={(e) => setDefaultImageModel(e.target.value)}
                     placeholder={imageModelPlaceholder}
-                    className="w-full px-3 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-white/30"
+                    className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
                   />
                 )}
               </div>
@@ -450,7 +446,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
         </div>
 
         {validationErr && (
-          <div className="mt-3 flex items-center gap-2 text-[12px] text-red-300 bg-red-500/10 border border-red-500/25 rounded-lg px-3 py-2">
+          <div className="mt-3 flex items-center gap-2 text-[13px] text-ag-danger [overflow-wrap:anywhere]">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{validationErr}</span>
           </div>
@@ -459,7 +455,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
         <div className="mt-4 flex items-center justify-between pt-3 border-t border-ag-border">
           <button
             onClick={onBack}
-            className="px-4 py-1.5 rounded-lg text-[12.5px] text-ag-secondary hover:text-white hover:bg-white/[0.05] flex items-center gap-1.5 transition"
+            className="ag-toolbar-action"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>{t(locale, 'wizardBack')}</span>
@@ -467,7 +463,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
 
           <button
             onClick={handleSubmit}
-            className="px-6 py-2 rounded-full bg-white text-[#09090b] font-medium text-[13px] hover:bg-white/90 transition shadow-[0_0_24px_rgba(255,255,255,0.16)]"
+            className="ag-primary-button px-6 py-2 rounded-lg font-medium text-[13px]"
           >
             {t(locale, 'wizardComplete')}
           </button>

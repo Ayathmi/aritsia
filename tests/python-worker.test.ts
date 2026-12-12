@@ -23,6 +23,7 @@ const pythonExe =
     ? path.join(rootDir, 'python-runtime', 'python.exe')
     : path.join(rootDir, 'python-runtime', 'bin', 'python3')
 const workerScript = path.join(rootDir, 'python', 'aritsia_worker.py')
+const samplePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGMMaFrFwMDAxAAGABGgAYC2ZXPWAAAAAElFTkSuQmCC', 'base64')
 
 describe('Bundled offline Python JSON-RPC worker', () => {
   let proc: ChildProcessWithoutNullStreams | null = null
@@ -97,6 +98,16 @@ describe('Bundled offline Python JSON-RPC worker', () => {
           return true
         case 'fs.readText':
           return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null
+        case 'fs.delete':
+          expect(path.dirname(path.resolve(file))).toBe(env.cacheDir)
+          fs.rmSync(file, { force: true })
+          return true
+        case 'dialog.saveFile': {
+          expect(params.mimeType).toBe('image/png')
+          const outputPath = path.join(storageRoot, 'export.png')
+          fs.copyFileSync(String(params.sourcePath), outputPath)
+          return { canceled: false, outputPath }
+        }
         case 'fs.writeText':
         case 'fs.appendText':
           fs.mkdirSync(path.dirname(file), { recursive: true })
@@ -129,6 +140,29 @@ describe('Bundled offline Python JSON-RPC worker', () => {
     return createAndroidAritsiaBridge()
   }
 
+  it('saves only the processed Android PNG and surfaces provenance failures', async () => {
+    const storageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-android-png-'))
+    try {
+      fs.writeFileSync(path.join(storageRoot, 'config.json'), JSON.stringify({ embedAiProvenanceMetadata: true }))
+      const bridge = stubAndroidHost(storageRoot)
+      const imagePath = path.join(storageRoot, 'source.png')
+      const outputPath = path.join(storageRoot, 'export.png')
+      const exportPng = () => bridge.art.exportPng({ workspaceId: 'ws', imagePath, model: 'Test model' })
+      fs.writeFileSync(imagePath, 'invalid image')
+      await expect(exportPng()).rejects.toThrow(/cannot identify image file/i)
+      expect(fs.existsSync(outputPath)).toBe(false)
+
+      fs.writeFileSync(imagePath, samplePng)
+      await expect(exportPng()).resolves.toEqual({ canceled: false, outputPath })
+      expect(fs.readFileSync(outputPath).includes('AI-Generated')).toBe(true)
+      expect(fs.readFileSync(imagePath)).toEqual(samplePng)
+      expect(fs.readdirSync(path.join(storageRoot, 'cache'))).toEqual([])
+    } finally {
+      vi.unstubAllGlobals()
+      fs.rmSync(storageRoot, { recursive: true, force: true })
+    }
+  })
+
   it('materializes Android default and user-created workspaces before returning them', async () => {
     const storageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-android-workspaces-'))
     try {
@@ -152,7 +186,7 @@ describe('Bundled offline Python JSON-RPC worker', () => {
     }
   })
 
-  it('repairs a saved Android workspace before Agent Office copy and edit', async () => {
+  it('repairs an Android workspace and runs Auto Generate Office copy, edit and export without prompts', async () => {
     const storageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-android-office-'))
     try {
       const workspaceRoot = path.join(storageRoot, 'workspaces', 'default').replaceAll('\\', '/')
@@ -162,7 +196,8 @@ describe('Bundled offline Python JSON-RPC worker', () => {
       }
       fs.writeFileSync(path.join(storageRoot, 'workspaces.json'), JSON.stringify([workspace]))
       fs.writeFileSync(path.join(storageRoot, 'config.json'), JSON.stringify({
-        enableOfficeTools: true, enableSystemNotifications: false, locale: 'en_US'
+        enableOfficeTools: true, enableSystemNotifications: false, locale: 'en_US',
+        dryRunHighRiskTools: true, twoPhaseWorkspaceWrites: true
       }))
       const { docx } = await rpc<{ docx: string }>('create_sample_office_docs', {
         output_dir: path.join(storageRoot, 'imports')
@@ -176,11 +211,13 @@ describe('Bundled offline Python JSON-RPC worker', () => {
       expect(await bridge.workspace.list()).toEqual([workspace])
       expect(fs.existsSync(workspaceRoot)).toBe(false)
       const session = await bridge.session.create({ workspaceId: workspace.id, kind: 'chat' })
+      const prompts: string[] = []
       bridge.openai.onTextEvent((event) => {
         const ask = event.type === 'ask_prompt' ? event.ask : undefined
-        if (ask) queueMicrotask(() => void bridge.agent.answerAsk({
-          askId: ask.askId, answer: 'Approve once', skipped: false
-        }))
+        if (ask) {
+          prompts.push(ask.question)
+          queueMicrotask(() => void bridge.agent.answerAsk({ askId: ask.askId, answer: '', skipped: true }))
+        }
       })
       vi.mocked(runTextStreamNativeWithRetry).mockImplementationOnce(async ({ executeTool }) => {
         if (!executeTool) throw new Error('Office tools were not available')
@@ -191,8 +228,14 @@ describe('Bundled offline Python JSON-RPC worker', () => {
           operations: [{ action: 'append_paragraph', text: 'Edited from Android' }]
         }))
         expect(edit.ok).toBe(true)
+        const exported = await executeTool('export', 'export_office_document', JSON.stringify({
+          working_copy_id: copy.payload.workingCopyId, output_name: 'Edited.docx'
+        }))
+        expect(exported.payload).toMatchObject({ ok: true, relativePath: 'Edited.docx' })
+        expect(exported.payload.savedToDevice).toBeUndefined()
+        expect(exported.payload.deviceSaveError).toBeUndefined()
         const edited = await rpc('inspect_office_doc', {
-          file_path: path.join(workspaceRoot, String(copy.payload.relativePath)), render_preview: false
+          file_path: path.join(workspaceRoot, String(exported.payload.relativePath)), render_preview: false
         })
         expect(JSON.stringify(edited)).toContain('Edited from Android')
         return {
@@ -211,6 +254,7 @@ describe('Bundled offline Python JSON-RPC worker', () => {
           }]
         }]
       })).toEqual({ ok: true })
+      expect(prompts).toEqual([])
       expect(fs.readFileSync(docx)).toEqual(original)
     } finally {
       vi.unstubAllGlobals()
@@ -233,11 +277,10 @@ describe('Bundled offline Python JSON-RPC worker', () => {
       const bridge = stubAndroidHost(storageRoot)
       const [workspace] = await bridge.workspace.list()
       const session = await bridge.session.create({ workspaceId: workspace.id, kind: 'chat' })
-      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGMMaFrFwMDAxAAGABGgAYC2ZXPWAAAAAElFTkSuQmCC', 'base64')
       const generatedPath = path.join(storageRoot, 'generated', 'original.png')
       const savedPath = path.join(workspace.primaryFolder, 'poster.png')
       fs.mkdirSync(path.dirname(generatedPath), { recursive: true })
-      fs.writeFileSync(generatedPath, png)
+      fs.writeFileSync(generatedPath, samplePng)
       const generateImage = vi.mocked(runImageGenerationNativeWithRetry)
       generateImage
         .mockResolvedValueOnce([{ id: 'img_poster', path: generatedPath }])
@@ -253,7 +296,7 @@ describe('Bundled offline Python JSON-RPC worker', () => {
         expect(generated.images).toEqual([expect.objectContaining({ image_id: 'img_poster' })])
         const copy = await call('copy_generated_image_to_workspace', { image_id: 'img_poster', output_name: 'poster' })
         expect(copy.relativePath).toBe('poster.png')
-        expect(fs.readFileSync(savedPath)).toEqual(png)
+        expect(fs.readFileSync(savedPath)).toEqual(samplePng)
 
         for (const format of ['docx', 'pptx']) {
           const doc = await call('create_office_document', { format })
@@ -282,7 +325,7 @@ describe('Bundled offline Python JSON-RPC worker', () => {
       expect(editAttachments?.map(({ path: filePath, mimeType }) => ({
         path: fs.realpathSync.native(filePath), mimeType
       }))).toEqual([{ path: fs.realpathSync.native(savedPath), mimeType: 'image/png' }])
-      expect(fs.readFileSync(generatedPath)).toEqual(png)
+      expect(fs.readFileSync(generatedPath)).toEqual(samplePng)
     } finally {
       vi.unstubAllGlobals()
       fs.rmSync(fixtureRoot, { recursive: true, force: true })

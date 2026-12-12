@@ -39,11 +39,12 @@ import {
   isOfficeDocFile,
   type ModelVendor
 } from '@shared/models'
-import { getAllowedToolNames } from '@shared/agent-tools'
+import { insertCompactionCheckpoint } from '@shared/timelineQueue'
+import { getAllowedToolNames, isOfficeAgentTool, isOfficeWriteTool, parseToolArguments } from '@shared/agent-tools'
 import { evaluateToolAuthorization } from '@shared/capability-policy'
 import { redactSensitiveText, validateEndpointBaseUrl } from '@shared/security'
 import { importSafeConfigTemplate, stripSecretsForExport } from '@shared/safe-config'
-import { executeOfficeAgentTool, isOfficeAgentTool, isOfficeContentReadTool, isOfficeWriteTool, officeMaxPages } from './office-tools'
+import { executeOfficeAgentTool, isOfficeContentReadTool, officeMaxPages } from './office-tools'
 import { describeGeneratedImage, executeGeneratedImageTool, resolveImageEditReferences, type GeneratedImageContext } from './generated-image-tools'
 import { renderPdfOfficeScreenshotsAndroid } from './android-pdf-screenshots'
 import {
@@ -51,6 +52,7 @@ import {
   canAgentCommunicate,
   createDefaultSettings,
   estimateTimelineTokens,
+  getActiveContextSlice,
   getAgentDepth,
   isAbortError,
   isLocalOnlyAttachment,
@@ -766,11 +768,13 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
       }
     }
 
-    let args: Record<string, unknown> = {}
-    try {
-      args = rawArgs ? (JSON.parse(rawArgs) as Record<string, unknown>) : {}
-    } catch {
-      args = {}
+    const args = parseToolArguments(rawArgs)
+    if (!args) {
+      return {
+        ok: false,
+        summary: 'Invalid tool arguments JSON',
+        payload: { ok: false, error: 'Invalid JSON arguments' }
+      }
     }
 
     const argsSummary = Object.entries(args)
@@ -845,8 +849,9 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
             ? zh ? '确认办公文档操作' : 'Confirm Office document operation'
             : zh ? '确认图像操作' : 'Confirm image operation'
           const ask: AskQuestionState = {
+            kind: 'confirmation',
             askId: `ask_tool_${ctx.sessionId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-            question: `${operation}\n${rawCommand.slice(0, 800)}`,
+            question: `${operation}\n${rawCommand}`,
             options: [approve, zh ? '拒绝执行' : 'Deny'],
             status: 'pending',
             createdAt: Date.now()
@@ -963,7 +968,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
         const rendered = await executeOfficeAgentTool(toolName, args, {
           ...imageContext,
           outputDir: joinPath(env.cacheDir, 'office_renders', `${Date.now()}_${Math.random().toString(36).slice(2)}`),
-          saveToDeviceDefault: true,
+          saveToDeviceDefault: ctx.controlMode !== 'auto_generate',
           saveToDevice: async (sourcePath, suggestedName) => {
             const result = await invokeNative<{ canceled: boolean }>('dialog.saveFile', {
               sourcePath, suggestedName, mimeType: guessOfficeMimeType(sourcePath)
@@ -1891,17 +1896,17 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           detail: `${(lastUser?.content || '').slice(0, 8000)}${userAttNote}`.trim()
         })
 
-        // Auto-compaction at threshold (default 90%)
-        let effectiveHistory = payload.history
-        const ctxLimit = getModelContextLimit(payload.model, settings.modelProfiles)
-        if (shouldAutoCompact(estimateTimelineTokens(effectiveHistory), ctxLimit, settings)) {
-          const cmpStart = Date.now()
-          try {
+        try {
+          let effectiveHistory = payload.history
+          const ctxLimit = getModelContextLimit(payload.model, settings.modelProfiles)
+          if (shouldAutoCompact(estimateTimelineTokens(effectiveHistory), ctxLimit, settings)) {
+            const cmpStart = Date.now()
             const cmpOutcome = await runContextCompactionNative({
               settings,
               providerId: payload.providerId,
               model: payload.model,
-              items: effectiveHistory
+              items: effectiveHistory,
+              requestId: payload.requestId
             })
             if (cmpOutcome) {
               const cmpEnd = Date.now()
@@ -1914,7 +1919,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
                 content: cmpOutcome.summary,
                 compactionSummary: cmpOutcome
               }
-              effectiveHistory = [...effectiveHistory, cmpItem]
+              effectiveHistory = getActiveContextSlice(insertCompactionCheckpoint(effectiveHistory, cmpItem))
               emitText({
                 requestId: payload.requestId,
                 sessionId: payload.sessionId,
@@ -1934,40 +1939,36 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
                 detail: cmpOutcome.summary
               })
             }
-          } catch {
-            // non-fatal
           }
-        }
 
-        const toolCtx = {
-          requestId: payload.requestId,
-          workspaceId: payload.workspaceId,
-          sessionId: payload.sessionId,
-          agentId: activeAgentId,
-          itemId: payload.itemId,
-          controlMode,
-          textProviderId: payload.providerId,
-          textModel: payload.model,
-          imageProviderId: payload.imageProviderId,
-          imageModel: payload.imageModel || settings.defaultImageModel,
-          imageDefaults: payload.imageDefaults || {
-            size: 'auto',
-            quality: 'auto' as const,
-            background: 'auto' as const,
-            n: 1
-          },
-          settings,
-          history: effectiveHistory,
-          officeAttachmentHistory: payload.history,
-          generatedImages: new Map<string, GeneratedImageItem>(),
-          primaryPsdPath: payload.primaryPsdPath,
-          currentGoal: payload.activeGoal ?? null,
-          generatedDir,
-          signal: controller.signal,
-          generatedCountThisTurn: 0
-        }
+          const toolCtx = {
+            requestId: payload.requestId,
+            workspaceId: payload.workspaceId,
+            sessionId: payload.sessionId,
+            agentId: activeAgentId,
+            itemId: payload.itemId,
+            controlMode,
+            textProviderId: payload.providerId,
+            textModel: payload.model,
+            imageProviderId: payload.imageProviderId,
+            imageModel: payload.imageModel || settings.defaultImageModel,
+            imageDefaults: payload.imageDefaults || {
+              size: 'auto',
+              quality: 'auto' as const,
+              background: 'auto' as const,
+              n: 1
+            },
+            settings,
+            history: effectiveHistory,
+            officeAttachmentHistory: payload.history,
+            generatedImages: new Map<string, GeneratedImageItem>(),
+            primaryPsdPath: payload.primaryPsdPath,
+            currentGoal: payload.activeGoal ?? null,
+            generatedDir,
+            signal: controller.signal,
+            generatedCountThisTurn: 0
+          }
 
-        try {
           const outcome = await runTextStreamNativeWithRetry({
             requestId: payload.requestId,
             sessionId: payload.sessionId,
@@ -2028,7 +2029,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           )
           return { ok: true }
         } catch (err) {
-          const aborted = isAbortError(err)
+          const aborted = controller.signal.aborted || isAbortError(err)
           const errMsg = err instanceof Error ? err.message : String(err)
           const partialUsage = (err as Error & { partialUsage?: TokenUsageInfo })?.partialUsage
 
@@ -2212,7 +2213,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           )
           return { ok: true, images }
         } catch (err) {
-          const aborted = isAbortError(err)
+          const aborted = controller.signal.aborted || isAbortError(err)
           const errMsg = err instanceof Error ? err.message : String(err)
           if (!aborted) {
             await recordUsage({
@@ -2566,33 +2567,30 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
 
       exportPng: async (payload) => {
         const settings = await loadSettings()
-        const env = await getEnv()
-        let srcPath = payload.imagePath
-        if (settings.embedAiProvenanceMetadata || settings.watermarkExportedImages) {
-          try {
-            const tmpProv = joinPath(env.cacheDir, `prov_${Date.now()}.png`)
-            await callPython('apply_ai_provenance_png', {
-              source_path: payload.imagePath,
-              output_path: tmpProv,
-              model: payload.model || 'AI',
-              prompt_summary: (payload.prompt || '').slice(0, 240),
-              add_watermark: Boolean(settings.watermarkExportedImages),
-              watermark_text: 'AI Generated · Aritsia'
-            })
-            srcPath = tmpProv
-          } catch {
-            // fallback
-          }
-        }
-        const saved = await invokeNative<{ canceled: boolean; outputPath?: string }>(
-          'dialog.saveFile',
-          {
-            sourcePath: srcPath,
+        const saveImage = (sourcePath: string) =>
+          invokeNative<{ canceled: boolean; outputPath?: string }>('dialog.saveFile', {
+            sourcePath,
             suggestedName: payload.suggestedName || basename(payload.imagePath) || 'aritsia.png',
             mimeType: 'image/png'
-          }
-        )
-        return saved
+          })
+        if (!settings.embedAiProvenanceMetadata && !settings.watermarkExportedImages) {
+          return saveImage(payload.imagePath)
+        }
+        const stagedPath = joinPath((await getEnv()).cacheDir, `prov_${crypto.randomUUID()}.png`)
+        try {
+          await callPython('apply_ai_provenance_png', {
+            source_path: payload.imagePath,
+            output_path: stagedPath,
+            embed_metadata: Boolean(settings.embedAiProvenanceMetadata),
+            model: payload.model || 'AI',
+            prompt_summary: (payload.prompt || '').slice(0, 240),
+            add_watermark: Boolean(settings.watermarkExportedImages),
+            watermark_text: 'AI Generated · Aritsia'
+          })
+          return await saveImage(stagedPath)
+        } finally {
+          await invokeNative('fs.delete', { path: stagedPath })
+        }
       },
 
       renderOfficeScreenshots: async (payload): Promise<OfficeRenderResult> => {

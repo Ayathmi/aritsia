@@ -348,8 +348,7 @@ export const WorkflowEditorView: React.FC = () => {
   if (isAndroidPhone) return null
 
   return (
-    <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-ag-sidebar p-2 pt-0.5 overflow-hidden">
-      <div className="flex-1 flex flex-col min-w-0 min-h-0 rounded-[16px] bg-ag-bg border border-ag-border overflow-hidden">
+    <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-ag-bg overflow-hidden">
         {/* Top Bar */}
         <header className="px-3.5 py-2.5 border-b border-ag-border bg-ag-surface flex items-center justify-between gap-2 flex-wrap shrink-0">
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
@@ -997,14 +996,14 @@ export const WorkflowEditorView: React.FC = () => {
                 </label>
               </div>
               {simResult && (
-                <div className="max-h-[140px] overflow-y-auto space-y-1 p-2 rounded-lg bg-ag-bg border border-ag-border text-[11px]">
+                <div className="max-h-[140px] overflow-y-auto space-y-1 pt-2 border-t border-ag-border text-xs [overflow-wrap:anywhere]">
                   {simResult.map((step, i) => (
                     <div key={`${step.nodeId}_${i}`} className="flex items-center gap-1.5 text-ag-secondary">
                       <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
                       <span className="text-ag-text font-medium shrink-0">
                         {i + 1}. {step.title}
                       </span>
-                      <span className="truncate text-ag-muted">{step.note}</span>
+                      <span className="min-w-0 text-ag-secondary">{step.note}</span>
                     </div>
                   ))}
                 </div>
@@ -1012,7 +1011,6 @@ export const WorkflowEditorView: React.FC = () => {
             </div>
           </div>
         </div>
-      </div>
     </div>
   )
 }

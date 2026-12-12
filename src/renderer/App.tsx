@@ -278,16 +278,13 @@ export const App: React.FC = () => {
   }
 
   return (
-    /* Outer Antigravity shell wrapping inset large-radius inner stages + full-screen Android insets */
     <div
       style={{
         paddingBottom: isAndroid ? 'var(--aritsia-inset-bottom, 0px)' : undefined,
         paddingLeft: isAndroid ? 'var(--aritsia-inset-left, 0px)' : undefined,
         paddingRight: isAndroid ? 'var(--aritsia-inset-right, 0px)' : undefined
       }}
-      className={`h-full w-full flex flex-col bg-ag-sidebar text-ag-text overflow-hidden ${
-        isAndroid ? '' : 'border border-white/[0.08]'
-      }`}
+      className="h-full w-full flex flex-col bg-ag-sidebar text-ag-text overflow-hidden"
     >
       <TitleBar
         showMenuButton={showMobileMenuButton}
@@ -295,45 +292,32 @@ export const App: React.FC = () => {
       />
 
       {!initialized || !settings ? (
-        <div className="flex-1 p-2 pt-0 flex min-h-0">
-          <div className="flex-1 rounded-[16px] bg-ag-bg border border-white/[0.07] flex items-center justify-center">
-            <div className="w-7 h-7 rounded-full border-2 border-white/15 border-t-white animate-spin" />
-          </div>
+        <div className="flex-1 flex items-center justify-center bg-ag-bg">
+          <div className="size-7 rounded-full border-2 border-ag-borderStrong border-t-ag-accent animate-spin" />
         </div>
       ) : !settings.onboardingCompleted ? (
-        <div className="flex-1 p-2 pt-0 flex min-h-0">
-          <div className="flex-1 rounded-[16px] bg-ag-bg border border-white/[0.07] flex flex-col overflow-hidden min-h-0">
-            {onboardingStep === 'splash' ? (
-              <SplashPage onNext={() => setOnboardingStep('wizard')} />
-            ) : onboardingStep === 'wizard' ? (
-              <SetupWizard
-                onBack={() => setOnboardingStep('splash')}
-                onComplete={() => setOnboardingStep('welcome')}
-              />
-            ) : (
-              <FormalWelcome
-                onEnter={async () => {
-                  await updateSettings({ onboardingCompleted: true })
-                }}
-              />
-            )}
-          </div>
+        <div className="flex-1 flex flex-col overflow-hidden min-h-0 bg-ag-bg">
+          {onboardingStep === 'splash' ? (
+            <SplashPage onNext={() => setOnboardingStep('wizard')} />
+          ) : onboardingStep === 'wizard' ? (
+            <SetupWizard
+              onBack={() => setOnboardingStep('splash')}
+              onComplete={() => setOnboardingStep('welcome')}
+            />
+          ) : (
+            <FormalWelcome
+              onEnter={async () => {
+                await updateSettings({ onboardingCompleted: true })
+              }}
+            />
+          )}
         </div>
       ) : mainView === 'workflow_editor' ? (
-        /* Full-Screen Visual Workflow Node Editor (Items #6 & #7) */
-        <div className="flex-1 flex min-w-0 min-h-0 w-full overflow-hidden bg-ag-bg">
-          <WorkflowEditorView />
-        </div>
+        <WorkflowEditorView />
       ) : mainView === 'settings' ? (
-        /* Full-Screen Settings View with Top-Left Back Button */
-        <div className="flex-1 flex min-h-0 overflow-hidden bg-ag-bg">
-          <SettingsView />
-        </div>
+        <SettingsView />
       ) : mainView === 'trace' && activeSession ? (
-        /* Full-Screen Trajectory Trace Page strictly bounded inside the window */
-        <div className="flex-1 flex min-w-0 min-h-0 w-full overflow-hidden bg-ag-bg">
-          <TraceViewer session={activeSession} />
-        </div>
+        <TraceViewer session={activeSession} />
       ) : (
         <div
           onTouchStart={handleWorkspaceTouchStart}
@@ -375,17 +359,15 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex-1 flex min-w-0 min-h-0 px-1.5 pb-1.5 md:pr-2 md:pb-2 pt-0.5 md:pl-0.5">
-            <main className="flex-1 flex flex-col min-w-0 min-h-0 rounded-[16px] bg-ag-bg border border-white/[0.08] overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-              {mainView === 'stats' ? (
-                <StatsView />
-              ) : activeWorkspace && activeSession ? (
-                <ConversationView workspace={activeWorkspace} session={activeSession} />
-              ) : (
-                <WorkspaceEmpty />
-              )}
-            </main>
-          </div>
+          <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-ag-bg md:border-l border-ag-border overflow-hidden">
+            {mainView === 'stats' ? (
+              <StatsView />
+            ) : activeWorkspace && activeSession ? (
+              <ConversationView workspace={activeWorkspace} session={activeSession} />
+            ) : (
+              <WorkspaceEmpty />
+            )}
+          </main>
         </div>
       )}
 
@@ -397,15 +379,14 @@ export const App: React.FC = () => {
           path={openedJsonPaths[0]}
           locale={settings?.locale ?? 'zh_CN'}
           onClose={() => {
-            void window.aritsia.security?.releaseOpenedJson?.(openedJsonPaths[0]).catch(() => {})
+            void window.aritsia.security.releaseOpenedJson?.(openedJsonPaths[0]).catch((error) => showToast(String(error)))
             setOpenedJsonPaths((current) => current.slice(1))
           }}
         />
       )}
 
-      {/* Clean single-layer toast (Item #2) */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-[60] px-3.5 py-2 rounded-xl bg-[#18181d] border border-white/[0.12] shadow-panel animate-ag-fade-up max-w-[420px] text-[12.5px] text-white">
+        <div role="status" className="fixed bottom-[calc(1.5rem+var(--aritsia-inset-bottom))] right-4 z-[60] px-3.5 py-2 rounded-lg bg-ag-elevated border border-ag-border shadow-panel animate-ag-fade-up max-w-[min(420px,calc(100vw-2rem))] text-[13px] text-ag-text [overflow-wrap:anywhere]">
           {toastMessage}
         </div>
       )}

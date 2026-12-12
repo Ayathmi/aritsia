@@ -40,11 +40,7 @@ import {
 } from '@shared/image-response'
 import {
   buildOfficeAttachmentContextText,
-  buildTranscriptForCompaction,
-  COMPACTION_SYSTEM_PROMPT,
   estimateTimelineTokens,
-  getActiveContextSlice,
-  heuristicFallbackSummary,
   isLocalOnlyAttachment,
   pruneHistoryForPrompt,
   resolveEffectiveImageConfig,
@@ -57,6 +53,7 @@ import { buildOfficeWorkingCopyContext } from './office-tools'
 import { buildGeneratedImageContext, getReferenceImageMimeType } from './generated-image-tools'
 import { runTextTurn, TextRequestError, type TextFrameDisposition, type TextProtocol, type TextSseEvent } from './text-turn'
 import { validateEndpointBaseUrl } from '@shared/security'
+import { runContextCompaction } from './compaction'
 import { invokeNative, onNativeEvent, type NativeHttpResponse, type NativeSsePayload } from './native-protocol'
 
 const ART_SYSTEM_PROMPT = `You are Aritsia, a professional game art AI co-pilot embedded in a mobile & tablet art studio client.
@@ -198,123 +195,30 @@ export async function fetchModelsNative(
   }
 }
 
-export async function runContextCompactionNative(params: {
+export function runContextCompactionNative(params: {
   settings: AppSettings
   providerId?: string
   model: string
   items: TimelineItem[]
-  tailKeepCount?: number
   requestId?: string
-}): Promise<{
-  beforeItemId: string
-  compactedCount: number
-  estimatedSavedTokens: number
-  summary: string
-} | null> {
-  const active = getActiveContextSlice(params.items)
-  const tailKeep = Math.max(2, params.tailKeepCount ?? 4)
-  if (active.length <= tailKeep) return null
-
-  const splitIdx = active.length - tailKeep
-  const olderItems = active.slice(0, splitIdx)
-  const beforeItemId = active[splitIdx].id
-  const beforeTokens = estimateTimelineTokens(olderItems)
-  const transcript = buildTranscriptForCompaction(olderItems)
-  const cfg = resolveEffectiveTextConfig(params.settings, params.providerId)
-
-  let summary = ''
-  if (cfg.apiKey && params.model) {
-    try {
-      const reqId = params.requestId || `cmp_${Date.now()}`
-      if (cfg.apiType === 'responses') {
-        const res = await invokeNative<NativeHttpResponse>('http.request', {
-          requestId: reqId,
-          url: `${cfg.baseUrl}/responses`,
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${cfg.apiKey}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            model: params.model,
-            input: [
-              {
-                role: 'developer',
-                content: [{ type: 'input_text', text: COMPACTION_SYSTEM_PROMPT }]
-              },
-              {
-                role: 'user',
-                content: [
-                  {
-                    type: 'input_text',
-                    text: `Compact the following conversation history:\n\n${transcript}`
-                  }
-                ]
-              }
-            ],
-            max_output_tokens: 2048
-          })
-        })
-        if (res.ok && res.text) {
-          const json = JSON.parse(res.text) as Record<string, unknown>
-          if (typeof json.output_text === 'string' && json.output_text.trim()) {
-            summary = json.output_text.trim()
-          } else if (Array.isArray(json.output)) {
-            const texts: string[] = []
-            for (const o of json.output as Array<Record<string, unknown>>) {
-              if (Array.isArray(o.content)) {
-                for (const c of o.content as Array<Record<string, unknown>>) {
-                  if (typeof c.text === 'string') texts.push(c.text)
-                }
-              }
-            }
-            summary = texts.join('\n').trim()
-          }
-        }
-      } else {
-        const res = await invokeNative<NativeHttpResponse>('http.request', {
-          requestId: reqId,
-          url: `${cfg.baseUrl}/chat/completions`,
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${cfg.apiKey}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            model: params.model,
-            messages: [
-              { role: 'system', content: COMPACTION_SYSTEM_PROMPT },
-              {
-                role: 'user',
-                content: `Compact the following conversation history:\n\n${transcript}`
-              }
-            ],
-            max_completion_tokens: 2048
-          })
-        })
-        if (res.ok && res.text) {
-          const json = JSON.parse(res.text) as {
-            choices?: Array<{ message?: { content?: string } }>
-          }
-          summary = (json.choices?.[0]?.message?.content || '').trim()
-        }
-      }
-    } catch {
-      // fallback heuristic below
-    }
-  }
-
-  if (!summary) {
-    summary = heuristicFallbackSummary(olderItems)
-  }
-
-  const afterTokens = Math.ceil(summary.length / 3.2)
-  return {
-    beforeItemId,
-    compactedCount: olderItems.length,
-    estimatedSavedTokens: Math.max(0, beforeTokens - afterTokens),
-    summary
-  }
+}) {
+  return runContextCompaction({
+    endpoint: resolveEffectiveTextConfig(params.settings, params.providerId),
+    model: params.model,
+    items: params.items,
+    strategy: params.settings.compactionStrategy
+  }, async ({ url, headers, body }) => {
+    const res = await invokeNative<NativeHttpResponse>('http.request', {
+      requestId: params.requestId ?? crypto.randomUUID(),
+      method: 'POST',
+      url,
+      headers,
+      body
+    })
+    if (!res.ok) throw new Error(`Context compaction failed (HTTP ${res.status})`)
+    if (!res.text) throw new Error('Context compaction returned no summary.')
+    return JSON.parse(res.text)
+  })
 }
 
 export type NativeToolCallExecutor = (
@@ -456,7 +360,7 @@ async function executeResponsesNative(
     { role: 'developer', content: [{ type: 'input_text', text: systemText }] }
   ]
 
-  const prunedHistory = pruneHistoryForPrompt(params.history)
+  const prunedHistory = pruneHistoryForPrompt(params.history, 6, params.settings.compactionStrategy)
   for (const item of prunedHistory) {
     if (item.compactionSummary?.summary) {
       inputMessages.push({
@@ -553,7 +457,7 @@ async function executeChatCompletionsNative(
   const systemText = `${basePrompt}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
 
   const messages: Array<Record<string, unknown>> = [{ role: 'system', content: systemText }]
-  const prunedHistory = pruneHistoryForPrompt(params.history)
+  const prunedHistory = pruneHistoryForPrompt(params.history, 6, params.settings.compactionStrategy)
 
   for (const item of prunedHistory) {
     if (item.compactionSummary?.summary) {

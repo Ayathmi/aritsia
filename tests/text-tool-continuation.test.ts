@@ -136,7 +136,7 @@ describe.each(combinations)('$host $protocol text continuation', ({ host, protoc
   })
 
   it('retries a truncated tool stream before execution and never replays previous tools', async () => {
-    const system = createHarness(host, protocol, (body, index) => {
+    const system = createHarness(host, protocol, (_body, index) => {
       if (index === 0) return calls(protocol, ['first'])
       if (index === 1) return { frames: protocol === 'responses' ? [{
         type: 'response.output_item.added', item: { type: 'function_call', id: 'fc_partial', call_id: 'partial' }

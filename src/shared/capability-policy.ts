@@ -4,7 +4,7 @@ import type {
   McpServerConfig,
   SubAgentMode
 } from './types'
-import { CONTROL_MODE_ORDER, OFFICE_WRITE_TOOLS } from './agent-tools'
+import { CONTROL_MODE_ORDER, isOfficeWriteTool, OFFICE_WRITE_TOOLS } from './agent-tools'
 
 export function getControlModeRank(mode: ControlMode): number {
   const idx = CONTROL_MODE_ORDER.indexOf(mode)
@@ -212,6 +212,10 @@ export function evaluateToolAuthorization(
       riskLevel: 'medium',
       reason: `Tool "${toolName}" is not permitted in control mode "${controlMode}".`
     }
+  }
+
+  if (controlMode === 'auto_generate' && isOfficeWriteTool(toolName)) {
+    return { allowed: true, requiresConfirmation: false, riskLevel: 'medium' }
   }
 
   // 5. Custom JSX ALWAYS requires independent explicit confirmation (S09)

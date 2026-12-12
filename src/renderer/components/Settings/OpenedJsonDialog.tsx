@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Locale } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
@@ -21,7 +21,7 @@ export function OpenedJsonDialog({ path, locale, onClose }: OpenedJsonDialogProp
     const modal = element.current!
     modal.showModal()
     let active = true
-    void window.aritsia.security?.readOpenedJson?.(path).then((text) => {
+    void window.aritsia.security.readOpenedJson?.(path).then((text) => {
       const parsed = JSON.parse(text.replace(/^\uFEFF/, ''))
       if (active) setDocument({ text, canImport: Array.isArray(parsed?.providers) })
     }).catch(() => {
@@ -36,8 +36,8 @@ export function OpenedJsonDialog({ path, locale, onClose }: OpenedJsonDialogProp
     setImporting(true)
     setError('')
     try {
-      const result = await window.aritsia.security?.importSafeConfig(path)
-      if (result && !result.canceled) {
+      const result = await window.aritsia.security.importSafeConfig(path)
+      if (!result.canceled) {
         if (result.settings) useAppStore.setState({ settings: result.settings })
         showToast(zh ? `已导入 ${result.importedProviders ?? 0} 个供应商模板` : `Imported ${result.importedProviders ?? 0} provider templates`)
         onClose()

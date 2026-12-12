@@ -208,7 +208,7 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
 
   return (
     <div
-      className="w-[min(348px,88vw)] bg-[#16161b] border border-white/[0.11] rounded-2xl shadow-panel p-3.5 z-50 animate-ag-fade-up"
+      className="w-[min(348px,88vw)] max-h-[80dvh] overflow-y-auto bg-ag-elevated border border-ag-border rounded-xl shadow-panel p-3.5 z-50 animate-ag-fade-up"
       onClick={(e) => e.stopPropagation()}
     >
       <div className="flex items-center justify-between mb-1.5 gap-2">
@@ -226,7 +226,7 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
         </div>
 
         {/* Layer Tree */}
-        <div className="max-h-[220px] overflow-y-auto space-y-0.5 pr-1 bg-[#141419] rounded-[10px] p-1.5 border border-white/[0.06]">
+        <div className="max-h-[min(220px,36dvh)] overflow-y-auto space-y-0.5 py-1.5 border-y border-ag-border">
           {psdInfo.layers.map((node) => renderNode(node, 0))}
         </div>
 

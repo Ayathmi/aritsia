@@ -5,6 +5,7 @@
 import type {
   AppSettings,
   AskQuestionState,
+  CompactionStrategy,
   AttachmentItem,
   ProviderConfig,
   ProviderModelEntry,
@@ -31,8 +32,10 @@ export const AUTO_RETRY_DELAYS_MS = [0, 1000, 5000, 10000, 30000] as const
 
 export function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false
-  const e = err as { name?: string; message?: string }
-  return e.name === 'AbortError' || String(e.message || '').toLowerCase().includes('aborted')
+  const { name, code, message } = err as { name?: string; code?: string; message?: string }
+  // NativeHttpClient reports cancellation as ABORTED in the Android HTTP response.
+  return name === 'AbortError' || code === 'ABORT_ERR' ||
+    (typeof message === 'string' && /^(?:HTTP \d+: )?ABORTED$/i.test(message))
 }
 
 export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
@@ -67,9 +70,7 @@ export async function withAutoRetry<T>(
   } = {}
 ): Promise<{ result: T; retriesUsed: number }> {
   const delays = options.delaysMs ?? AUTO_RETRY_DELAYS_MS
-  let lastError: Error = new Error('Unknown error')
-
-  for (let attempt = 0; attempt <= delays.length; attempt++) {
+  for (let attempt = 0; ; attempt++) {
     if (options.signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError')
     }
@@ -78,7 +79,7 @@ export async function withAutoRetry<T>(
       return { result, retriesUsed: attempt }
     } catch (err) {
       if (isAbortError(err)) throw err
-      lastError = err instanceof Error ? err : new Error(String(err))
+      const lastError = err instanceof Error ? err : new Error(String(err))
       if (options.signal?.aborted || attempt >= delays.length || options.shouldRetry?.(lastError) === false) {
         throw lastError
       }
@@ -89,7 +90,6 @@ export async function withAutoRetry<T>(
       }
     }
   }
-  throw lastError
 }
 
 // --- Attachments & Usage Metrics ---
@@ -170,11 +170,12 @@ export function estimateTimelineTokens(items: TimelineItem[]): number {
   const active = getActiveContextSlice(items)
   let total = 600
   for (const item of active) {
+    if (item.compactionSummary) {
+      total += estimateTokens(item.compactionSummary.summary)
+      continue
+    }
     total += estimateTokens(item.content || '')
     if (item.reasoning) total += estimateTokens(item.reasoning)
-    if (item.compactionSummary?.summary) {
-      total += estimateTokens(item.compactionSummary.summary)
-    }
     const sendableAtts = (item.attachments || []).filter(
       (a) => a.kind !== 'psd' && a.kind !== 'office'
     )
@@ -203,37 +204,50 @@ export function shouldAutoCompact(
   return (usedTokens / limit) * 100 >= pct
 }
 
-export function pruneHistoryForPrompt(items: TimelineItem[], tailKeepCount = 6): TimelineItem[] {
+export function pruneHistoryForPrompt(
+  items: TimelineItem[],
+  tailKeepCount = 6,
+  strategy?: Partial<CompactionStrategy>
+): TimelineItem[] {
   const active = getActiveContextSlice(items)
-  if (active.length <= tailKeepCount) return active
-  const splitIdx = active.length - tailKeepCount
+  const keepRecent = Math.max(2, strategy?.keepRecentTurns ?? tailKeepCount)
+  if (active.length <= keepRecent) return active
+
+  const preservePinned = strategy?.preservePinned !== false
+  const preserveImages = strategy?.preserveImages === true
+  const preserveCodeBlocks = strategy?.preserveCodeBlocks === true
+  const splitIdx = active.length - keepRecent
+
   return active.map((item, idx) => {
     if (idx >= splitIdx || item.compactionSummary) return item
+    if (preservePinned && item.pinned) return item
+
+    // Offload old binary images unless strategy explicitly preserves images
     const prunedAttachments =
-      item.attachments && item.attachments.length > 0 ? undefined : item.attachments
+      !preserveImages && item.attachments && item.attachments.length > 0
+        ? undefined
+        : item.attachments
     const offloadNotes: string[] = []
-    if (item.attachments && item.attachments.length > 0) {
+    if (!preserveImages && item.attachments && item.attachments.length > 0) {
       offloadNotes.push(
-        `[Offloaded earlier attachments: ${item.attachments
-          .map((a) => `${a.name}${a.width ? ` (${a.width}x${a.height})` : ''}`)
-          .join(', ')}]`
+        `[Offloaded earlier attachments: ${item.attachments.map((a) => `${a.name}${a.width ? ` (${a.width}x${a.height})` : ''}`).join(', ')}]`
       )
     }
+
     const prunedTools = item.toolCalls?.map((tc) => ({
       ...tc,
-      rawCommand: undefined,
-      outputLog: tc.resultSummary
-        ? `[Pruned tool output: ${tc.resultSummary}]`
-        : '[Old tool output cleared]'
+      rawCommand: preserveCodeBlocks ? tc.rawCommand : undefined,
+      outputLog: tc.resultSummary ? `[Pruned tool output: ${tc.resultSummary}]` : '[Old tool output cleared]'
     }))
+
     return {
       ...item,
       content:
         offloadNotes.length > 0
-          ? `${item.content}${item.content ? '\n' : ''}${offloadNotes.join('\n')}`
+          ? `${item.content ?? ''}${item.content ? '\n' : ''}${offloadNotes.join('\n')}`
           : item.content,
       attachments: prunedAttachments,
-      images: undefined,
+      images: preserveImages ? item.images : undefined,
       toolCalls: prunedTools
     }
   })
@@ -279,18 +293,6 @@ export function buildTranscriptForCompaction(items: TimelineItem[]): string {
     if (parts.length > 0) lines.push(`[${roleTag}] ${parts.join(' | ')}`)
   }
   return lines.join('\n\n').slice(-48_000)
-}
-
-export function heuristicFallbackSummary(olderItems: TimelineItem[]): string {
-  const recentHighlights = olderItems
-    .slice(-10)
-    .map((it) => `- [${it.role}] ${(it.content || '').replace(/\s+/g, ' ').slice(0, 180)}`)
-    .filter((l) => l.length > 10)
-  return [
-    '### Compacted Context Checkpoint (Local Heuristic)',
-    `Condensed ${olderItems.length} earlier conversation entries.`,
-    ...recentHighlights
-  ].join('\n')
 }
 
 // --- Settings & Multi-Provider Resolution ---
@@ -551,18 +553,13 @@ export function getAgentDepth(
 }
 
 // --- Ask Tool Registry ---
-interface PendingAskEntry {
-  ask: AskQuestionState
-  resolve: (result: { answer: string; skipped: boolean }) => void
-  reject: (err: Error) => void
-}
-
-const pendingAsks = new Map<string, PendingAskEntry>()
+type AskReply = { answer: string; skipped: boolean }
+const pendingAsks = new Map<string, (reply: AskReply) => void>()
 
 export function waitForUserAsk(
   ask: AskQuestionState,
   signal?: AbortSignal
-): Promise<{ answer: string; skipped: boolean }> {
+): Promise<AskReply> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new DOMException('Aborted', 'AbortError'))
@@ -573,25 +570,18 @@ export function waitForUserAsk(
       reject(new DOMException('Aborted', 'AbortError'))
     }
     signal?.addEventListener('abort', onAbort, { once: true })
-    pendingAsks.set(ask.askId, {
-      ask,
-      resolve: (res) => {
-        signal?.removeEventListener('abort', onAbort)
-        resolve(res)
-      },
-      reject: (err) => {
-        signal?.removeEventListener('abort', onAbort)
-        reject(err)
-      }
+    pendingAsks.set(ask.askId, (reply) => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve(reply)
     })
   })
 }
 
 export function resolveUserAsk(askId: string, answer: string, skipped: boolean): boolean {
-  const entry = pendingAsks.get(askId)
-  if (!entry) return false
+  const resolve = pendingAsks.get(askId)
+  if (!resolve) return false
   pendingAsks.delete(askId)
-  entry.resolve({ answer, skipped })
+  resolve({ answer, skipped })
   return true
 }
 

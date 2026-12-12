@@ -16,11 +16,11 @@ import type {
   TimelineItem,
   TraceEvent
 } from '@shared/types'
-import { getAllowedToolNames } from '@shared/agent-tools'
+import { getAllowedToolNames, isOfficeAgentTool, isOfficeWriteTool, parseToolArguments } from '@shared/agent-tools'
 import { attenuateSubAgentMode, evaluateToolAuthorization } from '@shared/capability-policy'
 import { isOfficeDocFile } from '@shared/models'
 import { analyzeJsxRisks, redactSensitiveText, wrapUntrustedContent } from '@shared/security'
-import { executeOfficeAgentTool, isOfficeAgentTool, isOfficeContentReadTool, isOfficeWriteTool } from '../core/office-tools'
+import { executeOfficeAgentTool, isOfficeContentReadTool } from '../core/office-tools'
 import { describeGeneratedImage, executeGeneratedImageTool, resolveImageEditReferences, type GeneratedImageContext } from '../core/generated-image-tools'
 import type { renderPdfOfficeScreenshots } from './pdf-screenshots'
 import type { StorageManager } from './storage'
@@ -28,8 +28,8 @@ import type { UsageStore } from './usage-store'
 import type { PythonRuntimeManager } from './python-runtime'
 import type { McpClientManager } from './mcp-manager'
 import type { AuditLogManager } from './audit-log'
-import { canAgentCommunicate, type SubAgentManager } from './subagent-manager'
-import { waitForUserAsk } from './ask-registry'
+import type { SubAgentManager } from './subagent-manager'
+import { canAgentCommunicate, waitForUserAsk } from '../core/pure-engine'
 import {
   adobePlaceImage,
   adobeScreenshot,
@@ -318,11 +318,7 @@ function buildRawCommandDisplay(toolName: string, args: Record<string, unknown>)
   if (toolName === 'adobe_run_jsx' && typeof args.script === 'string') {
     return `adobe_run_jsx(app=${String(args.app || 'photoshop')})\n---\n${args.script}`
   }
-  try {
-    return `${toolName}(${JSON.stringify(args, null, 2)})`
-  } catch {
-    return `${toolName}(...)`
-  }
+  return `${toolName}(${JSON.stringify(args, null, 2)})`
 }
 
 export async function executeSafeAgentTool(
@@ -379,10 +375,8 @@ export async function executeSafeAgentTool(
 
   ctx.toolCallsThisTurn = (ctx.toolCallsThisTurn || 0) + 1
 
-  let args: Record<string, unknown> = {}
-  try {
-    args = rawArgs.trim() ? (JSON.parse(rawArgs) as Record<string, unknown>) : {}
-  } catch {
+  const args = parseToolArguments(rawArgs)
+  if (!args) {
     return {
       ok: false,
       summary: 'Invalid tool arguments JSON',
@@ -423,14 +417,15 @@ export async function executeSafeAgentTool(
     const detailLines = [
       riskHeader,
       authDecision.reason || '',
-      jsxCheck && jsxCheck.flags.length > 0 ? `风险项: ${jsxCheck.flags.join('; ')}` : '',
-      `参数/脚本预览:\n${rawCommand.slice(0, 800)}`
+      jsxCheck && jsxCheck.flags.length > 0 ? jsxCheck.flags.join('\n') : '',
+      rawCommand
     ].filter(Boolean)
 
     const confirmAskId = `ask_confirm_${ctx.sessionId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
     const approveOpt = isZh ? '允许本次执行' : 'Approve once'
     const denyOpt = isZh ? '拒绝执行' : 'Deny'
     const confirmAsk: AskQuestionState = {
+      kind: 'confirmation',
       askId: confirmAskId,
       question: detailLines.join('\n'),
       options: [approveOpt, denyOpt],

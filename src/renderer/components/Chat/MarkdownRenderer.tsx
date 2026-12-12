@@ -2,11 +2,9 @@ import React, { useLayoutEffect, useMemo, useRef } from 'react'
 import DOMPurify from 'dompurify'
 import 'katex/dist/katex.min.css'
 import type { Locale } from '@shared/types'
-import { escapeMarkdownHtml, renderFullMarkdownToHtml } from '@shared/markdown'
+import { renderFullMarkdownToHtml } from '@shared/markdown'
 import { useAppStore } from '../../store/useAppStore'
 import { captureChatContentPng, copyChatImage } from '../../utils/chat-content-image'
-
-export { renderFullMarkdownToHtml }
 
 const DOMPURIFY_CONFIG = {
   USE_PROFILES: { html: true, mathMl: true, svg: true },
@@ -23,7 +21,6 @@ interface MarkdownRendererProps {
   variant?: 'reply' | 'reasoning'
   locale?: Locale
   onContextMenu?: (e: React.MouseEvent) => void
-  className?: string
 }
 
 function richContentText(target: HTMLElement): string {
@@ -42,21 +39,16 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   streaming = false,
   variant = 'reply',
   locale = 'zh_CN',
-  onContextMenu,
-  className = ''
+  onContextMenu
 }) => {
   const root = useRef<HTMLDivElement>(null)
   const workspaceId = useAppStore((s) => s.activeWorkspaceId)
   const showToast = useAppStore((s) => s.showToast)
   const zh = locale === 'zh_CN'
-  const html = useMemo(() => {
-    try {
-      const rendered = renderFullMarkdownToHtml(text, { streaming, locale })
-      return DOMPurify.sanitize(rendered, DOMPURIFY_CONFIG) as string
-    } catch {
-      return escapeMarkdownHtml(text)
-    }
-  }, [text, streaming, locale])
+  const html = useMemo(
+    () => DOMPurify.sanitize(renderFullMarkdownToHtml(text, { streaming, locale }), DOMPURIFY_CONFIG),
+    [text, streaming, locale]
+  )
 
   useLayoutEffect(() => {
     if (streaming || !root.current) return
@@ -115,21 +107,11 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     if (copyBtn) {
       e.preventDefault()
       e.stopPropagation()
-      const encoded = copyBtn.getAttribute('data-copy-code') || ''
-      try {
-        const decoded = decodeURIComponent(encoded)
-        void navigator.clipboard.writeText(decoded).then(() => {
-          const prev = copyBtn.textContent
-          copyBtn.textContent = locale === 'zh_CN' ? '已复制 ✓' : 'Copied ✓'
-          copyBtn.classList.add('is-copied')
-          setTimeout(() => {
-            copyBtn.textContent = prev || (locale === 'zh_CN' ? '复制' : 'Copy')
-            copyBtn.classList.remove('is-copied')
-          }, 1500)
-        }).catch(() => showToast(zh ? '无法复制代码' : 'Could not copy the code'))
-      } catch {
-        // ignore clipboard error
-      }
+      const code = copyBtn.closest('.ag-code-block')!.querySelector('pre code')!
+      void navigator.clipboard.writeText(code.textContent).then(
+        () => showToast(zh ? '已复制代码' : 'Code copied'),
+        () => showToast(zh ? '无法复制代码' : 'Could not copy the code')
+      )
     }
   }
 
@@ -137,15 +119,11 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
 
   return (
     <div
+      ref={root}
       onClick={handleClick}
       onContextMenu={onContextMenu}
-      className={`select-text ${className}`}
-    >
-      <div
-        ref={root}
-        className={`ag-markdown ${variant === 'reasoning' ? 'ag-markdown-reasoning' : ''}`}
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
-    </div>
+      className={`ag-markdown select-text ${variant === 'reasoning' ? 'ag-markdown-reasoning' : ''}`}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
   )
 }

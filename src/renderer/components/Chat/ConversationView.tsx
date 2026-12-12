@@ -5,7 +5,6 @@ import {
   Wand2,
   Gauge,
   Database,
-  RefreshCw,
   Clock,
   Target,
   Square,
@@ -245,36 +244,27 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-ag-bg relative">
-      {/* Clean Top Session Telemetry Bar with SubAgent Tree Switcher, Trace Button, Context Label & Compaction */}
-      <div className="px-3 sm:px-5 py-1.5 sm:py-2 border-b border-white/[0.06] bg-ag-bg flex items-center justify-between gap-2 sm:gap-3 shrink-0 flex-wrap">
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-wrap">
-          {/* Root Session Title (click returns to Root when inspecting a SubAgent) */}
-          <button
-            type="button"
-            onClick={() => activeSubAgent && setActiveSubAgent(session.id, null)}
-            className={`text-[12px] sm:text-[12.5px] font-medium truncate max-w-[140px] sm:max-w-[260px] transition ${
-              activeSubAgent
-                ? 'text-ag-muted hover:text-white cursor-pointer'
-                : 'text-ag-secondary cursor-default'
-            }`}
-            title={session.title}
-          >
-            {session.title}
-          </button>
-
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 sm:px-4 py-1.5 border-b border-ag-border shrink-0">
+        <div className="flex items-center min-w-0 flex-wrap gap-x-0.5">
+          {activeSubAgent && (
+            <button
+              type="button"
+              onClick={() => setActiveSubAgent(session.id, null)}
+              className="ag-toolbar-action min-w-0 max-w-[min(260px,50vw)]"
+              title={session.title}
+            >
+              <span className="truncate">{session.title}</span>
+            </button>
+          )}
           {/* Active SubAgent Breadcrumb + Stop button */}
           {activeSubAgent && (
             <div className="flex items-center gap-1.5 min-w-0">
               <ChevronRight className="w-3.5 h-3.5 text-ag-muted shrink-0" />
-              <span className="text-[12.5px] font-medium text-white truncate max-w-[200px]">
+              <span className="text-[13px] font-medium text-ag-text truncate max-w-[200px]">
                 {activeSubAgent.title}
               </span>
               <span
-                className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 ${
-                  activeSubAgent.mode === 'continuable'
-                    ? 'bg-sky-500/15 text-sky-300 border border-sky-400/20'
-                    : 'bg-purple-500/15 text-purple-300 border border-purple-400/20'
-                }`}
+                className="text-xs text-ag-secondary shrink-0"
               >
                 {activeSubAgent.mode === 'continuable'
                   ? t(locale, 'subAgentModeContinuable')
@@ -284,47 +274,46 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                 <button
                   type="button"
                   onClick={() => void stopSubAgent(session.id, activeSubAgent.id)}
-                  className="h-6 px-2 rounded-md bg-red-500/15 hover:bg-red-500/30 border border-red-400/30 text-red-200 text-[11px] flex items-center gap-1 transition shrink-0"
+                  className="ag-toolbar-action shrink-0"
+                  title={t(locale, 'subAgentStopBtn')}
                 >
-                  <Square className="w-2.5 h-2.5 fill-current" />
-                  <span>{t(locale, 'subAgentStopBtn')}</span>
+                  <Square className="size-3 fill-current text-ag-danger" />
+                  <span className="sr-only sm:not-sr-only">{t(locale, 'subAgentStopBtn')}</span>
                 </button>
               )}
             </div>
           )}
 
-          {/* Item #8: SubAgent Tree Popover button right next to title */}
           <SubAgentTreePopover
             session={session}
             activeSubAgentId={activeSubAgent?.id ?? null}
           />
 
-          {/* Item #9: Fullscreen Trajectory Trace Page button */}
           <button
             type="button"
             onClick={openTraceView}
-            className="h-7 px-2.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1.5 transition shrink-0"
+            title={t(locale, 'traceViewBtn')}
+            className="ag-toolbar-action"
           >
             <Activity className="w-3.5 h-3.5" />
-            <span>{t(locale, 'traceViewBtn')}</span>
+            <span className="sr-only sm:not-sr-only">{t(locale, 'traceViewBtn')}</span>
           </button>
 
-          {/* F05: Generation History & Prompt Templates */}
           <button
             type="button"
             onClick={() => setHistoryModalOpen(true)}
-            className="h-7 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1 transition shrink-0"
+            className="ag-toolbar-action"
             title={locale === 'zh_CN' ? '生图历史与模板库' : 'Generation History & Templates'}
           >
             <History className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">{locale === 'zh_CN' ? '历史' : 'History'}</span>
+            <span className="sr-only sm:not-sr-only">{locale === 'zh_CN' ? '历史' : 'History'}</span>
           </button>
 
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-[11.5px] flex-wrap">
+        <div className="flex items-center gap-1 sm:gap-3 text-xs flex-wrap">
           {activeTextTask && activeTextTask.liveTokensPerSecond > 0 && (
-            <div className="flex items-center gap-1.5 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-ag-accent/12 border border-ag-accent/25 text-ag-accent">
+            <div className="flex items-center gap-1.5 text-ag-secondary tabular-nums">
               <Gauge className="w-3.5 h-3.5" />
               <span>
                 {activeTextTask.liveTokensPerSecond} {t(locale, 'tokensPerSec')}
@@ -332,17 +321,17 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             </div>
           )}
 
-          {/* Item #18: Context Occupancy Monitor with explicit "上下文占用" text */}
           <div
             className="flex items-center gap-1.5 sm:gap-2 text-ag-secondary"
-            title={t(locale, 'contextOccupancyLabel')}
+            title={`${t(locale, 'contextOccupancyLabel')} ${contextUsed.toLocaleString()} / ${contextLimit.toLocaleString()}`}
           >
             <Database className="w-3.5 h-3.5 text-ag-muted shrink-0" />
             <span className="hidden sm:inline text-ag-muted">{t(locale, 'contextOccupancyLabel')}</span>
-            <span className="tabular-nums text-white/90">
+            <span className="sr-only sm:not-sr-only tabular-nums text-ag-text">
               {contextUsed.toLocaleString()} / {contextLimit.toLocaleString()}
             </span>
-            <div className="w-10 sm:w-14 h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+            <span className="sm:hidden tabular-nums text-ag-text" aria-hidden="true">{contextPct}%</span>
+            <div className="hidden sm:block w-14 h-1.5 rounded-full bg-ag-hover overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all ${
                   contextPct >= (settings.compactionThresholdPercent || 90)
@@ -356,21 +345,20 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             </div>
           </div>
 
-          {/* Item #19: Manual Context Compaction Trigger (Root or Continuable SubAgent) */}
           {(!activeSubAgent || activeSubAgent.mode === 'continuable') && (
             <button
               type="button"
               disabled={isCompacting || visibleItems.length < 4}
               onClick={() => void compactSessionContext(session.id)}
               title={t(locale, 'compactNowBtn')}
-              className="h-7 px-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11px] text-ag-secondary hover:text-white disabled:opacity-35 flex items-center gap-1.5 transition shrink-0"
+              className="ag-toolbar-action"
             >
               {isCompacting ? (
                 <Loader2 className="w-3 h-3 animate-spin" />
               ) : (
                 <Archive className="w-3 h-3" />
               )}
-              <span>
+              <span className="sr-only sm:not-sr-only">
                 {isCompacting ? t(locale, 'compactingStatus') : t(locale, 'compactNowBtn')}
               </span>
             </button>
@@ -381,7 +369,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       {/* F15: Two-Phase Staging Commit Review Bar (shown when workspace writes are staged) */}
       {stagedItems.length > 0 && (
         <div className="px-4 pt-2 shrink-0">
-          <div className="w-full max-w-[980px] mx-auto rounded-xl bg-amber-500/10 border border-amber-400/30 px-3.5 py-2 space-y-2">
+          <div className="w-full max-w-[980px] mx-auto border-l-2 border-ag-warn pl-3 py-1 space-y-2 max-h-[30dvh] overflow-y-auto">
             <div className="flex items-center justify-between gap-2 text-[12px] text-amber-200">
               <span className="flex items-center gap-1.5 font-medium">
                 <FileDiff className="w-3.5 h-3.5" />
@@ -406,9 +394,9 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
               {stagedItems.map((st) => (
                 <div
                   key={st.id}
-                  className="flex items-center justify-between gap-2 text-[11.5px] bg-black/25 rounded-lg px-2.5 py-1.5"
+                  className="flex items-start flex-wrap justify-between gap-2 text-xs py-1.5"
                 >
-                  <span className="text-white truncate">{st.summary}</span>
+                  <span className="min-w-0 text-ag-text whitespace-pre-wrap [overflow-wrap:anywhere]">{st.summary}</span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
@@ -449,18 +437,18 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       {/* Accelerate Mode (Tier 3) Iteration Goal Banner (Root Session) */}
       {!activeSubAgent && session.iterationGoal && (
         <div className="px-4 pt-2.5 shrink-0">
-          <div className="w-full max-w-[980px] mx-auto rounded-2xl bg-[#111216] border border-white/[0.09] px-4 py-3 flex items-start justify-between gap-4 flex-wrap">
-            <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="w-full max-w-[980px] mx-auto border-b border-ag-border pb-2.5 flex items-center justify-between gap-2 flex-wrap max-h-[30dvh] overflow-y-auto">
+            <div className="min-w-0 flex-auto space-y-1.5">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-200 text-[11px] font-medium">
+                <span className="inline-flex items-center gap-1 text-ag-secondary text-xs font-medium">
                   <Target className="w-3 h-3" />
                   <span>{t(locale, 'goalBadge')}</span>
                 </span>
-                <span className="text-[13.5px] font-medium text-white truncate">
+                <span className="text-sm font-medium text-ag-text [overflow-wrap:anywhere]">
                   {session.iterationGoal.title}
                 </span>
                 {session.iterationGoal.currentRound > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-white/[0.07] text-[11px] text-ag-text">
+                  <span className="text-xs text-ag-secondary">
                     {t(locale, 'goalRoundLabel', { round: session.iterationGoal.currentRound })}
                   </span>
                 )}
@@ -482,25 +470,18 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
               </div>
 
               {session.iterationGoal.criteria.length > 0 && (
-                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                  {session.iterationGoal.criteria.map((c, idx) => (
-                    <span
-                      key={idx}
-                      className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] text-[11px] text-ag-secondary"
-                    >
-                      {c}
-                    </span>
-                  ))}
-                </div>
+                <p className="text-xs text-ag-secondary [overflow-wrap:anywhere]">
+                  {session.iterationGoal.criteria.join(' · ')}
+                </p>
               )}
             </div>
 
             {session.iterationGoal.status !== 'ended' && (
-              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+              <div className="flex items-center gap-1 flex-wrap">
                 <button
                   type="button"
                   onClick={openMaskEditorForLatestRound}
-                  className="px-2.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11.5px] text-white flex items-center gap-1.5 transition"
+                  className="ag-toolbar-action"
                 >
                   <Crop className="w-3.5 h-3.5 text-ag-accent" />
                   <span>{t(locale, 'drawMaskScopeBtn')}</span>
@@ -509,7 +490,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                 <button
                   type="button"
                   onClick={() => referenceOriginalImages(session.id)}
-                  className="px-2.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11.5px] text-white flex items-center gap-1.5 transition"
+                  className="ag-toolbar-action"
                 >
                   <ImageIcon className="w-3.5 h-3.5 text-ag-secondary" />
                   <span>{t(locale, 'referenceOriginalBtn')}</span>
@@ -525,7 +506,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                           : 'Please review the previous round result against the Goal criteria, refine the prompt, and generate the next round.'
                       )
                     }
-                    className="px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/12 text-[11.5px] text-white flex items-center gap-1.5 transition"
+                    className="ag-toolbar-action"
                   >
                     <ArrowRight className="w-3.5 h-3.5" />
                     <span>{t(locale, 'continueNextRoundBtn')}</span>
@@ -535,7 +516,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                 <button
                   type="button"
                   onClick={() => void endIterationGoal(session.id)}
-                  className="px-3.5 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[11.5px] hover:bg-white/90 flex items-center gap-1.5 transition"
+                  className="ag-toolbar-action"
                 >
                   <Square className="w-3 h-3 fill-current" />
                   <span>{t(locale, 'endIterationBtn')}</span>
@@ -547,14 +528,12 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       )}
 
       {/* Unified Timeline Stream */}
-      <div className="flex-1 overflow-y-auto px-2.5 sm:px-4 py-3.5 sm:py-5">
+      <div className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-4 sm:py-6">
         <div className="w-full max-w-[980px] mx-auto space-y-5 sm:space-y-6">
           {visibleItems.length === 0 && !activeImageTask && (
             <div className="py-12 sm:py-16 text-center space-y-3 animate-ag-fade-up">
-              <div className="w-11 h-11 mx-auto rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-center text-white/85">
-                <Sparkles className="w-5 h-5" />
-              </div>
-              <h3 className="text-[17px] sm:text-[18px] font-medium text-white">
+              <Sparkles className="size-6 mx-auto text-ag-secondary" aria-hidden="true" />
+              <h3 className="text-lg sm:text-xl font-medium text-ag-text [overflow-wrap:anywhere]">
                 {activeSubAgent ? activeSubAgent.title : session.title}
               </h3>
               <p className="text-[12.5px] sm:text-[13px] text-ag-secondary max-w-[460px] mx-auto leading-relaxed px-2">
@@ -595,9 +574,9 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
           {/* Active Image Generation Progress Card */}
           {activeImageTask && (
-            <div className="rounded-2xl bg-[#111216] border border-ag-accent/35 p-4 space-y-3 animate-ag-fade-up">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-[13px] text-white">
+            <div className="space-y-3 py-2 [overflow-wrap:anywhere]">
+              <div role="status" className="flex flex-wrap gap-2 items-center justify-between">
+                <div className="flex items-center gap-2 text-[13px] text-ag-text">
                   <Sparkles className="w-4 h-4 text-ag-accent animate-pulse" />
                   <span>{activeImageTask.params.model}</span>
                 </div>
@@ -622,15 +601,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                 </span>
               </div>
 
-              {activeImageTask.retryAttempt && (
-                <div className="flex items-center gap-2 text-[12px] text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-lg px-3 py-1.5">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  <span>Auto-retry {activeImageTask.retryAttempt}/5</span>
-                </div>
-              )}
-
               {activeImageTask.partialImagePath ? (
-                <div className="relative rounded-xl overflow-hidden bg-checkerboard border border-white/[0.08] flex justify-center">
+                <div className="relative rounded-md overflow-hidden bg-checkerboard flex justify-center">
                   <img
                     src={window.aritsia.toFileUrl(activeImageTask.partialImagePath)}
                     alt="Partial preview"
@@ -643,9 +615,9 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                   </span>
                 </div>
               ) : (
-                <div className="h-[180px] rounded-xl bg-ag-bg/80 border border-white/[0.07] flex flex-col items-center justify-center gap-2 text-ag-muted">
-                  <div className="w-8 h-8 rounded-full border-2 border-ag-accent/30 border-t-ag-accent animate-spin" />
-                  <span className="text-[12px] max-w-[460px] truncate px-4">
+                <div className="flex items-center gap-2 text-ag-secondary">
+                  <div className="size-4 shrink-0 rounded-full border-2 border-ag-accent/30 border-t-ag-accent animate-spin" />
+                  <span className="text-[13px] line-clamp-3">
                     {activeImageTask.params.prompt}
                   </span>
                 </div>
@@ -654,7 +626,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
           )}
 
           {pendingQueuedCount > 0 && (
-            <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-ag-accent/10 border border-ag-accent/30 text-[12px] text-ag-accent">
+            <div className="flex items-center gap-2 py-2 text-xs text-ag-accent">
               <Clock className="w-3.5 h-3.5 animate-pulse" />
               <span>{t(locale, 'queuedImageHint')}</span>
             </div>
@@ -664,7 +636,6 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         </div>
       </div>
 
-      {/* Bottom Floating Composer */}
       <Composer
         session={session}
         workspaceId={workspace.id}
@@ -692,7 +663,6 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         </div>
       )}
 
-      {/* Clean Single-Layer Selection Context Menu (Item #2 + macOS shortcut hints) */}
       {ctxMenu && (
         <div
           style={{
@@ -752,7 +722,6 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         </div>
       )}
 
-      {/* Mid-Step Mask / Selection Editor Modal (Item #11) */}
       <SelectionEditorModal
         open={Boolean(maskTargetAttachment)}
         attachment={maskTargetAttachment}
@@ -823,7 +792,6 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         }}
       />
 
-      {/* F05: Generation History, A/B Compare & Prompt Template Library */}
       <GenerationHistoryModal
         open={historyModalOpen}
         workspaceId={workspace.id}

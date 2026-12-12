@@ -1,4 +1,5 @@
 import { BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell } from 'electron'
+import { randomUUID } from 'node:crypto'
 import fs from 'fs'
 import path from 'path'
 import type {
@@ -50,23 +51,25 @@ import { officeMaxPages } from '../core/office-tools'
 import { renderPdfOfficeScreenshots } from './pdf-screenshots'
 import { resolveEffectiveImageConfig } from './openai-service'
 import { SubAgentManager } from './subagent-manager'
-import { resolveUserAsk } from './ask-registry'
 import {
   estimateTimelineTokens,
-  runContextCompaction,
+  getActiveContextSlice,
+  isAbortError,
+  isLocalOnlyAttachment,
+  resolveUserAsk,
   shouldAutoCompact
-} from './compaction'
+} from '../core/pure-engine'
+import { runContextCompaction } from '../core/compaction'
+import { insertCompactionCheckpoint } from '@shared/timelineQueue'
 import { fetchVendorLogoPath } from './vendor-logos'
 import {
   checkProviderHealth,
   fetchOpenAIModels,
-  isLocalOnlyAttachment,
   resolveEffectiveTextConfig,
   runImageGenerationWithRetry,
   runTextStreamWithRetry
 } from './openai-service'
 import { executeSafeAgentTool, type AgentToolContext } from './agent-executor'
-import { isAbortError } from './retry'
 import { canFailoverTextTurn } from '../core/text-turn'
 
 const activeAbortControllers = new Map<string, AbortController>()
@@ -613,13 +616,11 @@ export function registerIpcHandlers(
         detail: `${(lastUser?.content || '').slice(0, 8000)}${userAttNote}`.trim()
       })
 
-      // Item #19: Automatic Context Compaction when estimated occupancy >= configured threshold (default 90%)
-      let effectiveHistory = payload.history
-      const contextLimit = getModelContextLimit(payload.model, settings.modelProfiles)
-      const estTokens = estimateTimelineTokens(effectiveHistory)
-      if (shouldAutoCompact(estTokens, contextLimit, settings)) {
-        const cmpStart = Date.now()
-        try {
+      try {
+        let effectiveHistory = payload.history
+        const contextLimit = getModelContextLimit(payload.model, settings.modelProfiles)
+        if (shouldAutoCompact(estimateTimelineTokens(effectiveHistory), contextLimit, settings)) {
+          const cmpStart = Date.now()
           const cmpOutcome = await runContextCompaction({
             endpoint: resolveEffectiveTextConfig(settings, payload.providerId),
             model: payload.model,
@@ -638,11 +639,7 @@ export function registerIpcHandlers(
               content: cmpOutcome.summary,
               compactionSummary: cmpOutcome
             }
-            const splitIdx = effectiveHistory.findIndex((i) => i.id === cmpOutcome.beforeItemId)
-            effectiveHistory =
-              splitIdx >= 0
-                ? [cmpItem, ...effectiveHistory.slice(splitIdx)]
-                : [...effectiveHistory, cmpItem]
+            effectiveHistory = getActiveContextSlice(insertCompactionCheckpoint(effectiveHistory, cmpItem))
 
             emit({
               requestId: payload.requestId,
@@ -670,98 +667,89 @@ export function registerIpcHandlers(
               label: `Compacted (~${cmpOutcome.estimatedSavedTokens} tok saved)`
             })
           }
-        } catch {
-          // Non-fatal: continue with Stage 1 pruning if auto-compaction fails
         }
-      }
 
-      const toolCtx: AgentToolContext = {
-        requestId: payload.requestId,
-        workspaceId: payload.workspaceId,
-        sessionId: payload.sessionId,
-        agentId: activeAgentId,
-        itemId: payload.itemId,
-        controlMode,
-        textProviderId: payload.providerId,
-        textModel: payload.model,
-        imageProviderId: payload.imageProviderId,
-        imageModel: payload.imageModel || settings.defaultImageModel,
-        imageDefaults: payload.imageDefaults || {
-          size: 'auto',
-          quality: 'auto',
-          background: 'auto',
-          n: 1
-        },
-        settings,
-        history: effectiveHistory,
-        officeAttachmentHistory: payload.history,
-        generatedImages: new Map(),
-        primaryPsdPath: payload.primaryPsdPath,
-        currentGoal: payload.activeGoal ?? null,
-        generatedDir,
-        signal: controller.signal,
-        storage,
-        usageStore,
-        python,
-        renderPdfOfficeScreenshots,
-        saveOfficeDocumentToDevice: async (source, name) => {
-          const options = {
-            defaultPath: name,
-            filters: [{ name: 'Office', extensions: [path.extname(name).slice(1)] }]
-          }
-          const window = getMainWindow()
-          const result = window
-            ? await dialog.showSaveDialog(window, options)
-            : await dialog.showSaveDialog(options)
-          if (result.canceled || !result.filePath) return false
-          if (path.extname(result.filePath).toLowerCase() !== path.extname(name).toLowerCase()) {
-            throw new Error('Choose the same file extension as the Office working copy.')
-          }
-          try {
-            fs.copyFileSync(source, result.filePath, fs.constants.COPYFILE_EXCL)
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-              throw new Error('Choose a new filename. The workspace export was kept.')
+        const toolCtx: AgentToolContext = {
+          requestId: payload.requestId,
+          workspaceId: payload.workspaceId,
+          sessionId: payload.sessionId,
+          agentId: activeAgentId,
+          itemId: payload.itemId,
+          controlMode,
+          textProviderId: payload.providerId,
+          textModel: payload.model,
+          imageProviderId: payload.imageProviderId,
+          imageModel: payload.imageModel || settings.defaultImageModel,
+          imageDefaults: payload.imageDefaults || {
+            size: 'auto',
+            quality: 'auto',
+            background: 'auto',
+            n: 1
+          },
+          settings,
+          history: effectiveHistory,
+          officeAttachmentHistory: payload.history,
+          generatedImages: new Map(),
+          primaryPsdPath: payload.primaryPsdPath,
+          currentGoal: payload.activeGoal ?? null,
+          generatedDir,
+          signal: controller.signal,
+          storage,
+          usageStore,
+          python,
+          renderPdfOfficeScreenshots,
+          saveOfficeDocumentToDevice: async (source, name) => {
+            const options = {
+              defaultPath: name,
+              filters: [{ name: 'Office', extensions: [path.extname(name).slice(1)] }]
             }
-            throw error
-          }
-          return true
-        },
-        mcpManager,
-        subAgentManager,
-        notifyUser: (title, body) => notifyUser(title, body, false),
-        onTrace,
-        emitText: emit,
-        auditLog: audit,
-        generatedCountThisTurn: 0,
-        toolCallsThisTurn: 0
-      }
+            const window = getMainWindow()
+            const result = window
+              ? await dialog.showSaveDialog(window, options)
+              : await dialog.showSaveDialog(options)
+            if (result.canceled || !result.filePath) return false
+            if (path.extname(result.filePath).toLowerCase() !== path.extname(name).toLowerCase()) {
+              throw new Error('Choose the same file extension as the Office working copy.')
+            }
+            try {
+              fs.copyFileSync(source, result.filePath, fs.constants.COPYFILE_EXCL)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+                throw new Error('Choose a new filename. The workspace export was kept.')
+              }
+              throw error
+            }
+            return true
+          },
+          mcpManager,
+          subAgentManager,
+          notifyUser: (title, body) => notifyUser(title, body, false),
+          onTrace,
+          emitText: emit,
+          auditLog: audit,
+          generatedCountThisTurn: 0,
+          toolCallsThisTurn: 0
+        }
 
-      // F13: Compose workspace-level instructions (systemPrompt + artStyleGuide + glossary)
-      const wsPromptParts = [
-        ws?.systemPrompt?.trim(),
-        ws?.artStyleGuide?.trim() ? `Workspace Art Style Guide:\n${ws.artStyleGuide.trim()}` : '',
-        ws?.glossary?.trim() ? `Workspace Glossary:\n${ws.glossary.trim()}` : ''
-      ].filter(Boolean)
-      const wsSystemPrompt = wsPromptParts.length > 0 ? wsPromptParts.join('\n\n') : undefined
+        // F13: Compose workspace-level instructions (systemPrompt + artStyleGuide + glossary)
+        const wsPromptParts = [
+          ws?.systemPrompt?.trim(),
+          ws?.artStyleGuide?.trim() ? `Workspace Art Style Guide:\n${ws.artStyleGuide.trim()}` : '',
+          ws?.glossary?.trim() ? `Workspace Glossary:\n${ws.glossary.trim()}` : ''
+        ].filter(Boolean)
+        const wsSystemPrompt = wsPromptParts.length > 0 ? wsPromptParts.join('\n\n') : undefined
 
-      // S13: Record Network Privacy Audit entry (verifying raw PSD is never uploaded)
-      const textCfg = resolveEffectiveTextConfig(settings, payload.providerId)
-      const lastUserForAudit = [...effectiveHistory].reverse().find((it) => it.role === 'user')
-      const sentAttKinds = (lastUserForAudit?.attachments || [])
-        .filter((a) => !isLocalOnlyAttachment(a))
-        .map((a) => a.kind)
-      const textProviderName =
-        (settings.providers || []).find((p) => p.id === (payload.providerId || settings.defaultTextProviderId))?.name ||
-        'Default'
-      let textHost = 'api.openai.com'
-      try {
-        textHost = new URL(textCfg.baseUrl).host
-      } catch {
-        // fallback
-      }
+        // S13: Record Network Privacy Audit entry (verifying raw PSD is never uploaded)
+        const textCfg = resolveEffectiveTextConfig(settings, payload.providerId)
+        const lastUserForAudit = [...effectiveHistory].reverse().find((it) => it.role === 'user')
+        const sentAttKinds = (lastUserForAudit?.attachments || [])
+          .filter((a) => !isLocalOnlyAttachment(a))
+          .map((a) => a.kind)
+        const textProviderName =
+          (settings.providers || []).find((p) => p.id === (payload.providerId || settings.defaultTextProviderId))?.name ||
+          'Default'
+        const textHost = new URL(textCfg.baseUrl).host
 
-      try {
         const executeTextAttempt = (provId: string | undefined, mdl: string) =>
           runTextStreamWithRetry({
             requestId: payload.requestId,
@@ -881,7 +869,7 @@ export function registerIpcHandlers(
 
         return { ok: true, outcome }
       } catch (err) {
-        const aborted = isAbortError(err)
+        const aborted = controller.signal.aborted || isAbortError(err)
         const errMsg = err instanceof Error ? err.message : String(err)
         const partialUsage = (err as Error & { partialUsage?: import('@shared/types').TokenUsageInfo })
           ?.partialUsage
@@ -1641,21 +1629,24 @@ export function registerIpcHandlers(
 
       fs.mkdirSync(path.dirname(saveRes.filePath), { recursive: true })
       if (settings.embedAiProvenanceMetadata || settings.watermarkExportedImages) {
+        const stagedPath = path.join(path.dirname(saveRes.filePath), `.aritsia-${randomUUID()}.png`)
         try {
           await python.call('apply_ai_provenance_png', {
             source_path: payload.imagePath,
-            output_path: saveRes.filePath,
+            output_path: stagedPath,
+            embed_metadata: Boolean(settings.embedAiProvenanceMetadata),
             model: payload.model || 'AI',
             prompt_summary: (payload.prompt || '').slice(0, 240),
             add_watermark: Boolean(settings.watermarkExportedImages),
             watermark_text: 'AI Generated · Aritsia'
           })
-          return { canceled: false, outputPath: saveRes.filePath }
-        } catch {
-          // Fallback to direct copy
+          fs.renameSync(stagedPath, saveRes.filePath)
+        } finally {
+          fs.rmSync(stagedPath, { force: true })
         }
+      } else {
+        fs.copyFileSync(payload.imagePath, saveRes.filePath)
       }
-      fs.copyFileSync(payload.imagePath, saveRes.filePath)
       return { canceled: false, outputPath: saveRes.filePath }
     }
   )

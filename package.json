@@ -14,7 +14,6 @@
     "prepare:python": "powershell -ExecutionPolicy Bypass -File scripts/prepare-python.ps1",
     "prepare:python:mac": "bash scripts/prepare-python-mac.sh",
     "prepare:python:linux": "bash scripts/prepare-python-linux.sh",
-    "prepare:fonts": "powershell -ExecutionPolicy Bypass -File scripts/fetch-fonts.ps1",
     "build:win": "pnpm run build && electron-builder --win --x64 --publish never",
     "build:mac": "pnpm run build && electron-builder --mac --arm64 --publish never",
     "build:mac:zip": "pnpm run build && electron-builder --mac zip --arm64 --publish never",
@@ -40,8 +39,6 @@
     "zustand": "^5.0.5"
   },
   "devDependencies": {
-    "@types/dompurify": "^3.2.0",
-    "@types/katex": "^0.16.8",
     "@types/node": "^22.15.3",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",

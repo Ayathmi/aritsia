@@ -52,7 +52,6 @@ html.light {
   /* Light Mode Shadows */
   --ag-shadow-glow: 0 0 28px rgba(37, 99, 235, 0.18);
   --ag-shadow-panel: 0 18px 44px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
-  --ag-shadow-composer: 0 8px 28px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(37, 99, 235, 0.06);
 
   color-scheme: light;
   accent-color: #2563eb;
@@ -221,12 +220,6 @@ html.light .bg-\[\#18181d\] {
 
 html.light .hover\:bg-\[\#1e202b\]:hover {
   background-color: rgb(var(--ag-hover-rgb)) !important;
-}
-
-/* User chat bubble stands out softly in cool accent tint */
-html.light .bg-\[\#18181f\] {
-  background-color: #eff5ff !important;
-  border-color: rgba(37, 99, 235, 0.18) !important;
 }
 
 /* ==========================================================================
@@ -514,11 +507,6 @@ html.light textarea:focus {
   border-color: rgba(37, 99, 235, 0.55);
 }
 
-html.light .shadow-composer:focus-within {
-  border-color: rgba(37, 99, 235, 0.45) !important;
-  box-shadow: 0 8px 28px rgba(37, 99, 235, 0.1), 0 0 0 3px rgba(37, 99, 235, 0.09) !important;
-}
-
 html.light ::-webkit-scrollbar-thumb {
   background: rgba(15, 23, 42, 0.18);
 }
@@ -534,118 +522,6 @@ html.light .bg-checkerboard {
     linear-gradient(-45deg, rgba(15, 23, 42, 0.06) 25%, transparent 25%),
     linear-gradient(45deg, transparent 75%, rgba(15, 23, 42, 0.06) 75%),
     linear-gradient(-45deg, transparent 75%, rgba(15, 23, 42, 0.06) 75%);
-}
-
-html.light .ag-markdown {
-  color: #1e293b;
-}
-
-html.light .ag-markdown h1,
-html.light .ag-markdown h2,
-html.light .ag-markdown h3,
-html.light .ag-markdown h4,
-html.light .ag-markdown h5,
-html.light .ag-markdown h6,
-html.light .ag-markdown strong {
-  color: #0f172a;
-}
-
-html.light .ag-markdown h1 {
-  border-bottom-color: rgba(15, 23, 42, 0.1);
-}
-
-html.light .ag-markdown hr {
-  border-top-color: rgba(15, 23, 42, 0.12);
-}
-
-html.light .ag-markdown a {
-  color: #2563eb;
-}
-
-html.light .ag-markdown a:hover {
-  color: #1d4ed8;
-}
-
-html.light .ag-markdown kbd {
-  background: #f1f5f9;
-  border-color: #cbd5e1;
-  color: #0f172a;
-}
-
-html.light .ag-markdown code {
-  background: rgba(37, 99, 235, 0.08);
-  border-color: rgba(37, 99, 235, 0.16);
-  color: #1d4ed8;
-}
-
-html.light .ag-markdown .ag-code-block {
-  background: #f8fafc;
-  border-color: rgba(15, 23, 42, 0.12);
-}
-
-html.light .ag-markdown .ag-code-header {
-  background: #eef2f7;
-  border-bottom-color: rgba(15, 23, 42, 0.09);
-}
-
-html.light .ag-markdown .ag-code-lang {
-  color: #475569;
-}
-
-html.light .ag-markdown .ag-code-copy {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.14);
-  color: #334155;
-}
-
-html.light .ag-markdown .ag-code-copy:hover {
-  background: rgba(37, 99, 235, 0.1);
-  border-color: rgba(37, 99, 235, 0.3);
-  color: #1d4ed8;
-}
-
-html.light .ag-markdown .ag-code-copy.is-copied {
-  color: #15803d;
-  border-color: rgba(22, 163, 74, 0.35);
-}
-
-html.light .ag-markdown pre {
-  background: #f8fafc;
-  border-color: rgba(15, 23, 42, 0.1);
-}
-
-html.light .ag-markdown pre code {
-  color: #0f172a;
-}
-
-html.light .ag-markdown .ag-table-wrap {
-  border-color: rgba(15, 23, 42, 0.12);
-}
-
-html.light .ag-markdown th,
-html.light .ag-markdown td {
-  border-color: rgba(15, 23, 42, 0.1);
-}
-
-html.light .ag-markdown thead th {
-  background: #f1f5f9;
-  color: #0f172a;
-}
-
-html.light .ag-markdown tbody tr:nth-child(even) {
-  background: #f8fafc;
-}
-
-html.light .ag-markdown-reasoning {
-  color: #475569;
-}
-
-html.light .ag-markdown-reasoning h1,
-html.light .ag-markdown-reasoning h2,
-html.light .ag-markdown-reasoning h3,
-html.light .ag-markdown-reasoning h4,
-html.light .ag-markdown-reasoning strong {
-  color: #1e293b;
 }
 
 /* Light Mode Highlight.js Syntax Token Colors */
@@ -679,14 +555,6 @@ html.light .hljs-attribute,
 html.light .hljs-variable,
 html.light .hljs-property {
   color: #0369a1;
-}
-
-html.light .ag-markdown blockquote {
-  border-left: 3px solid #2563eb;
-  background: rgba(37, 99, 235, 0.045);
-  padding: 0.4rem 0.85rem;
-  border-radius: 0 8px 8px 0;
-  color: #475569;
 }
 
 /* High-fidelity Office document paper shadows in Light Mode */

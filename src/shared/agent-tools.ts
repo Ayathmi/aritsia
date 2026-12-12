@@ -14,6 +14,17 @@ export interface ToolSchemaSpec {
   parameters: Record<string, unknown>
 }
 
+export function parseToolArguments(raw: string): Record<string, unknown> | null {
+  if (!raw.trim()) return {}
+  try {
+    const args: unknown = JSON.parse(raw)
+    if (args === null || typeof args !== 'object' || Array.isArray(args)) return null
+    return args as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
 const OFFICE_DOCUMENT_REFERENCE = {
   attachment_id: { type: 'string', description: 'Exact Office attachment ID from a user message.' },
   working_copy_id: { type: 'string', description: 'ID returned by copy_office_document.' },
@@ -186,7 +197,7 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
       properties: {
         working_copy_id: OFFICE_DOCUMENT_REFERENCE.working_copy_id,
         output_name: { type: 'string', description: 'Output filename only. The original format is kept.' },
-        save_to_device: { type: 'boolean', description: 'Also ask the user to choose a system save location. Defaults to true on Android.' }
+        save_to_device: { type: 'boolean', description: 'Open the system Save As dialog when requested. Defaults to true only on Android outside Auto Generate mode.' }
       },
       required: ['working_copy_id'],
       additionalProperties: false
@@ -653,6 +664,14 @@ export const OFFICE_WRITE_TOOLS = [
 ] as const
 const OFFICE_TOOL_NAMES = new Set<string>([...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS])
 
+export function isOfficeAgentTool(toolName: string): boolean {
+  return OFFICE_TOOL_NAMES.has(toolName)
+}
+
+export function isOfficeWriteTool(toolName: string): boolean {
+  return OFFICE_WRITE_TOOLS.some((name) => name === toolName)
+}
+
 interface AgentToolOptions {
   enableAdobeTools?: boolean
   enableOfficeTools?: boolean
@@ -727,7 +746,7 @@ export function getResponsesApiTools(
       description: spec.description,
       parameters: spec.parameters,
       // These tools accept format-specific fields and alternative references.
-      ...(OFFICE_TOOL_NAMES.has(name) ? { strict: false } : {})
+      ...(isOfficeAgentTool(name) ? { strict: false } : {})
     }
   })
 
@@ -773,7 +792,8 @@ When you have crafted a ready-to-use image prompt, call "prepare_image_prompt" w
 
     case 'auto_generate':
       return `Control Mode: Auto Generate. Use available inspection and automation tools or "generate_image" (which automatically saves merged PSD copies when a source PSD is linked).
-When asked to create, edit, or draw artwork, directly execute the appropriate tools without asking the user to copy-paste prompts manually.`
+When asked to create, edit, or draw artwork, directly execute the appropriate tools without asking the user to copy-paste prompts manually.
+For requested Office and PDF tasks, run available built-in Office tools directly without asking for approval. Export to the workspace. Set save_to_device to true only when the user requests a separate system Save As dialog.`
 
     case 'accelerate': {
       const goalContext =

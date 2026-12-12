@@ -167,7 +167,7 @@ export const WorkspaceModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/72 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[580px] max-h-[88vh] overflow-y-auto rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel p-5 animate-ag-fade-up">
+      <div className="w-full max-w-[580px] max-h-[88vh] overflow-y-auto rounded-xl bg-ag-elevated border border-ag-border shadow-panel p-5 animate-ag-fade-up">
         <div className="flex items-center justify-between mb-5">
           <h3 className="text-[17px] font-medium text-white">
             {editing ? t(locale, 'editWorkspaceTitle') : t(locale, 'createWorkspaceTitle')}
@@ -190,7 +190,7 @@ export const WorkspaceModal: React.FC = () => {
               {folders.length > 0 && (
                 <button
                   onClick={handleAddFolders}
-                  className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/10 text-[12px] text-white flex items-center gap-1.5 transition"
+                  className="ag-toolbar-action"
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
                   <span>{t(locale, 'workspaceAddFolders')}</span>
@@ -211,7 +211,7 @@ export const WorkspaceModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleQuickAndroidFolder}
-                    className="w-full py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 text-[12.5px] text-white/90 transition"
+                    className="ag-toolbar-action w-full"
                   >
                     {locale === 'zh_CN'
                       ? '直接创建应用内工作区目录（推荐，无需授权系统目录）'
@@ -220,37 +220,32 @@ export const WorkspaceModal: React.FC = () => {
                 )}
               </div>
             ) : (
-              <div className="space-y-1.5 max-h-[210px] overflow-y-auto pr-1">
+              <div className="divide-y divide-ag-border max-h-[min(210px,35dvh)] overflow-y-auto">
                 {folders.map((folder) => {
                   const isPrimary = folder === primaryFolder
                   return (
                     <div
                       key={folder}
-                      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-[12.5px] ${
-                        isPrimary
-                          ? 'bg-white/[0.08] border-white/20 text-white'
-                          : 'bg-ag-bg/70 border-ag-border text-ag-secondary'
-                      }`}
+                      className="flex items-center justify-between gap-2 py-2.5 text-[13px] [overflow-wrap:anywhere]"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="font-medium truncate flex items-center gap-1.5">
+                        <div className="font-medium flex flex-wrap items-center gap-1.5">
                           <span>{folderBaseName(folder)}</span>
                           {isPrimary && (
-                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-white/15 text-white/90">
+                            <span className="text-xs text-ag-accent">
                               {t(locale, 'workspacePrimaryBadge')}
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-ag-muted truncate">{folder}</div>
+                        <div className="text-xs text-ag-secondary select-text">{folder}</div>
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {/* Item #17: Clear labeled "设置主文件夹" button instead of star icon */}
                         {!isPrimary && (
                           <button
                             type="button"
                             onClick={() => handleSelectPrimary(folder)}
-                            className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11.5px] text-ag-text transition"
+                            className="ag-toolbar-action"
                           >
                             {t(locale, 'workspaceSetPrimary')}
                           </button>
@@ -281,7 +276,7 @@ export const WorkspaceModal: React.FC = () => {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={detectedPrimaryName || t(locale, 'workspaceNamePlaceholder')}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-ag-bg border border-ag-border text-[13.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-white/30"
+              className="w-full px-3.5 py-2.5 rounded-md bg-ag-bg border border-ag-border text-[13.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
             />
           </div>
 
@@ -302,7 +297,7 @@ export const WorkspaceModal: React.FC = () => {
             </button>
 
             {showPresets && (
-              <div className="mt-3 space-y-3 p-3.5 rounded-xl bg-ag-bg/75 border border-ag-border">
+              <div className="mt-3 space-y-3 pt-3 border-t border-ag-border">
                 <div>
                   <label className="block text-[11.5px] text-ag-secondary mb-1">
                     {locale === 'zh_CN' ? '项目系统指令 (System Prompt)' : 'Workspace System Prompt'}

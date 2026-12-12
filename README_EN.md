@@ -1,4 +1,4 @@
-# Aritsia
+# ![Aritsia — Inspired there, boost Anywhere](docs/assets/aritsia-header.png)
 
 [简体中文](README.md) · **English** · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
@@ -21,34 +21,41 @@ It lets artists pair any text/vision reasoning provider with any image generatio
 | Visual Revision Annotation (`Circle/Box` Feedback + Auto Mask) | ✅ | ✅ | ✅ | ✅ |
 | Generation History, A/B Split-Slider Compare & Prompt Template Library | ✅ | ✅ | ✅ | ✅ |
 | Batch Art Pipeline & Structured Archive (`{project}/{role}/{size}/{version}`) | ✅ | ✅ | ✅ | — |
-| Read-Only Office & PDF Studio (`DOCX`, `XLSX`, `PPTX`, `PDF`, Range Injection) | ✅ | ✅ | ✅ | ✅ |
+| Workflow Node Editor | ✅ | ✅ | ✅ | Tablets only |
+| Office & PDF Preview, Range Citations and Agent Edits on Workspace Copies | ✅ | ✅ | ✅ | ✅ |
 | Hierarchical SubAgents, Trajectory Trace & Redacted Trace Export (`JSON`/`HTML`) | ✅ | ✅ | ✅ | ✅ |
-| MCP Servers (`.mcpb` Pre-Import Inspection, Trust Levels) & Adobe Bridge | ✅ | ✅ | ✅ | — (Desktop Only) |
+| External MCP Servers (`.mcpb` Pre-Import Inspection, Trust Levels) | ✅ | ✅ | ✅ | — |
+| Photoshop / Illustrator Automation | ✅ | ✅ | — | — |
 | OS Keystore Encryption & Tamper-Evident Audit Log | ✅ (DPAPI) | ✅ (Keychain) | ✅ (libsecret) | ✅ (Android Keystore) |
 
 ---
 
 ## Installation & Verification
 
-Download official packages from [GitHub Releases](https://github.com/Ayathmi/aritsia/releases) and verify checksums against `SHA256SUMS.txt`:
+Download your installer and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/Ayathmi/aritsia/releases). Match the filename and SHA-256 digest before installing.
 
-- **Windows (x64)**: Run `Aritsia-<version>-win-x64.exe` (supports silent install via `/S`).
-- **macOS (Apple Silicon)**: Open `.dmg` and drag `Aritsia.app` into `/Applications`. For unsigned builds, run `xattr -cr /Applications/Aritsia.app` once.
-- **Linux (x64)**: Use `.AppImage`, `.deb`, or `.tar.gz`.
-- **Android (10+ / API 29+)**: Install `Aritsia-<version>-android-arm64.apk`.
+- **Windows (x64)** — Run `Aritsia-Setup-<version>-x64.exe`.
+- **macOS (Apple Silicon)** — Open the `.dmg` and drag `Aritsia.app` into Applications.
+- **Linux (x64)** — Choose `.AppImage`, `.deb`, or `.tar.gz`.
+- **Android (10+ / ARM64)** — Install `Aritsia-<version>-android-arm64.apk`.
+
+On first launch, configure your text and image models, then create a workspace. The two models can share an API key or use separate providers.
 
 ---
 
 ## Core Highlights
 
-- **Precision PSD / PSB Art Pipeline**: Raw `.psd` / `.psb` files stay strictly local (never uploaded). Inspect ICC color profiles, lazily preview layers, extract styled/raw layers into OS cache, and merge AI results back into specific layer groups, above/below/replacing anchor layers, with blend modes, clipping masks, lock detection, and automatic timestamped backups.
-- **Inpaint, Outpaint & Visual Annotation Loop**: Draw selections with brush stabilizer, edge feathering, expand/contract, or switch to **Outpaint** canvas padding; circle revision areas directly on generated images to synthesize numbered feedback prompts + inpaint masks.
-- **Multimodal Office & Native PDF Studio**: Read-only high-fidelity preview for `.docx`, `.xlsx`, `.pptx` (with speaker notes), and `.pdf` (via bundled `pdfjs-dist`), plus Markdown/CSV/JSON export and selective range injection with verifiable citation anchors (`[doc:file#p1-p5]`, `[sheet:Tab!A1:H25]`).
-- **Security-First Agent Architecture**: 5-tier permission modes (`Read Only` -> `Fill Prompt` -> `Auto Generate` -> `Accelerate` -> `Unrestricted` with restart auto-downgrade), OS keystore encryption, Prompt Injection boundary tainting, `.mcpb` pre-import SHA-256 inspection, two-phase staged workspace writes, and SHA-256 hash-chained audit logs.
+- **PSD / PSB production** — Inspect color profiles and preview or extract layers locally. On desktop, place results inside a layer group or above, below, or in place of a reference layer. Use blend modes, clipping masks and timestamped backups.
+- **Inpainting, outpainting and revision notes** — Stabilize the brush, feather a selection or extend the canvas. Mark changes directly on generated images to create numbered feedback and a mask for the next pass.
+- **Office and PDF** — Preview DOCX, XLSX, PPTX and PDF files, then cite a page range or spreadsheet selection in chat. Enable **Built-in Office tools** in **Settings → MCP Tools**. The agent copies attachments to the workspace before editing. In **Auto Generate**, it can create, copy, edit and export documents without requesting approval at each step.
+- **Generated images in documents** — Try “Copy the second character illustration to the workspace, insert it on slide 3 of the character brief and export a new PPTX.” The agent can also insert images into Word documents or keep editing the images.
+- **Permissions and activity** — Choose Read Only, Fill Prompt, Auto Generate, Accelerate or Unrestricted. Follow subagent activity, inspect tool calls and export redacted traces. Aritsia protects API keys with the system keystore.
 
 ---
 
 ## Development
+
+Install Node.js 22 and pnpm. The example below uses Windows. On macOS or Linux, use `pnpm run prepare:python:mac` or `pnpm run prepare:python:linux` to prepare the runtime.
 
 ```bash
 pnpm install
@@ -58,4 +65,4 @@ pnpm test
 pnpm run dev
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for architecture and security standards.
+Licensed under [MIT](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for architecture and security standards.

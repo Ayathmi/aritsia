@@ -55,21 +55,21 @@ const WORLD_PAD_RIGHT = 300
 const WORLD_PAD_TOP = 96
 const WORLD_PAD_BOTTOM = 180
 
-const SPAN_COLORS: Record<TraceSpanPhase, { fill: string; stroke: string }> = {
-  thinking: { fill: 'var(--ag-plot-purple)', stroke: 'var(--ag-plot-purple)' },
-  tool: { fill: 'var(--ag-plot-amber)', stroke: 'var(--ag-plot-amber)' },
-  output: { fill: 'var(--ag-plot-blue)', stroke: 'var(--ag-plot-blue)' },
-  compacting: { fill: 'var(--ag-plot-green)', stroke: 'var(--ag-plot-green)' }
+const SPAN_COLORS: Record<TraceSpanPhase, string> = {
+  thinking: 'var(--ag-plot-purple)',
+  tool: 'var(--ag-plot-amber)',
+  output: 'var(--ag-plot-blue)',
+  compacting: 'var(--ag-plot-green)'
 }
 
-const POINT_COLORS: Record<TracePointKind, { fill: string; ring: string }> = {
-  user_input: { fill: 'var(--ag-plot-teal)', ring: 'var(--ag-plot-teal)' },
-  context_inject: { fill: 'var(--ag-plot-pink)', ring: 'var(--ag-plot-pink)' },
-  ask_prompt: { fill: 'var(--ag-plot-amber)', ring: 'var(--ag-plot-amber)' },
-  ask_reply: { fill: 'var(--ag-plot-pink)', ring: 'var(--ag-plot-pink)' },
-  agent_start: { fill: 'var(--ag-plot-green)', ring: 'var(--ag-plot-green)' },
-  agent_stop: { fill: 'var(--ag-plot-red)', ring: 'var(--ag-plot-red)' },
-  error: { fill: 'var(--ag-plot-red)', ring: 'var(--ag-plot-red)' }
+const POINT_COLORS: Record<TracePointKind, string> = {
+  user_input: 'var(--ag-plot-teal)',
+  context_inject: 'var(--ag-plot-pink)',
+  ask_prompt: 'var(--ag-plot-amber)',
+  ask_reply: 'var(--ag-plot-pink)',
+  agent_start: 'var(--ag-plot-green)',
+  agent_stop: 'var(--ag-plot-red)',
+  error: 'var(--ag-plot-red)'
 }
 
 const EDGE_COLORS: Record<TraceEdgeKind, { stroke: string; dash?: string }> = {
@@ -126,13 +126,10 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
     const next = !showCheckpoints
     setShowCheckpoints(next)
     if (next && window.aritsia.checkpoint) {
-      const list = await window.aritsia.checkpoint.list(session.id)
-      setCheckpoints(list || [])
+      setCheckpoints(await window.aritsia.checkpoint.list(session.id))
     }
   }
-  const [isCompactScreen, setIsCompactScreen] = useState(
-    typeof window !== 'undefined' ? window.innerWidth < 640 : false
-  )
+  const [isCompactScreen, setIsCompactScreen] = useState(() => window.innerWidth < 640)
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
   const [hoveredEventId, setHoveredEventId] = useState<string | null>(null)
   const [isPanning, setIsPanning] = useState(false)
@@ -247,7 +244,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
     return { spanEvents: spans, pointEvents: points, edgeEvents: edges }
   }, [events])
 
-  // Active-only time projection: directly omits periods with no output, no thinking, and no tool/command calls (Item #11)
+  // Omit idle periods from the timeline.
   const projection = useMemo(
     () =>
       buildTraceTimeProjection(events, {
@@ -500,7 +497,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
     panStartRef.current = null
   }
 
-  // Selected event + fallback lookup against lane TimelineItems for legacy traces without embedded detail
+  // Older trace events store command output and thinking in timeline items.
   const selectedEvent = useMemo(
     () => events.find((e) => e.id === selectedEventId) || null,
     [events, selectedEventId]
@@ -517,7 +514,6 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
       let previewImages = selectedEvent.previewImages
       let detailText = selectedEvent.detail || ''
 
-      // Fallback enrichment from persisted session items if older trace event lacked structured fields
       const lane = laneById.get(selectedEvent.agentId)
       if (lane && selectedEvent.phase === 'tool' && (!rawCommand || !outputLog)) {
         let bestTc: ToolCallRecord | null = null
@@ -596,807 +592,715 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
     setTimeout(() => setCopiedInspector(false), 1600)
   }
 
+  const isZh = locale === 'zh_CN'
+  const traceEventProps = (event: TraceEvent) => ({
+    'data-trace-interactive': true,
+    'aria-label': event.label,
+    'aria-pressed': selectedEventId === event.id,
+    role: 'button',
+    tabIndex: 0,
+    className: 'cursor-pointer focus-visible:outline-ag-accent',
+    onClick: (e: React.MouseEvent<SVGGElement>) => {
+      e.stopPropagation()
+      setSelectedEventId(event.id)
+    },
+    onKeyDown: (e: React.KeyboardEvent<SVGGElement>) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        setSelectedEventId(event.id)
+      }
+    },
+    onMouseEnter: () => setHoveredEventId(event.id),
+    onMouseLeave: () => setHoveredEventId(null)
+  })
+
   return (
-    <div className="flex-1 flex flex-col min-w-0 min-h-0 w-full bg-ag-sidebar p-2 pt-0.5 select-none overflow-hidden">
-      {/* Outer Concentric Rounded Frame strictly bounded inside window */}
-      <div className="flex-1 flex flex-col min-w-0 min-h-0 w-full rounded-[16px] bg-ag-bg border border-white/[0.08] overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-        {/* Strict 3-Zone Non-Crowding Top Bar */}
-        <header className="px-3 sm:px-5 py-2 sm:py-3 border-b border-white/[0.07] bg-[#111216]/90 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 sm:gap-3 shrink-0">
-          {/* Left Zone */}
-          <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-ag-bg text-ag-text select-none">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 sm:px-5">
+        <div className="flex min-w-0 flex-1 basis-52 items-center gap-2">
+          <button type="button" onClick={closeTraceView} className="ag-toolbar-action shrink-0" title={t(locale, 'settingsBack')}>
+            <ArrowLeft className="h-4 w-4" />
+            <span className="hidden lg:inline">{t(locale, 'settingsBack')}</span>
+          </button>
+          <div className="min-w-0">
+            <h1 className="truncate text-[15px] font-semibold">{t(locale, 'traceTitle')}</h1>
+            <p className="truncate text-xs text-ag-secondary" title={session.title}>{session.title}</p>
+          </div>
+        </div>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1">
+          <div className="flex items-center tabular-nums">
             <button
               type="button"
-              onClick={closeTraceView}
-              className="h-8 px-2.5 sm:px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[12px] sm:text-[12.5px] text-white flex items-center gap-1.5 transition shrink-0 whitespace-nowrap"
+              onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
+              className="ag-toolbar-action"
+              disabled={zoom <= 0.25}
+              title={isZh ? '缩小' : 'Zoom Out'}
             >
-              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-              <span>{t(locale, 'settingsBack')}</span>
+              <ZoomOut className="h-4 w-4" />
             </button>
-            <Activity className="w-4 h-4 shrink-0 text-ag-secondary hidden sm:block" />
-            <h1 className="text-[13.5px] sm:text-[14.5px] font-semibold text-white shrink-0 whitespace-nowrap">
-              {t(locale, 'traceTitle')}
-            </h1>
-          </div>
-
-          {/* Center Zone */}
-          <div className="min-w-0 px-1">
-            <div className="text-[11.5px] sm:text-[12px] text-ag-muted truncate" title={session.title}>
-              {session.title}
-            </div>
-          </div>
-
-          {/* Right Zone: Zoom Controls & Reset Camera */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 whitespace-nowrap">
-            <div className="flex items-center gap-0.5 sm:gap-1 p-0.5 sm:p-1 rounded-xl bg-[#16171d] border border-white/[0.08] shrink-0">
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
-                className="p-1 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.08] transition"
-                title="Zoom Out"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-              <span className="w-9 sm:w-11 text-center text-[11px] sm:text-[11.5px] tabular-nums text-white">
-                {Math.round(zoom * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
-                className="p-1 rounded-lg text-ag-secondary hover:text-white hover:bg-white/[0.08] transition"
-                title="Zoom In"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
+            <span className="w-10 text-center text-xs">{Math.round(zoom * 100)}%</span>
             <button
               type="button"
-              onClick={() => void handleToggleCheckpoints()}
-              className={`h-8 px-2 sm:px-2.5 rounded-xl border text-[11.5px] flex items-center gap-1 transition shrink-0 whitespace-nowrap ${
-                showCheckpoints
-                  ? 'bg-ag-accent/20 border-ag-accent/40 text-ag-accent'
-                  : 'bg-[#16171d] hover:bg-white/[0.1] border-white/[0.08] text-ag-secondary hover:text-white'
-              }`}
-              title={locale === 'zh_CN' ? '查看执行检查点' : 'Execution Checkpoints'}
+              onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
+              className="ag-toolbar-action"
+              disabled={zoom >= 4}
+              title={isZh ? '放大' : 'Zoom In'}
             >
-              <BookmarkCheck className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">{locale === 'zh_CN' ? '检查点' : 'Checkpoints'}</span>
+              <ZoomIn className="h-4 w-4" />
             </button>
-
-            {window.aritsia.checkpoint && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void handleExportTrace('json')}
-                  className="h-8 px-2 rounded-xl bg-[#16171d] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-ag-secondary hover:text-white flex items-center gap-1 transition shrink-0"
-                  title={locale === 'zh_CN' ? '导出脱敏 JSON 轨迹' : 'Export Redacted Trace JSON'}
-                >
-                  <Download className="w-3 h-3" />
-                  <span>JSON</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleExportTrace('html')}
-                  className="h-8 px-2 rounded-xl bg-[#16171d] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-ag-secondary hover:text-white flex items-center gap-1 transition shrink-0"
-                  title={locale === 'zh_CN' ? '导出独立 HTML 轨迹报告' : 'Export Standalone HTML Report'}
-                >
-                  <Download className="w-3 h-3" />
-                  <span>HTML</span>
-                </button>
-              </>
-            )}
-
             <button
               type="button"
               onClick={() => resetCamera(true)}
-              className="h-8 px-2 sm:px-2.5 rounded-xl bg-[#16171d] hover:bg-white/[0.1] border border-white/[0.08] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1.5 transition shrink-0 whitespace-nowrap"
+              className="ag-toolbar-action"
               title={t(locale, 'traceResetCamera')}
             >
-              <LocateFixed className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">{t(locale, 'traceResetCamera')}</span>
+              <LocateFixed className="h-4 w-4" />
+              <span className="hidden lg:inline">{t(locale, 'traceResetCamera')}</span>
             </button>
           </div>
-        </header>
-
-        {/* Legend Strip */}
-        <div className="px-3 sm:px-5 py-1.5 sm:py-2 border-b border-white/[0.06] bg-[#0e0f13] flex items-center gap-2.5 sm:gap-4 flex-wrap text-[10.5px] sm:text-[11.5px] text-ag-secondary shrink-0">
-          <span className="inline-flex items-center gap-1.5">
-            <svg width="12" height="16" viewBox="0 0 12 16" className="shrink-0">
-              <line x1="6" y1="8" x2="6" y2="14" stroke="var(--ag-plot-teal)" strokeWidth="1.6" />
-              <circle cx="6" cy="5" r="3.4" fill="var(--ag-plot-teal)" />
-              <circle cx="6" cy="14" r="1.4" fill="var(--ag-plot-teal)" />
-            </svg>
-            <span>{t(locale, 'traceLegendUser')}</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-[var(--ag-plot-pink)]" />
-            <span>{t(locale, 'traceLegendComm')}</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-2 rounded-[2px] bg-[var(--ag-plot-purple)]" />
-            <span>{t(locale, 'traceLegendThinking')}</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-2 rounded-[2px] bg-[var(--ag-plot-amber)]" />
-            <span>{t(locale, 'traceLegendTool')}</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-2 rounded-[2px] bg-[var(--ag-plot-blue)]" />
-            <span>{t(locale, 'traceLegendOutput')}</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-2 rounded-[2px] bg-[var(--ag-plot-green)]" />
-            <span>{t(locale, 'traceLegendCompact')}</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <svg width="24" height="12" viewBox="0 0 24 12" className="shrink-0">
-              <path
-                d="M 2 2 C 11 2, 13 10, 22 10"
-                fill="none"
-                stroke="var(--ag-plot-blue)"
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-            </svg>
-            <span>{t(locale, 'traceLegendEdge')}</span>
-          </span>
-        </div>
-
-        {/* F16: Collapsible Execution Checkpoints Panel */}
-        {showCheckpoints && (
-          <div className="px-4 py-2.5 border-b border-white/[0.07] bg-[#12131a] max-h-[160px] overflow-y-auto shrink-0 space-y-1.5">
-            <div className="text-[11.5px] font-medium text-white flex items-center justify-between">
-              <span>
-                {locale === 'zh_CN'
-                  ? `会话执行检查点 (${checkpoints.length})`
-                  : `Session Execution Checkpoints (${checkpoints.length})`}
-              </span>
+          {window.aritsia.checkpoint && (
+            <div className="flex items-center gap-x-1">
               <button
                 type="button"
-                onClick={() => setShowCheckpoints(false)}
-                className="text-ag-muted hover:text-white"
+                onClick={() => void handleToggleCheckpoints()}
+                aria-expanded={showCheckpoints}
+                className="ag-toolbar-action"
+                title={isZh ? '检查点' : 'Checkpoints'}
               >
-                <X className="w-3.5 h-3.5" />
+                <BookmarkCheck className="h-4 w-4" />
+                <span className="hidden md:inline">{isZh ? '检查点' : 'Checkpoints'}</span>
               </button>
-            </div>
-            {checkpoints.length === 0 ? (
-              <div className="text-[11.5px] text-ag-muted">
-                {locale === 'zh_CN' ? '暂无已记录的执行检查点' : 'No checkpoints recorded for this session yet'}
-              </div>
-            ) : (
-              checkpoints.map((cp) => (
-                <div
-                  key={cp.id}
-                  className="px-2.5 py-1.5 rounded-lg bg-ag-bg border border-white/[0.06] flex items-center justify-between gap-2 text-[11px]"
+              {(['json', 'html'] as const).map((format) => (
+                <button
+                  key={format}
+                  type="button"
+                  onClick={() => void handleExportTrace(format)}
+                  className="ag-toolbar-action"
+                  title={isZh ? `导出脱敏 ${format.toUpperCase()} 轨迹` : `Export redacted ${format.toUpperCase()} trace`}
                 >
-                  <div className="min-w-0 truncate text-ag-secondary">
-                    <span className="text-white font-medium mr-1.5">#{cp.stepIndex} {cp.toolName}</span>
-                    <span>{cp.resultSummary}</span>
-                  </div>
-                  <span className="text-ag-muted shrink-0 font-mono">
-                    {new Date(cp.timestamp).toLocaleTimeString()}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
-        )}
+                  <Download className="hidden h-3.5 w-3.5 sm:block" />
+                  {format.toUpperCase()}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </header>
 
-        {/* Main Unbounded Scrollable/Pannable Canvas + Bottom Inspector */}
-        <div className="flex-1 min-w-0 min-h-0 flex flex-col p-3 gap-3 overflow-hidden">
-          {events.length === 0 ? (
-            <div className="flex-1 min-h-0 rounded-2xl bg-[#111216] border border-white/[0.07] flex flex-col items-center justify-center gap-3 text-ag-muted p-8">
-              <Activity className="w-9 h-9 text-white/20" />
-              <div className="text-[13px]">{t(locale, 'traceEmpty')}</div>
-            </div>
+      <div className="flex shrink-0 items-center gap-4 overflow-x-auto whitespace-nowrap border-b border-ag-border px-4 pb-2 text-xs text-ag-secondary sm:px-5">
+        <span className="inline-flex shrink-0 items-center gap-1.5">
+          <svg width="12" height="16" viewBox="0 0 12 16" className="shrink-0">
+            <line x1="6" y1="8" x2="6" y2="14" stroke="var(--ag-plot-teal)" strokeWidth="1.6" />
+            <circle cx="6" cy="5" r="3.4" fill="var(--ag-plot-teal)" />
+            <circle cx="6" cy="14" r="1.4" fill="var(--ag-plot-teal)" />
+          </svg>
+          <span>{t(locale, 'traceLegendUser')}</span>
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-[var(--ag-plot-pink)]" />
+          <span>{t(locale, 'traceLegendComm')}</span>
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1.5">
+          <span className="w-4 h-2 rounded-[2px] bg-[var(--ag-plot-purple)]" />
+          <span>{t(locale, 'traceLegendThinking')}</span>
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1.5">
+          <span className="w-4 h-2 rounded-[2px] bg-[var(--ag-plot-amber)]" />
+          <span>{t(locale, 'traceLegendTool')}</span>
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1.5">
+          <span className="w-4 h-2 rounded-[2px] bg-[var(--ag-plot-blue)]" />
+          <span>{t(locale, 'traceLegendOutput')}</span>
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1.5">
+          <span className="w-4 h-2 rounded-[2px] bg-[var(--ag-plot-green)]" />
+          <span>{t(locale, 'traceLegendCompact')}</span>
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1.5">
+          <svg width="24" height="12" viewBox="0 0 24 12" className="shrink-0">
+            <path
+              d="M 2 2 C 11 2, 13 10, 22 10"
+              fill="none"
+              stroke="var(--ag-plot-blue)"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          </svg>
+          <span>{t(locale, 'traceLegendEdge')}</span>
+        </span>
+      </div>
+
+      {showCheckpoints && (
+        <section className="max-h-[24dvh] shrink-0 overflow-y-auto border-b border-ag-border px-4 py-2 text-xs sm:px-5">
+          <div className="flex items-center justify-between">
+            <h2 className="font-medium">
+              {isZh ? '会话执行检查点' : 'Session Checkpoints'} ({checkpoints.length})
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowCheckpoints(false)}
+              className="ag-toolbar-action"
+              title={t(locale, 'close')}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          {checkpoints.length === 0 ? (
+            <p className="text-ag-secondary">{isZh ? '暂无检查点' : 'No checkpoints recorded'}</p>
           ) : (
-            <div className="flex-1 min-w-0 min-h-0 relative rounded-2xl bg-[#0c0d12] border border-white/[0.08] overflow-hidden">
-              {/* Native 2D Scrollable Unbounded Canvas (strictly inside window, scrolls & drags in all 4 directions) */}
+            <ol className="divide-y divide-ag-border">
+              {checkpoints.map((cp) => (
+                <li key={cp.id} className="flex items-baseline justify-between gap-3 py-2">
+                  <div className="min-w-0 text-ag-secondary [overflow-wrap:anywhere]">
+                    <span className="mr-1.5 font-medium text-ag-text">#{cp.stepIndex} {cp.toolName}</span>
+                    {cp.resultSummary}
+                  </div>
+                  <time className="shrink-0 tabular-nums text-ag-secondary">
+                    {new Date(cp.timestamp).toLocaleTimeString()}
+                  </time>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+      )}
+
+      {events.length === 0 ? (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-ag-secondary">
+          <Activity className="h-8 w-8 text-ag-muted" />
+          <div className="text-[13px]">{t(locale, 'traceEmpty')}</div>
+        </div>
+      ) : (
+        <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-ag-bg">
+
+          <div
+            ref={viewportRef}
+            onMouseDown={handleCanvasMouseDown}
+            onWheel={handleCanvasWheel}
+            onTouchStart={handleCanvasTouchStart}
+            onTouchMove={handleCanvasTouchMove}
+            onTouchEnd={handleCanvasTouchEnd}
+            className={`w-full h-full overflow-auto ${
+              isPanning ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+            style={{ touchAction: 'none' }}
+          >
+            <div
+              className="relative"
+              style={{
+                width: `${worldWidth}px`,
+                height: `${worldHeight}px`,
+                backgroundImage:
+                  'radial-gradient(var(--ag-grid) 1px, transparent 1px)',
+                backgroundSize: '24px 24px'
+              }}
+            >
+
               <div
-                ref={viewportRef}
-                onMouseDown={handleCanvasMouseDown}
-                onWheel={handleCanvasWheel}
-                onTouchStart={handleCanvasTouchStart}
-                onTouchMove={handleCanvasTouchMove}
-                onTouchEnd={handleCanvasTouchEnd}
-                className={`w-full h-full overflow-auto ${
-                  isPanning ? 'cursor-grabbing' : 'cursor-grab'
-                }`}
-                style={{ touchAction: 'none' }}
+                className="absolute overflow-hidden border-y border-ag-border bg-ag-surface"
+                style={{
+                  left: `${WORLD_PAD_LEFT}px`,
+                  top: `${WORLD_PAD_TOP}px`,
+                  width: `${diagramWidth}px`,
+                  height: `${diagramHeight}px`
+                }}
               >
+                {/* Left Agent Lane Label Column */}
                 <div
-                  className="relative"
-                  style={{
-                    width: `${worldWidth}px`,
-                    height: `${worldHeight}px`,
-                    backgroundImage:
-                      'radial-gradient(var(--ag-grid) 1px, transparent 1px)',
-                    backgroundSize: '24px 24px'
-                  }}
+                  className="absolute inset-y-0 left-0 z-10 border-r border-ag-border bg-ag-sidebar"
+                  style={{ width: `${labelColW}px` }}
                 >
-                  {/* Diagram Board placed inside unbounded world space */}
                   <div
-                    className="absolute rounded-2xl bg-[#101117]/95 border border-white/[0.08] shadow-panel overflow-hidden"
-                    style={{
-                      left: `${WORLD_PAD_LEFT}px`,
-                      top: `${WORLD_PAD_TOP}px`,
-                      width: `${diagramWidth}px`,
-                      height: `${diagramHeight}px`
-                    }}
+                    style={{ height: `${RULER_HEIGHT}px` }}
+                    className="flex items-center justify-between border-b border-ag-border px-3 text-xs font-medium text-ag-secondary"
                   >
-                    {/* Left Agent Lane Label Column */}
+                    <span>Agent ({lanes.length})</span>
+                    <span className="tabular-nums text-[11px]">
+                      {events.length} {isZh ? '事件' : 'events'}
+                    </span>
+                  </div>
+
+                  {lanes.map((lane) => (
                     <div
-                      className="absolute left-0 top-0 bottom-0 bg-[#13141b] border-r border-white/[0.08] z-10"
-                      style={{ width: `${labelColW}px` }}
+                      key={lane.id}
+                      style={{
+                        height: `${LANE_HEIGHT}px`,
+                        paddingLeft: `${12 + Math.min(4, lane.depth) * 12}px`
+                      }}
+                      className="flex items-center justify-between gap-1 border-b border-ag-border pr-1"
                     >
-                      <div
-                        style={{ height: `${RULER_HEIGHT}px` }}
-                        className="px-3.5 flex items-center justify-between text-[11px] font-medium text-ag-muted border-b border-white/[0.06]"
-                      >
-                        <span>Agent ({lanes.length})</span>
-                        <span className="tabular-nums text-[10px] opacity-75">
-                          {events.length} ev
-                        </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              lane.isRoot
+                                ? 'bg-ag-text'
+                                : lane.status === 'running'
+                                  ? 'bg-ag-accent animate-pulse'
+                                  : lane.status === 'stopped'
+                                    ? 'bg-ag-warn'
+                                    : lane.status === 'error'
+                                      ? 'bg-ag-danger'
+                                      : 'bg-ag-success'
+                            }`}
+                          />
+                          <span className="truncate text-xs font-medium text-ag-text">
+                            {lane.isRoot ? t(locale, 'subAgentRootLabel') : lane.title}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-1 pl-3.5">
+                          {!lane.isRoot && lane.mode && (
+                            <span className="shrink-0 text-[11px] font-medium text-ag-accent">
+                              {lane.mode === 'continuable'
+                                ? t(locale, 'subAgentModeContinuable')
+                                : t(locale, 'subAgentModeInstant')}
+                            </span>
+                          )}
+                          <span className="truncate text-[11px] text-ag-secondary">
+                            {lane.isRoot ? session.title : lane.role || ''}
+                          </span>
+                        </div>
                       </div>
 
-                      {lanes.map((lane) => (
-                        <div
-                          key={lane.id}
-                          style={{
-                            height: `${LANE_HEIGHT}px`,
-                            paddingLeft: `${12 + Math.min(4, lane.depth) * 12}px`
-                          }}
-                          className="pr-2.5 border-b border-white/[0.04] flex items-center justify-between gap-2 group"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span
-                                className={`w-2 h-2 rounded-full shrink-0 ${
-                                  lane.isRoot
-                                    ? 'bg-white'
-                                    : lane.status === 'running'
-                                      ? 'bg-sky-400 animate-pulse'
-                                      : lane.status === 'stopped'
-                                        ? 'bg-amber-400'
-                                        : lane.status === 'error'
-                                          ? 'bg-red-400'
-                                          : 'bg-emerald-400'
-                                }`}
-                              />
-                              <span className="text-[12px] font-medium text-white truncate">
-                                {lane.isRoot ? t(locale, 'subAgentRootLabel') : lane.title}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1.5 mt-1 pl-3.5">
-                              {!lane.isRoot && lane.mode && (
-                                <span
-                                  className={`px-1.5 py-0.2 rounded text-[9.5px] shrink-0 ${
-                                    lane.mode === 'continuable'
-                                      ? 'bg-sky-500/15 text-sky-300'
-                                      : 'bg-purple-500/15 text-purple-300'
-                                  }`}
-                                >
-                                  {lane.mode === 'continuable'
-                                    ? t(locale, 'subAgentModeContinuable')
-                                    : t(locale, 'subAgentModeInstant')}
-                                </span>
-                              )}
-                              <span className="text-[10.5px] text-ag-muted truncate">
-                                {lane.isRoot ? session.title : lane.role || ''}
-                              </span>
-                            </div>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveSubAgent(session.id, lane.isRoot ? null : lane.id)
-                              closeTraceView()
-                            }}
-                            title={locale === 'zh_CN' ? '跳转到该对话' : 'Inspect Conversation'}
-                            className="opacity-80 sm:opacity-0 sm:group-hover:opacity-100 p-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-ag-secondary hover:text-white transition shrink-0"
-                          >
-                            <ExternalLink className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ))}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSubAgent(session.id, lane.isRoot ? null : lane.id)
+                          closeTraceView()
+                        }}
+                        title={locale === 'zh_CN' ? '跳转到该对话' : 'Inspect Conversation'}
+                        className="ag-toolbar-action shrink-0"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </button>
                     </div>
+                  ))}
+                </div>
 
-                    {/* Right SVG Horizontal Trajectory Timeline */}
-                    <svg
-                      width={timelineWidth}
-                      height={diagramHeight}
-                      className="block absolute top-0"
-                      style={{ left: `${labelColW}px` }}
-                      onClick={() => {
-                        if (!panStartRef.current?.moved) setSelectedEventId(null)
-                      }}
-                    >
-                      <defs>
-                        {Object.entries(EDGE_COLORS).map(([kind, cfg]) => (
-                          <marker
-                            key={kind}
-                            id={`trace-arrow-${kind}`}
-                            viewBox="0 0 10 10"
-                            refX="8"
-                            refY="5"
-                            markerWidth="6"
-                            markerHeight="6"
-                            orient="auto-start-reverse"
-                          >
-                            <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill={cfg.stroke} />
-                          </marker>
-                        ))}
-                      </defs>
+                {/* Right SVG Horizontal Trajectory Timeline */}
+                <svg
+                  width={timelineWidth}
+                  height={diagramHeight}
+                  className="block absolute top-0"
+                  style={{ left: `${labelColW}px` }}
+                  onClick={() => {
+                    if (!panStartRef.current?.moved) setSelectedEventId(null)
+                  }}
+                >
+                  <defs>
+                    {Object.entries(EDGE_COLORS).map(([kind, cfg]) => (
+                      <marker
+                        key={kind}
+                        id={`trace-arrow-${kind}`}
+                        viewBox="0 0 10 10"
+                        refX="8"
+                        refY="5"
+                        markerWidth="6"
+                        markerHeight="6"
+                        orient="auto-start-reverse"
+                      >
+                        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill={cfg.stroke} />
+                      </marker>
+                    ))}
+                  </defs>
 
-                      {/* Top Time Ruler Background */}
-                      <rect x={0} y={0} width={timelineWidth} height={RULER_HEIGHT} fill="rgb(var(--ag-sidebar-rgb))" />
+                  {/* Top Time Ruler Background */}
+                  <rect x={0} y={0} width={timelineWidth} height={RULER_HEIGHT} fill="rgb(var(--ag-sidebar-rgb))" />
+                  <line
+                    x1={0}
+                    y1={RULER_HEIGHT}
+                    x2={timelineWidth}
+                    y2={RULER_HEIGHT}
+                    stroke="var(--ag-grid)"
+                    strokeWidth={1}
+                  />
+
+                  {/* Vertical Grid Lines & Ruler Labels */}
+                  {rulerTicks.map((tick, idx) => (
+                    <g key={idx}>
                       <line
-                        x1={0}
+                        x1={tick.x}
                         y1={RULER_HEIGHT}
-                        x2={timelineWidth}
-                        y2={RULER_HEIGHT}
+                        x2={tick.x}
+                        y2={diagramHeight}
                         stroke="var(--ag-grid)"
-                        strokeWidth={1}
+                        strokeDasharray="3 4"
                       />
+                      <line
+                        x1={tick.x}
+                        y1={RULER_HEIGHT - 6}
+                        x2={tick.x}
+                        y2={RULER_HEIGHT}
+                        stroke="var(--ag-border-strong)"
+                      />
+                      <text
+                        x={tick.x + 4}
+                        y={24}
+                        fill="var(--ag-plot-axis)"
+                        fontSize={10}
+                        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                      >
+                        {tick.label}
+                      </text>
+                    </g>
+                  ))}
 
-                      {/* Vertical Grid Lines & Ruler Labels */}
-                      {rulerTicks.map((tick, idx) => (
-                        <g key={idx}>
-                          <line
-                            x1={tick.x}
-                            y1={RULER_HEIGHT}
-                            x2={tick.x}
-                            y2={diagramHeight}
-                            stroke="var(--ag-grid)"
-                            strokeDasharray="3 4"
-                          />
-                          <line
-                            x1={tick.x}
-                            y1={RULER_HEIGHT - 6}
-                            x2={tick.x}
-                            y2={RULER_HEIGHT}
-                            stroke="var(--ag-border-strong)"
-                          />
-                          <text
-                            x={tick.x + 4}
-                            y={24}
-                            fill="var(--ag-plot-axis)"
-                            fontSize={10}
-                            fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                          >
-                            {tick.label}
-                          </text>
-                        </g>
-                      ))}
+                  {/* Lane Separators + Straight Horizontal Process Lines */}
+                  {lanes.map((lane, idx) => {
+                    const y = laneY(idx)
+                    const rowBottom = RULER_HEIGHT + (idx + 1) * LANE_HEIGHT
+                    const b = laneBounds.get(lane.id)
+                    const xStart = b ? timeToX(b.startTs) : TIMELINE_PAD_X
+                    const xEnd = b
+                      ? Math.max(xStart + 24, timeToX(b.endTs))
+                      : timelineWidth - TIMELINE_PAD_X
 
-                      {/* Lane Separators + Straight Horizontal Process Lines */}
-                      {lanes.map((lane, idx) => {
-                        const y = laneY(idx)
-                        const rowBottom = RULER_HEIGHT + (idx + 1) * LANE_HEIGHT
-                        const b = laneBounds.get(lane.id)
-                        const xStart = b ? timeToX(b.startTs) : TIMELINE_PAD_X
-                        const xEnd = b
-                          ? Math.max(xStart + 24, timeToX(b.endTs))
-                          : timelineWidth - TIMELINE_PAD_X
+                    return (
+                      <g key={lane.id}>
+                        <line
+                          x1={0}
+                          y1={rowBottom}
+                          x2={timelineWidth}
+                          y2={rowBottom}
+                          stroke="var(--ag-grid)"
+                        />
+                        <line
+                          x1={TIMELINE_PAD_X}
+                          y1={y}
+                          x2={timelineWidth - TIMELINE_PAD_X}
+                          y2={y}
+                          stroke="var(--ag-grid)"
+                          strokeWidth={1}
+                        />
+                        <line
+                          x1={xStart}
+                          y1={y}
+                          x2={xEnd}
+                          y2={y}
+                          stroke={
+                            lane.isRoot
+                              ? 'var(--ag-plot-axis)'
+                              : 'var(--ag-border-strong)'
+                          }
+                          strokeWidth={2.5}
+                          strokeLinecap="round"
+                        />
+                      </g>
+                    )
+                  })}
 
-                        return (
-                          <g key={lane.id}>
-                            <line
-                              x1={0}
-                              y1={rowBottom}
-                              x2={timelineWidth}
-                              y2={rowBottom}
-                              stroke="var(--ag-grid)"
-                            />
-                            <line
-                              x1={TIMELINE_PAD_X}
-                              y1={y}
-                              x2={timelineWidth - TIMELINE_PAD_X}
-                              y2={y}
-                              stroke="var(--ag-grid)"
-                              strokeWidth={1}
-                            />
-                            <line
-                              x1={xStart}
-                              y1={y}
-                              x2={xEnd}
-                              y2={y}
-                              stroke={
-                                lane.isRoot
-                                  ? 'var(--ag-plot-axis)'
-                                  : 'var(--ag-border-strong)'
-                              }
-                              strokeWidth={2.5}
-                              strokeLinecap="round"
-                            />
-                          </g>
-                        )
-                      })}
+                  {/* Easing Cubic Bézier Curves Connecting Agents */}
+                  {edgeEvents.map((ev) => {
+                    const fromIdx = laneIndexMap.get(ev.fromAgentId)
+                    const toIdx = laneIndexMap.get(ev.toAgentId)
+                    if (fromIdx === undefined || toIdx === undefined) return null
 
-                      {/* Easing Cubic Bézier Curves Connecting Agents */}
-                      {edgeEvents.map((ev) => {
-                        const fromIdx = laneIndexMap.get(ev.fromAgentId)
-                        const toIdx = laneIndexMap.get(ev.toAgentId)
-                        if (fromIdx === undefined || toIdx === undefined) return null
+                    const y1 = laneY(fromIdx)
+                    const y2 = laneY(toIdx)
+                    const x1 = timeToX(ev.timestamp)
+                    const laneDelta = Math.abs(y2 - y1)
+                    const lead = Math.max(28, Math.min(72, laneDelta * 0.45))
+                    const x2 = Math.min(timelineWidth - 18, x1 + lead)
+                    const ctrlDx = (x2 - x1) * 0.68
 
-                        const y1 = laneY(fromIdx)
-                        const y2 = laneY(toIdx)
-                        const x1 = timeToX(ev.timestamp)
-                        const laneDelta = Math.abs(y2 - y1)
-                        const lead = Math.max(28, Math.min(72, laneDelta * 0.45))
-                        const x2 = Math.min(timelineWidth - 18, x1 + lead)
-                        const ctrlDx = (x2 - x1) * 0.68
+                    const pathD =
+                      fromIdx === toIdx
+                        ? `M ${x1} ${y1} C ${x1 + 12} ${y1 - 26}, ${x2 - 12} ${y2 - 26}, ${x2} ${y2}`
+                        : `M ${x1} ${y1} C ${x1 + ctrlDx} ${y1}, ${x2 - ctrlDx} ${y2}, ${x2} ${y2}`
 
-                        const pathD =
-                          fromIdx === toIdx
-                            ? `M ${x1} ${y1} C ${x1 + 12} ${y1 - 26}, ${x2 - 12} ${y2 - 26}, ${x2} ${y2}`
-                            : `M ${x1} ${y1} C ${x1 + ctrlDx} ${y1}, ${x2 - ctrlDx} ${y2}, ${x2} ${y2}`
+                    const cfg = EDGE_COLORS[ev.edgeType]
+                    const active = selectedEventId === ev.id || hoveredEventId === ev.id
 
-                        const cfg = EDGE_COLORS[ev.edgeType] || EDGE_COLORS.message
-                        const active = selectedEventId === ev.id || hoveredEventId === ev.id
+                    return (
+                      <g key={ev.id} {...traceEventProps(ev)}>
+                        <path d={pathD} fill="none" stroke="transparent" strokeWidth={14} />
+                        <path
+                          d={pathD}
+                          fill="none"
+                          stroke={cfg.stroke}
+                          strokeWidth={active ? 3 : 2}
+                          strokeDasharray={cfg.dash}
+                          strokeOpacity={active ? 1 : 0.82}
+                          markerEnd={`url(#trace-arrow-${ev.edgeType})`}
+                        />
+                        <circle
+                          cx={x1}
+                          cy={y1}
+                          r={active ? 4.5 : 3.2}
+                          fill={cfg.stroke}
+                          stroke="var(--ag-plot-dot)"
+                          strokeWidth={1.5}
+                        />
+                      </g>
+                    )
+                  })}
 
-                        return (
-                          <g
-                            key={ev.id}
-                            data-trace-interactive="true"
-                            className="cursor-pointer"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setSelectedEventId(ev.id)
-                            }}
-                            onMouseEnter={() => setHoveredEventId(ev.id)}
-                            onMouseLeave={() => setHoveredEventId(null)}
-                          >
-                            <path d={pathD} fill="none" stroke="transparent" strokeWidth={14} />
-                            <path
-                              d={pathD}
-                              fill="none"
-                              stroke={cfg.stroke}
-                              strokeWidth={active ? 3 : 2}
-                              strokeDasharray={cfg.dash}
-                              strokeOpacity={active ? 1 : 0.82}
-                              markerEnd={`url(#trace-arrow-${ev.edgeType})`}
-                            />
+                  {/* Short spans render as points. */}
+                  {spanEvents.map((ev) => {
+                    const idx = laneIndexMap.get(ev.agentId)
+                    if (idx === undefined) return null
+                    const y = laneY(idx)
+                    const x1 = timeToX(ev.startAt)
+                    const x2 = timeToX(ev.endAt)
+                    const rawWidth = Math.max(0, x2 - x1)
+                    const color = SPAN_COLORS[ev.phase]
+                    const active = selectedEventId === ev.id || hoveredEventId === ev.id
+                    const isUltraShort = rawWidth < 8
+                    const barHeight = active ? 20 : 15
+                    const cornerRadius = Math.floor(barHeight / 2 / 3)
+
+                    return (
+                      <g key={ev.id} {...traceEventProps(ev)}>
+                        {isUltraShort ? (
+                          <>
+                            {active && (
+                              <circle cx={x1} cy={y} r={11} fill={color} fillOpacity={0.22} />
+                            )}
                             <circle
                               cx={x1}
-                              cy={y1}
-                              r={active ? 4.5 : 3.2}
-                              fill={cfg.stroke}
-                              stroke="var(--ag-plot-dot)"
-                              strokeWidth={1.5}
-                            />
-                          </g>
-                        )
-                      })}
-
-                      {/* Clickable Colored Horizontal Phase Spans (Item #12: 1/3 floored corner radius + ultra-short spans rendered as dots) */}
-                      {spanEvents.map((ev) => {
-                        const idx = laneIndexMap.get(ev.agentId)
-                        if (idx === undefined) return null
-                        const y = laneY(idx)
-                        const x1 = timeToX(ev.startAt)
-                        const x2 = timeToX(ev.endAt)
-                        const rawWidth = Math.max(0, x2 - x1)
-                        const cfg = SPAN_COLORS[ev.phase] || SPAN_COLORS.output
-                        const active = selectedEventId === ev.id || hoveredEventId === ev.id
-                        const isUltraShort = rawWidth < 8
-                        const barHeight = active ? 20 : 15
-                        const cornerRadius = Math.floor(barHeight / 2 / 3)
-
-                        return (
-                          <g
-                            key={ev.id}
-                            data-trace-interactive="true"
-                            className="cursor-pointer"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setSelectedEventId(ev.id)
-                            }}
-                            onMouseEnter={() => setHoveredEventId(ev.id)}
-                            onMouseLeave={() => setHoveredEventId(null)}
-                          >
-                            {isUltraShort ? (
-                              <>
-                                {active && (
-                                  <circle cx={x1} cy={y} r={11} fill={cfg.fill} fillOpacity={0.22} />
-                                )}
-                                <circle
-                                  cx={x1}
-                                  cy={y}
-                                  r={active ? 6.2 : 4.8}
-                                  fill={cfg.fill}
-                                  stroke={active ? 'rgb(var(--ag-text-rgb))' : 'var(--ag-plot-dot)'}
-                                  strokeWidth={2}
-                                />
-                              </>
-                            ) : (
-                              <>
-                                <rect
-                                  x={x1}
-                                  y={y - barHeight / 2}
-                                  width={rawWidth}
-                                  height={barHeight}
-                                  rx={cornerRadius}
-                                  ry={cornerRadius}
-                                  fill={cfg.fill}
-                                  fillOpacity={active ? 0.96 : 0.82}
-                                  stroke={active ? 'rgb(var(--ag-text-rgb))' : cfg.stroke}
-                                  strokeWidth={active ? 1.8 : 0.8}
-                                />
-                                {rawWidth >= 48 && (
-                                  <text
-                                    x={x1 + 8}
-                                    y={y + 3.5}
-                                    fill="var(--ag-plot-dot)"
-                                    fontSize={10}
-                                    fontWeight={600}
-                                    className="pointer-events-none"
-                                  >
-                                    {ev.label.length > Math.floor((rawWidth - 14) / 7)
-                                      ? `${ev.label.slice(0, Math.max(2, Math.floor((rawWidth - 18) / 7)))}…`
-                                      : ev.label}
-                                  </text>
-                                )}
-                              </>
-                            )}
-                          </g>
-                        )
-                      })}
-
-                      {/* Clickable Colored Time-Point Markers (Item #13: Input points styled as map pins: top circle + downward stem + anchor dot) */}
-                      {pointEvents.map((ev) => {
-                        const idx = laneIndexMap.get(ev.agentId)
-                        if (idx === undefined) return null
-                        const y = laneY(idx)
-                        const x = timeToX(ev.timestamp)
-                        const cfg = POINT_COLORS[ev.pointType] || POINT_COLORS.context_inject
-                        const active = selectedEventId === ev.id || hoveredEventId === ev.id
-                        const isInputPin = ev.pointType === 'user_input'
-
-                        if (isInputPin) {
-                          const headR = active ? 6.5 : 5.4
-                          const headY = y - 18
-                          return (
-                            <g
-                              key={ev.id}
-                              data-trace-interactive="true"
-                              className="cursor-pointer"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setSelectedEventId(ev.id)
-                              }}
-                              onMouseEnter={() => setHoveredEventId(ev.id)}
-                              onMouseLeave={() => setHoveredEventId(null)}
-                            >
-                              {/* Generous invisible hit area covering head + stem */}
-                              <rect
-                                x={x - 10}
-                                y={headY - 10}
-                                width={20}
-                                height={32}
-                                fill="transparent"
-                              />
-                              {active && (
-                                <circle
-                                  cx={x}
-                                  cy={headY}
-                                  r={11.5}
-                                  fill={cfg.fill}
-                                  fillOpacity={0.22}
-                                />
-                              )}
-                              {/* Downward straight line pointing from top circle to the agent baseline */}
-                              <line
-                                x1={x}
-                                y1={headY + headR - 1}
-                                x2={x}
-                                y2={y}
-                                stroke={active ? 'rgb(var(--ag-text-rgb))' : cfg.fill}
-                                strokeWidth={active ? 2.2 : 1.8}
-                                strokeLinecap="round"
-                              />
-                              {/* Anchor dot right on the agent horizontal line */}
-                              <circle cx={x} cy={y} r={2.3} fill={cfg.fill} />
-                              {/* Top circle retaining exact input-point style */}
-                              <circle
-                                cx={x}
-                                cy={headY}
-                                r={headR}
-                                fill={cfg.fill}
-                                stroke={active ? 'rgb(var(--ag-text-rgb))' : 'var(--ag-plot-dot)'}
-                                strokeWidth={2}
-                              />
-                            </g>
-                          )
-                        }
-
-                        return (
-                          <g
-                            key={ev.id}
-                            data-trace-interactive="true"
-                            className="cursor-pointer"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setSelectedEventId(ev.id)
-                            }}
-                            onMouseEnter={() => setHoveredEventId(ev.id)}
-                            onMouseLeave={() => setHoveredEventId(null)}
-                          >
-                            {active && (
-                              <circle cx={x} cy={y} r={11.5} fill={cfg.fill} fillOpacity={0.22} />
-                            )}
-                            <circle
-                              cx={x}
                               cy={y}
-                              r={active ? 6.5 : 5.4}
-                              fill={cfg.fill}
+                              r={active ? 6.2 : 4.8}
+                              fill={color}
                               stroke={active ? 'rgb(var(--ag-text-rgb))' : 'var(--ag-plot-dot)'}
                               strokeWidth={2}
                             />
-                          </g>
-                        )
-                      })}
-                    </svg>
-                  </div>
-                </div>
-              </div>
+                          </>
+                        ) : (
+                          <>
+                            <rect
+                              x={x1}
+                              y={y - barHeight / 2}
+                              width={rawWidth}
+                              height={barHeight}
+                              rx={cornerRadius}
+                              ry={cornerRadius}
+                              fill={color}
+                              fillOpacity={active ? 0.96 : 0.82}
+                              stroke={active ? 'rgb(var(--ag-text-rgb))' : color}
+                              strokeWidth={active ? 1.8 : 0.8}
+                            />
+                            {rawWidth >= 48 && (
+                              <text
+                                x={x1 + 8}
+                                y={y + 3.5}
+                                fill="var(--ag-plot-dot)"
+                                fontSize={10}
+                                fontWeight={600}
+                                className="pointer-events-none"
+                              >
+                                {ev.label.length > Math.floor((rawWidth - 14) / 7)
+                                  ? `${ev.label.slice(0, Math.max(2, Math.floor((rawWidth - 18) / 7)))}…`
+                                  : ev.label}
+                              </text>
+                            )}
+                          </>
+                        )}
+                      </g>
+                    )
+                  })}
 
-              {/* Floating Quick Reset Camera Button inside Canvas Corner */}
-              <button
-                type="button"
-                onClick={() => resetCamera(true)}
-                className="absolute bottom-3.5 right-3.5 z-20 h-8 px-3 rounded-xl bg-[#16171f]/90 hover:bg-[#1e202b] backdrop-blur-md border border-white/[0.12] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1.5 shadow-panel transition"
-                title={t(locale, 'traceResetCamera')}
-              >
-                <LocateFixed className="w-3.5 h-3.5" />
-                <span>{t(locale, 'traceResetCamera')}</span>
-              </button>
-            </div>
-          )}
+                  {/* Pin user inputs above the agent lane. */}
+                  {pointEvents.map((ev) => {
+                    const idx = laneIndexMap.get(ev.agentId)
+                    if (idx === undefined) return null
+                    const y = laneY(idx)
+                    const x = timeToX(ev.timestamp)
+                    const color = POINT_COLORS[ev.pointType]
+                    const active = selectedEventId === ev.id || hoveredEventId === ev.id
+                    const isInputPin = ev.pointType === 'user_input'
 
-          {/* Concentric Bottom Detail Inspector Panel (Full Output, Commands, Logs & Images) */}
-          <div className="h-[224px] shrink-0 rounded-2xl bg-[#111217] border border-white/[0.08] p-3.5 flex flex-col min-h-0">
-            {selectedEvent && resolvedInspector ? (
-              <>
-                <div className="flex items-center justify-between gap-3 pb-2 border-b border-white/[0.06] shrink-0 flex-wrap">
-                  <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                    <span className="px-2 py-0.5 rounded-md bg-white/[0.08] text-[11px] font-medium text-white uppercase tracking-wide shrink-0">
-                      {selectedEvent.kind === 'span'
-                        ? selectedEvent.phase
-                        : selectedEvent.kind === 'point'
-                          ? selectedEvent.pointType
-                          : selectedEvent.edgeType}
-                    </span>
-                    <span className="text-[13px] font-medium text-white truncate">
-                      {selectedEvent.label}
-                    </span>
-                    {resolvedInspector.finalResult && (
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10.5px] font-medium shrink-0 ${
-                          resolvedInspector.exitCode && resolvedInspector.exitCode !== 0
-                            ? 'bg-red-500/15 text-red-300'
-                            : 'bg-emerald-500/15 text-emerald-300'
-                        }`}
-                      >
-                        {resolvedInspector.finalResult}
-                      </span>
-                    )}
-                    <span className="text-[11.5px] text-ag-muted truncate">
-                      {selectedEvent.kind === 'edge'
-                        ? `${laneById.get(selectedEvent.fromAgentId)?.title || selectedEvent.fromAgentId} → ${laneById.get(selectedEvent.toAgentId)?.title || selectedEvent.toAgentId}`
-                        : laneById.get(selectedEvent.agentId)?.title || selectedEvent.agentId}
-                    </span>
-                  </div>
+                    if (isInputPin) {
+                      const headR = active ? 6.5 : 5.4
+                      const headY = y - 18
+                      return (
+                        <g key={ev.id} {...traceEventProps(ev)}>
 
-                  <div className="flex items-center gap-2.5 text-[11.5px] text-ag-secondary tabular-nums shrink-0">
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="w-3 h-3 text-ag-muted" />
-                      {selectedEvent.kind === 'span'
-                        ? `${formatClock(selectedEvent.startAt)} – ${formatClock(selectedEvent.endAt)}`
-                        : formatClock(selectedEvent.timestamp)}
-                    </span>
-                    {selectedEvent.kind === 'span' && (
-                      <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-white">
-                        {formatDuration(selectedEvent.endAt - selectedEvent.startAt)}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyInspector()}
-                      className="px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-ag-secondary hover:text-white flex items-center gap-1 transition"
-                    >
-                      {copiedInspector ? (
-                        <Check className="w-3 h-3 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3 h-3" />
-                      )}
-                      <span>{t(locale, 'copy')}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Scrollable Rich Content Area */}
-                <div className="flex-1 min-h-0 overflow-auto pt-2.5 space-y-2.5 select-text">
-                  {resolvedInspector.rawCommand && (
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-ag-muted">
-                        <Terminal className="w-3 h-3" />
-                        <span>{t(locale, 'toolRawCommand')}</span>
-                      </div>
-                      <pre className="p-2.5 rounded-lg bg-[#09090d] border border-white/[0.06] text-[11.5px] text-ag-text font-mono whitespace-pre-wrap break-all">
-                        {resolvedInspector.rawCommand}
-                      </pre>
-                    </div>
-                  )}
-
-                  {resolvedInspector.outputLog ? (
-                    <div className="space-y-1">
-                      <div className="text-[11px] font-medium text-ag-muted">
-                        {t(locale, 'toolOutputLog')}
-                      </div>
-                      <pre
-                        className={`p-2.5 rounded-lg bg-[#09090d] border border-white/[0.06] text-[11.5px] font-mono whitespace-pre-wrap break-all ${
-                          resolvedInspector.exitCode && resolvedInspector.exitCode !== 0
-                            ? 'text-red-300/90'
-                            : 'text-ag-secondary'
-                        }`}
-                      >
-                        {resolvedInspector.outputLog}
-                      </pre>
-                    </div>
-                  ) : (
-                    <pre className="p-2.5 rounded-lg bg-[#09090d] border border-white/[0.06] text-[12px] text-ag-text font-mono whitespace-pre-wrap break-words">
-                      {resolvedInspector.detailText}
-                    </pre>
-                  )}
-
-                  {resolvedInspector.previewImages && resolvedInspector.previewImages.length > 0 && (
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {resolvedInspector.previewImages.map((imgPath, idx) => (
-                        <button
-                          key={`tr_img_${idx}`}
-                          type="button"
-                          onClick={() => setLightboxPath(imgPath)}
-                          className="rounded-lg overflow-hidden bg-checkerboard border border-white/[0.1] hover:border-white/30 transition"
-                        >
-                          <img
-                            src={window.aritsia.toFileUrl(imgPath)}
-                            alt={`Trace preview ${idx + 1}`}
-                            className="h-[92px] w-auto object-contain"
+                          <rect
+                            x={x - 10}
+                            y={headY - 10}
+                            width={20}
+                            height={32}
+                            fill="transparent"
                           />
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </>
-            ) : (
-              <div className="flex-1 flex items-center justify-center text-[12px] text-ag-muted">
-                {t(locale, 'traceDetailEmpty')}
+                          {active && (
+                            <circle
+                              cx={x}
+                              cy={headY}
+                              r={11.5}
+                              fill={color}
+                              fillOpacity={0.22}
+                            />
+                          )}
+
+                          <line
+                            x1={x}
+                            y1={headY + headR - 1}
+                            x2={x}
+                            y2={y}
+                            stroke={active ? 'rgb(var(--ag-text-rgb))' : color}
+                            strokeWidth={active ? 2.2 : 1.8}
+                            strokeLinecap="round"
+                          />
+
+                          <circle cx={x} cy={y} r={2.3} fill={color} />
+
+                          <circle
+                            cx={x}
+                            cy={headY}
+                            r={headR}
+                            fill={color}
+                            stroke={active ? 'rgb(var(--ag-text-rgb))' : 'var(--ag-plot-dot)'}
+                            strokeWidth={2}
+                          />
+                        </g>
+                      )
+                    }
+
+                    return (
+                      <g key={ev.id} {...traceEventProps(ev)}>
+                        {active && (
+                          <circle cx={x} cy={y} r={11.5} fill={color} fillOpacity={0.22} />
+                        )}
+                        <circle
+                          cx={x}
+                          cy={y}
+                          r={active ? 6.5 : 5.4}
+                          fill={color}
+                          stroke={active ? 'rgb(var(--ag-text-rgb))' : 'var(--ag-plot-dot)'}
+                          strokeWidth={2}
+                        />
+                      </g>
+                    )
+                  })}
+                </svg>
               </div>
-            )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Inline Fullscreen Lightbox for Tool Images in Trace Inspector */}
+      {selectedEvent && resolvedInspector ? (
+        <section
+          key={selectedEvent.id}
+          className="max-h-[42dvh] min-w-0 shrink-0 overflow-y-auto border-t border-ag-border px-4 pb-4 pt-2 text-[13px] select-text [overflow-wrap:anywhere] sm:px-5"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <h2 className="font-semibold">{selectedEvent.label}</h2>
+                <span className="text-xs text-ag-secondary">
+                  {selectedEvent.kind === 'span'
+                    ? selectedEvent.phase
+                    : selectedEvent.kind === 'point'
+                      ? selectedEvent.pointType
+                      : selectedEvent.edgeType}
+                </span>
+                {resolvedInspector.finalResult && (
+                  <span className={resolvedInspector.exitCode ? 'text-ag-danger' : 'text-ag-success'}>
+                    {resolvedInspector.finalResult}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-ag-secondary">
+                <span>
+                  {selectedEvent.kind === 'edge'
+                    ? `${laneById.get(selectedEvent.fromAgentId)?.title || selectedEvent.fromAgentId} → ${laneById.get(selectedEvent.toAgentId)?.title || selectedEvent.toAgentId}`
+                    : laneById.get(selectedEvent.agentId)?.title || selectedEvent.agentId}
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="h-3 w-3 shrink-0" />
+                  {selectedEvent.kind === 'span'
+                    ? `${formatClock(selectedEvent.startAt)} – ${formatClock(selectedEvent.endAt)}`
+                    : formatClock(selectedEvent.timestamp)}
+                </span>
+                {selectedEvent.kind === 'span' && (
+                  <span>{formatDuration(selectedEvent.endAt - selectedEvent.startAt)}</span>
+                )}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center">
+              <button
+                type="button"
+                onClick={() => void handleCopyInspector()}
+                className="ag-toolbar-action"
+                title={t(locale, 'copy')}
+              >
+                {copiedInspector ? <Check className="h-4 w-4 text-ag-success" /> : <Copy className="h-4 w-4" />}
+                <span className="hidden sm:inline">{t(locale, 'copy')}</span>
+              </button>
+              <button
+                type="button"
+                className="ag-toolbar-action"
+                title={t(locale, 'close')}
+                onClick={() => setSelectedEventId(null)}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+          {resolvedInspector.rawCommand && (
+            <div className="mt-3">
+              <h3 className="mb-1 flex items-center gap-1.5 text-xs font-medium text-ag-secondary">
+                <Terminal className="h-3.5 w-3.5" />
+                {t(locale, 'toolRawCommand')}
+              </h3>
+              <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed [overflow-wrap:anywhere]">
+                {resolvedInspector.rawCommand}
+              </pre>
+            </div>
+          )}
+          <div className="mt-3">
+            {resolvedInspector.outputLog && (
+              <h3 className="mb-1 text-xs font-medium text-ag-secondary">{t(locale, 'toolOutputLog')}</h3>
+            )}
+            <pre
+              className={`whitespace-pre-wrap font-mono text-xs leading-relaxed [overflow-wrap:anywhere] ${resolvedInspector.exitCode ? 'text-ag-danger' : 'text-ag-text'}`}
+            >
+              {resolvedInspector.outputLog || resolvedInspector.detailText}
+            </pre>
+          </div>
+          {resolvedInspector.previewImages?.length ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {resolvedInspector.previewImages.map((imgPath, idx) => (
+                <button
+                  key={imgPath}
+                  type="button"
+                  onClick={() => setLightboxPath(imgPath)}
+                  className="max-w-full cursor-zoom-in overflow-hidden rounded-md bg-checkerboard focus-visible:outline-ag-accent"
+                >
+                  <img
+                    src={window.aritsia.toFileUrl(imgPath)}
+                    alt={isZh ? `轨迹预览图 ${idx + 1}` : `Trace preview ${idx + 1}`}
+                    className="h-[92px] max-w-full object-contain"
+                  />
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      ) : events.length > 0 && (
+        <p className="shrink-0 border-t border-ag-border px-4 py-3 text-center text-xs text-ag-secondary">
+          {t(locale, 'traceDetailEmpty')}
+        </p>
+      )}
+
       {lightboxPath && (
         <div
           onClick={() => setLightboxPath(null)}
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-8 cursor-zoom-out"
+          className="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/85 p-6"
         >
           <button
             type="button"
             onClick={() => setLightboxPath(null)}
-            className="absolute top-12 right-6 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white"
+            title={t(locale, 'close')}
+            className="absolute right-5 top-10 rounded-full bg-black/50 p-3 text-white hover:bg-black/70"
           >
-            <X className="w-5 h-5" />
+            <X className="h-5 w-5" />
           </button>
           <img
             src={window.aritsia.toFileUrl(lightboxPath)}
-            alt="Trace Image Preview"
-            className="max-w-full max-h-full object-contain rounded-xl bg-checkerboard shadow-2xl"
+            alt={isZh ? '轨迹预览图' : 'Trace preview'}
+            className="max-h-full max-w-full bg-checkerboard object-contain"
             onClick={(e) => e.stopPropagation()}
           />
         </div>

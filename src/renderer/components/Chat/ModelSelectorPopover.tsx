@@ -305,14 +305,13 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
   }
 
   return (
-    <div ref={containerRef} className="relative shrink-0">
+    <div ref={containerRef} className="relative w-fit max-w-full">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         title={t(locale, 'modelNextTurnHint')}
-        className={`h-7 px-2 rounded-lg bg-transparent hover:bg-white/[0.07] text-[12px] text-ag-text flex items-center gap-1.5 transition ${
-          mode === 'image' ? 'max-w-[164px]' : 'max-w-[240px]'
-        }`}
+        aria-expanded={open}
+        className="ag-toolbar-action max-w-[min(260px,100%)]"
       >
         <VendorIcon modelId={selectedModel} isImage={mode === 'image'} className="w-3.5 h-3.5" />
         <span className="truncate font-normal">
@@ -327,7 +326,7 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
       {open && (
         <div
           onMouseLeave={scheduleClearHover}
-          className="absolute bottom-full left-0 mb-2 w-[min(312px,88vw)] bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1.5 z-50 animate-ag-fade-up"
+          className="absolute bottom-full left-0 mb-2 w-[min(312px,88vw)] bg-ag-elevated border border-ag-border rounded-xl shadow-panel p-1.5 z-50 animate-ag-fade-up"
         >
           {/* Header + Sort Controls (Item #15: sort by model/provider, asc/desc) */}
           <div className="px-2 pt-1 pb-1.5 flex items-center justify-between gap-2 border-b border-white/[0.06] mb-1">
@@ -369,7 +368,7 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
             ref={listRef}
             onScroll={updateScrollEdges}
             style={maskStyle}
-            className="max-h-[300px] overflow-y-auto no-scrollbar space-y-0.5"
+            className="max-h-[min(300px,45dvh)] overflow-y-auto no-scrollbar space-y-0.5"
           >
             {currentEntries.length === 0 ? (
               <div className="px-2.5 py-3 text-[12px] text-ag-muted text-center">

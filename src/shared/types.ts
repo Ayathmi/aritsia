@@ -41,9 +41,10 @@ export interface ToolCallRecord {
   endedAt?: number
 }
 
-/** Item #17: Interactive Ask tool state (N model options + 1 custom user answer + skip) */
 export interface AskQuestionState {
   askId: string
+  /** Confirmations have exactly two actions, approve and deny, in that order. */
+  kind?: 'confirmation'
   question: string
   options: string[]
   status: 'pending' | 'answered' | 'skipped'
@@ -358,36 +359,6 @@ export interface ExecutionCheckpoint {
   irreversible?: boolean
 }
 
-export interface StagingEntry {
-  id: string
-  sessionId: string
-  workspaceId: string
-  createdAt: number
-  action: 'psd_merge' | 'file_write' | 'batch_archive'
-  stagedPath: string
-  targetPath: string
-  summary: string
-  status: 'pending' | 'committed' | 'discarded'
-}
-
-export interface ProviderHealthResult {
-  providerId: string
-  ok: boolean
-  httpStatus?: number
-  status: 'ok' | 'invalid_format' | 'invalid_key' | 'insufficient_quota' | 'model_mismatch' | 'network_error'
-  latencyMs: number
-  message: string
-}
-
-export interface CacheStatsInfo {
-  totalBytes: number
-  fileCount: number
-  maxBytes: number
-  cacheDir: string
-  psdCacheDir: string
-  breakdown: Array<{ label: string; bytes: number; files: number }>
-}
-
 export interface TaskRouteTarget {
   providerId?: string
   model?: string
@@ -411,18 +382,6 @@ export interface TaskRoutingConfig {
   fallbackTextModel?: string
   fallbackImageProviderId?: string
   fallbackImageModel?: string
-}
-
-export interface DryRunPlan {
-  planId: string
-  toolName: string
-  riskLevel: 'medium' | 'high'
-  taintedByUntrustedData?: boolean
-  targetPaths: string[]
-  summary: string
-  scriptPreview?: string
-  riskFlags?: string[]
-  estimatedCostNote?: string
 }
 
 export interface ApiEndpointConfig {

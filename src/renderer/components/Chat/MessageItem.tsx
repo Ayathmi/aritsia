@@ -8,14 +8,10 @@ import {
   RefreshCw,
   Layers,
   Gauge,
-  Wrench,
   CheckCircle2,
   Loader2,
-  Terminal,
   Image as ImageIcon,
   MessageCircleQuestion,
-  Send,
-  SkipForward,
   Archive,
   Info,
   FileText,
@@ -51,7 +47,6 @@ interface MessageItemProps {
   onForkMessage?: (itemId: string) => void
 }
 
-/** Item #2: Flat expandable reasoning block directly on the canvas (NO rounded rectangle wrapper) */
 const FlatReasoningBlock: React.FC<{
   text: string
   active?: boolean
@@ -64,8 +59,9 @@ const FlatReasoningBlock: React.FC<{
     <div className="py-0.5">
       <button
         type="button"
+        aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="inline-flex items-center gap-1.5 text-[12px] text-ag-muted hover:text-ag-text transition py-0.5 select-none"
+        className="app-no-drag inline-flex min-h-9 items-center gap-1.5 text-xs text-ag-secondary hover:text-ag-text select-none"
       >
         {expanded ? (
           <ChevronDown className="w-3.5 h-3.5 shrink-0" />
@@ -74,11 +70,11 @@ const FlatReasoningBlock: React.FC<{
         )}
         <Brain className="w-3.5 h-3.5 shrink-0" />
         <span>{active ? t(locale, 'reasoningActive') : t(locale, 'reasoningTitle')}</span>
-        {active && <span className="w-1.5 h-1.5 rounded-full bg-white/80 animate-ag-pulse ml-0.5" />}
+        {active && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
       </button>
 
       {expanded && text && (
-        <div className="mt-1 ml-1.5 pl-3.5 border-l border-white/[0.1]">
+        <div className="mt-1 ml-1.5 pl-3.5 border-l border-ag-borderStrong">
           <MarkdownRenderer
             text={text}
             streaming={Boolean(active)}
@@ -92,149 +88,93 @@ const FlatReasoningBlock: React.FC<{
   )
 }
 
-/** Item #3: Expandable tool call inspector with raw command, output log, exit code, final result & images */
 const ToolCallInspectorRow: React.FC<{
   tc: ToolCallRecord
   locale: Locale
   onOpenImageLightbox: (path: string) => void
 }> = ({ tc, locale, onOpenImageLightbox }) => {
-  const hasImages = Boolean(tc.previewImages && tc.previewImages.length > 0)
-  const [expanded, setExpanded] = useState(hasImages)
-
-  const isExternalMcp = tc.name.startsWith('mcp__')
-  const toolLabel = isExternalMcp
+  const previews = tc.previewImages || []
+  const [expanded, setExpanded] = useState(previews.length > 0)
+  const toolLabel = tc.name.startsWith('mcp__')
     ? `MCP · ${tc.name.split('__').slice(2).join('__') || tc.name}`
     : t(locale, `tool_${tc.name}` as TranslationKey)
-
-  const statusText =
-    tc.status === 'running'
-      ? locale === 'zh_CN'
-        ? '运行中...'
-        : 'Running...'
-      : tc.interrupted
-        ? locale === 'zh_CN'
-          ? '已中断'
-          : 'Interrupted'
-        : tc.status === 'completed'
-          ? t(locale, 'toolSucceeded')
-          : t(locale, 'toolFailed')
-
-  const exitBadge =
-    tc.exitCode !== undefined ? t(locale, 'toolExitCode', { code: tc.exitCode }) : null
+  const zh = locale === 'zh_CN'
+  const command = tc.rawCommand || tc.argsSummary
+  const output = tc.outputLog || tc.error || tc.resultSummary
+  const exitCode = tc.exitCode !== undefined ? t(locale, 'toolExitCode', { code: tc.exitCode }) : ''
+  const status = tc.interrupted
+    ? { icon: AlertTriangle, label: zh ? '已中断' : 'Interrupted', style: 'text-ag-warn' }
+    : tc.status === 'running'
+      ? { icon: Loader2, label: zh ? '运行中' : 'Running', style: 'text-ag-accent animate-spin' }
+      : tc.status === 'completed'
+        ? { icon: CheckCircle2, label: t(locale, 'toolSucceeded'), style: 'text-ag-success' }
+        : { icon: AlertCircle, label: t(locale, 'toolFailed'), style: 'text-ag-danger' }
+  const Chevron = expanded ? ChevronDown : ChevronRight
 
   return (
-    <div className="rounded-xl bg-[#111216] border border-white/[0.08] overflow-hidden text-[12px]">
+    <div className="min-w-0 text-xs [overflow-wrap:anywhere]">
       <button
         type="button"
+        aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="w-full px-3 py-2 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] transition"
+        className="app-no-drag flex min-h-9 w-full items-center gap-2 text-left text-ag-secondary hover:text-ag-text"
       >
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          {expanded ? (
-            <ChevronDown className="w-3.5 h-3.5 text-ag-muted shrink-0" />
-          ) : (
-            <ChevronRight className="w-3.5 h-3.5 text-ag-muted shrink-0" />
-          )}
-          {tc.status === 'running' ? (
-            <Loader2 className="w-3.5 h-3.5 text-ag-accent animate-spin shrink-0" />
-          ) : tc.interrupted ? (
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-          ) : tc.status === 'completed' ? (
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          ) : (
-            <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
-          )}
-          <Wrench className="w-3 h-3 text-ag-muted shrink-0" />
-          <span className="text-white font-medium shrink-0">{toolLabel}</span>
-          {tc.argsSummary && <span className="text-ag-muted truncate">{tc.argsSummary}</span>}
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {hasImages && (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.06] text-[10.5px] text-ag-secondary">
-              <ImageIcon className="w-3 h-3" />
-              <span>{tc.previewImages!.length}</span>
+        <Chevron className="size-3.5 shrink-0" aria-hidden />
+        <status.icon className={`size-3.5 shrink-0 ${status.style}`} aria-hidden />
+        <span className="min-w-0 font-medium text-ag-text">{toolLabel}</span>
+        {tc.argsSummary && !expanded && (
+          <span className="hidden min-w-0 flex-1 truncate text-ag-muted sm:block">{tc.argsSummary}</span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-2">
+          {previews.length > 0 && (
+            <span className="inline-flex items-center gap-1">
+              <ImageIcon className="size-3.5" aria-hidden />
+              {previews.length}
             </span>
           )}
-          {tc.status !== 'running' && (
-            <span
-              className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
-                tc.interrupted
-                  ? 'bg-amber-500/15 text-amber-300'
-                  : tc.status === 'error'
-                    ? 'bg-red-500/15 text-red-300'
-                    : 'bg-emerald-500/15 text-emerald-300'
-              }`}
-            >
-              {statusText}
-              {exitBadge ? ` (${exitBadge})` : ''}
-            </span>
-          )}
-        </div>
+          <span>{status.label}</span>
+        </span>
       </button>
 
       {expanded && (
-        <div className="px-3.5 pb-3 pt-2.5 border-t border-white/[0.06] space-y-2.5 bg-[#0c0d11]/80">
-          {/* Raw Invocation Command / Arguments */}
-          {(tc.rawCommand || tc.argsSummary) && (
-            <div className="space-y-1">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-ag-muted">
-                <Terminal className="w-3 h-3" />
-                <span>{t(locale, 'toolRawCommand')}</span>
-              </div>
-              <pre className="p-2.5 rounded-lg bg-[#09090d] border border-white/[0.06] text-[11.5px] text-ag-text font-mono whitespace-pre-wrap break-all max-h-[180px] overflow-auto select-text">
-                {tc.rawCommand || tc.argsSummary}
+        <div className="ml-1.5 space-y-3 border-l border-ag-borderStrong pl-3.5 py-1 text-ag-secondary">
+          {command && (
+            <div>
+              <div className="mb-1 font-medium">{t(locale, 'toolRawCommand')}</div>
+              <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap font-mono leading-relaxed text-ag-text select-text">
+                {command}
               </pre>
             </div>
           )}
-
-          {/* Output Log */}
-          {(tc.outputLog || tc.resultSummary || tc.error) && (
-            <div className="space-y-1">
-              <div className="text-[11px] font-medium text-ag-muted">
-                {t(locale, 'toolOutputLog')}
-              </div>
-              <pre
-                className={`p-2.5 rounded-lg bg-[#09090d] border border-white/[0.06] text-[11.5px] font-mono whitespace-pre-wrap break-all max-h-[240px] overflow-auto select-text ${
-                  tc.status === 'error' ? 'text-red-300/90' : 'text-ag-secondary'
-                }`}
-              >
-                {tc.outputLog || tc.error || tc.resultSummary}
+          {output && (
+            <div>
+              <div className="mb-1 font-medium">{t(locale, 'toolOutputLog')}</div>
+              <pre className={`max-h-60 overflow-y-auto whitespace-pre-wrap font-mono leading-relaxed select-text ${tc.status === 'error' ? 'text-ag-danger' : 'text-ag-text'}`}>
+                {output}
               </pre>
             </div>
           )}
-
-          {/* Final Result Summary */}
-          <div className="flex items-center justify-between gap-2 text-[11.5px] pt-0.5">
-            <span className="text-ag-muted">{t(locale, 'toolFinalResult')}</span>
-            <span
-              className={`font-medium ${
-                tc.status === 'error'
-                  ? 'text-red-300'
-                  : tc.status === 'completed'
-                    ? 'text-emerald-300'
-                    : 'text-ag-accent'
-              }`}
-            >
-              {tc.finalResult ||
-                `${statusText}${exitBadge ? ` · ${exitBadge}` : ''}`}
-            </span>
-          </div>
-
-          {/* Inline Image Previews (e.g., Illustrator/Photoshop canvas screenshots, generated art) */}
-          {tc.previewImages && tc.previewImages.length > 0 && (
-            <div className="pt-1 grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {tc.previewImages.map((imgPath, idx) => (
+          {(exitCode || (tc.finalResult && tc.finalResult !== output)) && (
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 select-text">
+              {tc.finalResult && tc.finalResult !== output && (
+                <span>{t(locale, 'toolFinalResult')} · {tc.finalResult}</span>
+              )}
+              {exitCode && <span className="tabular-nums">{exitCode}</span>}
+            </div>
+          )}
+          {previews.length > 0 && (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {previews.map((imgPath, idx) => (
                 <button
-                  key={`${tc.id}_img_${idx}`}
+                  key={imgPath}
                   type="button"
                   onClick={() => onOpenImageLightbox(imgPath)}
-                  className="group relative rounded-lg overflow-hidden bg-checkerboard border border-white/[0.1] hover:border-white/30 transition"
+                  className="app-no-drag overflow-hidden rounded-md bg-checkerboard"
                 >
                   <img
                     src={window.aritsia.toFileUrl(imgPath)}
-                    alt={`Tool preview ${idx + 1}`}
-                    className="w-full max-h-[200px] object-contain"
+                    alt={zh ? `工具预览 ${idx + 1}` : `Tool preview ${idx + 1}`}
+                    className="max-h-[200px] w-full object-contain"
                   />
                 </button>
               ))}
@@ -246,198 +186,126 @@ const ToolCallInspectorRow: React.FC<{
   )
 }
 
-/** Item #17: Interactive Ask tool card with N model options + 1 custom user input + Submit & Skip + Unread Dot */
 const AskQuestionCard: React.FC<{
   ask: AskQuestionState
   locale: Locale
 }> = ({ ask, locale }) => {
   const answerAskQuestion = useAppStore((s) => s.answerAskQuestion)
-  const [selectedIdx, setSelectedIdx] = useState<number | 'custom'>(
-    ask.options.length > 0 ? 0 : 'custom'
-  )
+  const [selected, setSelected] = useState<number | 'custom'>(ask.options.length ? 0 : 'custom')
   const [customText, setCustomText] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const groupId = useId()
 
-  const isPending = ask.status === 'pending'
-
-  const effectiveAnswer =
-    selectedIdx === 'custom'
-      ? customText.trim()
-      : (ask.options[selectedIdx] ?? '').trim()
-
-  const handleSubmit = async () => {
-    if (!isPending || !effectiveAnswer || submitting) return
+  const submit = async (answer: string, skipped = false) => {
     setSubmitting(true)
     try {
-      await answerAskQuestion(ask.askId, effectiveAnswer, false)
+      await answerAskQuestion(ask.askId, answer, skipped)
     } finally {
       setSubmitting(false)
     }
   }
 
-  const handleSkip = async () => {
-    if (!isPending || submitting) return
-    setSubmitting(true)
-    try {
-      await answerAskQuestion(ask.askId, '', true)
-    } finally {
-      setSubmitting(false)
-    }
+  const question = (
+    <div className="max-h-[40dvh] min-w-0 select-text overflow-y-auto whitespace-pre-wrap pr-1 leading-relaxed [overflow-wrap:anywhere]">
+      {ask.question}
+    </div>
+  )
+  if (ask.status !== 'pending') {
+    return (
+      <details className="min-w-0 text-[13px] text-ag-secondary [overflow-wrap:anywhere]">
+        <summary className="cursor-pointer py-2">
+          {ask.status === 'skipped' ? t(locale, 'askCardSkipped') : (
+            <>
+              {t(locale, 'askCardAnswered')} · <span className="whitespace-pre-wrap text-ag-text">{ask.answer}</span>
+            </>
+          )}
+        </summary>
+        {question}
+      </details>
+    )
   }
+
+  const custom = selected === 'custom'
+  const answer = (custom ? customText : ask.options[selected]).trim()
+  const secondaryAction = 'app-no-drag min-h-10 px-3 py-1.5 text-ag-secondary hover:text-ag-text disabled:opacity-50'
+  const primaryAction = 'ag-primary-button min-h-10 rounded-lg px-4 py-1.5 font-medium disabled:opacity-50'
 
   return (
-    <div
-      className={`rounded-2xl border p-4 space-y-3 transition ${
-        isPending
-          ? 'bg-[#14151c] border-amber-400/35 shadow-[0_0_24px_rgba(251,191,36,0.06)]'
-          : 'bg-[#111216] border-white/[0.08]'
-      }`}
-    >
-      {/* Header with Unread Status Dot while pending */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[12px] font-medium">
-          {isPending ? (
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shadow-[0_0_8px_rgba(251,191,36,0.7)] shrink-0" />
-          ) : ask.status === 'answered' ? (
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          ) : (
-            <SkipForward className="w-3.5 h-3.5 text-ag-muted shrink-0" />
-          )}
-          <MessageCircleQuestion className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-          <span className={isPending ? 'text-amber-200' : 'text-ag-secondary'}>
-            {isPending
-              ? t(locale, 'askCardTitle')
-              : ask.status === 'answered'
-                ? t(locale, 'askCardAnswered')
-                : t(locale, 'askCardSkipped')}
-          </span>
-        </div>
-      </div>
-
-      {/* Question text */}
-      <div className="text-[13.5px] leading-relaxed text-white font-medium whitespace-pre-wrap">
-        {ask.question}
-      </div>
-
-      {isPending ? (
+    <section className="min-w-0 space-y-2 border-l-2 border-ag-accent pl-3 text-[13px] text-ag-text [overflow-wrap:anywhere] sm:pl-4">
+      {ask.kind === 'confirmation' ? (
         <>
-          {/* N model-defined choices + 1 custom free-text choice */}
-          <div className="space-y-1.5">
-            {ask.options.map((opt, idx) => {
-              const active = selectedIdx === idx
-              return (
-                <button
-                  key={`${ask.askId}_opt_${idx}`}
-                  type="button"
-                  onClick={() => setSelectedIdx(idx)}
-                  className={`w-full px-3 py-2 rounded-xl border text-left text-[12.5px] flex items-center gap-2.5 transition ${
-                    active
-                      ? 'bg-white/[0.1] border-amber-300/50 text-white'
-                      : 'bg-white/[0.025] border-white/[0.07] text-ag-secondary hover:bg-white/[0.05] hover:text-white'
-                  }`}
-                >
-                  <span
-                    className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
-                      active ? 'border-amber-300 bg-amber-300/20' : 'border-white/25'
-                    }`}
-                  >
-                    {active && <span className="w-2 h-2 rounded-full bg-amber-300" />}
-                  </span>
-                  <span className="flex-1">{opt}</span>
-                </button>
-              )
-            })}
-
-            {/* The +1 Custom User Input Option */}
-            <div
-              onClick={() => setSelectedIdx('custom')}
-              className={`px-3 py-2 rounded-xl border flex items-start gap-2.5 transition cursor-text ${
-                selectedIdx === 'custom'
-                  ? 'bg-white/[0.08] border-amber-300/50'
-                  : 'bg-white/[0.02] border-white/[0.07] hover:border-white/[0.14]'
-              }`}
-            >
-              <span
-                className={`mt-1 w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
-                  selectedIdx === 'custom' ? 'border-amber-300 bg-amber-300/20' : 'border-white/25'
-                }`}
-              >
-                {selectedIdx === 'custom' && <span className="w-2 h-2 rounded-full bg-amber-300" />}
-              </span>
-              <input
-                type="text"
-                value={customText}
-                onFocus={() => setSelectedIdx('custom')}
-                onChange={(e) => {
-                  setSelectedIdx('custom')
-                  setCustomText(e.target.value)
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault()
-                    void handleSubmit()
-                  }
-                }}
-                placeholder={t(locale, 'askCustomPlaceholder')}
-                className="flex-1 bg-transparent text-[12.5px] text-white placeholder:text-ag-muted focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Manual Submit & Manual Skip buttons */}
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => void handleSkip()}
-              className="px-3 py-1.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] text-[12px] text-ag-secondary hover:text-white flex items-center gap-1.5 transition disabled:opacity-40"
-            >
-              <SkipForward className="w-3.5 h-3.5" />
-              <span>{t(locale, 'askSkipBtn')}</span>
+          {question}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button type="button" disabled={submitting} className={secondaryAction} onClick={() => void submit(ask.options[1])}>
+              {ask.options[1]}
             </button>
-
-            <button
-              type="button"
-              disabled={!effectiveAnswer || submitting}
-              onClick={() => void handleSubmit()}
-              className="px-4 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1.5 transition disabled:opacity-35"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>{t(locale, 'askSubmitBtn')}</span>
+            <button type="button" disabled={submitting} className={primaryAction} onClick={() => void submit(ask.options[0])}>
+              {ask.options[0]}
             </button>
           </div>
         </>
       ) : (
-        <div className="text-[12.5px] text-ag-secondary bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-2">
-          {ask.status === 'answered' ? ask.answer : t(locale, 'askCardSkipped')}
-        </div>
+        <>
+          <div className="flex items-center gap-2 font-medium text-ag-secondary">
+            <MessageCircleQuestion className="size-4 shrink-0" aria-hidden />
+            {t(locale, 'askCardTitle')}
+          </div>
+          <div id={groupId}>{question}</div>
+          <fieldset className="min-w-0" aria-labelledby={groupId} disabled={submitting}>
+            {ask.options.map((option, index) => (
+              <label key={index} className="flex min-h-10 cursor-pointer items-center gap-2.5 py-1.5">
+                <input
+                  type="radio"
+                  name={groupId}
+                  checked={selected === index}
+                  onChange={() => setSelected(index)}
+                  className="size-4 shrink-0 accent-ag-accent"
+                />
+                <span className={`min-w-0 whitespace-pre-wrap ${selected === index ? 'font-medium' : 'text-ag-secondary'}`}>{option}</span>
+              </label>
+            ))}
+            <div className="flex items-start gap-2.5">
+              {ask.options.length > 0 && (
+                <input
+                  type="radio"
+                  aria-label={t(locale, 'askCustomPlaceholder')}
+                  name={groupId}
+                  checked={custom}
+                  onChange={() => setSelected('custom')}
+                  className="mt-3 size-4 shrink-0 accent-ag-accent"
+                />
+              )}
+              <textarea
+                rows={2}
+                value={customText}
+                onFocus={() => setSelected('custom')}
+                onChange={(event) => setCustomText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    if (answer) void submit(answer)
+                  }
+                }}
+                aria-label={t(locale, 'askCustomPlaceholder')}
+                placeholder={t(locale, 'askCustomPlaceholder')}
+                className="min-w-0 flex-1 resize-y rounded-md bg-ag-surface px-3 py-2 leading-relaxed placeholder:text-ag-muted focus:outline-ag-accent"
+              />
+            </div>
+          </fieldset>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button type="button" disabled={submitting} onClick={() => void submit('', true)} className={secondaryAction}>
+              {t(locale, 'askSkipBtn')}
+            </button>
+            <button type="button" disabled={!answer || submitting} onClick={() => void submit(answer)} className={primaryAction}>
+              {t(locale, 'askSubmitBtn')}
+            </button>
+          </div>
+        </>
       )}
-    </div>
+    </section>
   )
 }
 
-/** Markdown text block renderer (GFM, tables, syntax highlighting, KaTeX math) */
-const MarkdownBlock: React.FC<{
-  text: string
-  streaming?: boolean
-  locale: Locale
-  onContextMenu: (e: React.MouseEvent) => void
-}> = ({ text, streaming, locale, onContextMenu }) => {
-  if (!text) return null
-  return (
-    <div className="py-0.5">
-      <MarkdownRenderer
-        text={text}
-        streaming={streaming}
-        variant="reply"
-        locale={locale}
-        onContextMenu={onContextMenu}
-      />
-    </div>
-  )
-}
-
-/** Item #19: Collapsible Context Compaction Checkpoint Card */
 const CompactionCheckpointCard: React.FC<{
   item: TimelineItem
   locale: Locale
@@ -445,22 +313,23 @@ const CompactionCheckpointCard: React.FC<{
   const [expanded, setExpanded] = useState(false)
   const meta = item.compactionSummary!
   return (
-    <div className="rounded-xl bg-[#111318] border border-emerald-500/20 overflow-hidden">
+    <div className="min-w-0 border-y border-ag-border [overflow-wrap:anywhere]">
       <button
         type="button"
+        aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="w-full px-3.5 py-2 flex items-center justify-between gap-3 text-[12px] text-emerald-200/90 hover:bg-white/[0.025] transition"
+        className="app-no-drag flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2.5 text-left text-xs text-ag-secondary hover:text-ag-text"
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <span className="flex items-center gap-2 min-w-0">
           {expanded ? (
-            <ChevronDown className="w-3.5 h-3.5 text-emerald-300/70 shrink-0" />
+            <ChevronDown className="size-3.5 shrink-0" />
           ) : (
-            <ChevronRight className="w-3.5 h-3.5 text-emerald-300/70 shrink-0" />
+            <ChevronRight className="size-3.5 shrink-0" />
           )}
-          <Archive className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          <span className="font-medium truncate">{t(locale, 'compactionCardTitle')}</span>
-        </div>
-        <span className="text-[11px] text-ag-muted shrink-0">
+          <Archive className="size-3.5 shrink-0" />
+          <span className="font-medium">{t(locale, 'compactionCardTitle')}</span>
+        </span>
+        <span className="text-ag-muted">
           {locale === 'zh_CN'
             ? `已精简 ${meta.compactedCount} 条 · 节省约 ${meta.estimatedSavedTokens.toLocaleString()} tok`
             : `${meta.compactedCount} compacted · ~${meta.estimatedSavedTokens.toLocaleString()} tok saved`}
@@ -468,7 +337,7 @@ const CompactionCheckpointCard: React.FC<{
       </button>
 
       {expanded && (
-        <div className="px-4 py-3 border-t border-white/[0.06] text-[12px] leading-relaxed text-ag-secondary whitespace-pre-wrap select-text">
+        <div className="pb-3 text-xs leading-relaxed text-ag-secondary whitespace-pre-wrap select-text">
           {meta.summary}
         </div>
       )}
@@ -497,7 +366,7 @@ const InlineGeneratedImages: React.FC<{
         aria-label={toggleLabel}
         title={toggleLabel}
         onClick={() => setExpanded((value) => !value)}
-        className="app-no-drag flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-ag-secondary transition hover:bg-white/[0.04]"
+        className="app-no-drag flex min-h-10 w-full items-center gap-2 text-left text-xs text-ag-secondary hover:text-ag-text"
       >
         {expanded ? (
           <ChevronDown className="size-3.5 shrink-0" aria-hidden />
@@ -519,7 +388,7 @@ const InlineGeneratedImages: React.FC<{
                 <button
                   type="button"
                   onClick={() => onOpenImageLightbox(img.path)}
-                  className="rounded-xl overflow-hidden bg-checkerboard border border-ag-border hover:border-ag-borderStrong transition"
+                  className="app-no-drag overflow-hidden rounded-lg bg-checkerboard"
                 >
                   <img
                     src={source}
@@ -569,15 +438,15 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     }
   }
 
-  // Synthesize chronological blocks (uses item.blocks when present; falls back gracefully for legacy saved chats)
+  // Older sessions store reasoning, calls and text as separate fields.
   const renderBlocks: AssistantContentBlock[] = useMemo(() => {
     if (item.role !== 'assistant') return []
     if (item.blocks && item.blocks.length > 0) {
       return item.blocks
     }
-    const fallback: AssistantContentBlock[] = []
+    const legacyBlocks: AssistantContentBlock[] = []
     if (item.reasoning || item.isReasoningActive) {
-      fallback.push({
+      legacyBlocks.push({
         id: `${item.id}_legacy_r`,
         type: 'reasoning',
         text: item.reasoning || '',
@@ -586,7 +455,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     }
     if (item.toolCalls && item.toolCalls.length > 0) {
       for (const tc of item.toolCalls) {
-        fallback.push({
+        legacyBlocks.push({
           id: `${item.id}_legacy_tc_${tc.id}`,
           type: 'tool',
           toolCall: tc
@@ -594,13 +463,13 @@ export const MessageItem: React.FC<MessageItemProps> = ({
       }
     }
     if (item.content) {
-      fallback.push({
+      legacyBlocks.push({
         id: `${item.id}_legacy_t`,
         type: 'text',
         text: item.content
       })
     }
-    return fallback
+    return legacyBlocks
   }, [item.role, item.blocks, item.id, item.reasoning, item.isReasoningActive, item.toolCalls, item.content])
 
   const renderFooter = () => {
@@ -663,8 +532,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
       )
     }
     return (
-      <div className="flex justify-center animate-ag-fade-up">
-        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-[12px] text-ag-secondary max-w-[85%]">
+      <div className="flex justify-center">
+        <div className="inline-flex max-w-[90%] items-center gap-2 py-1.5 text-xs text-ag-secondary [overflow-wrap:anywhere]">
           <Info className="w-3.5 h-3.5 text-ag-muted shrink-0" />
           <span className="whitespace-pre-wrap">{item.content}</span>
         </div>
@@ -675,8 +544,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   // User message bubble
   if (item.role === 'user') {
     return (
-      <div className="flex justify-end animate-ag-fade-up">
-        <div className="max-w-[90%] sm:max-w-[78%] rounded-2xl bg-[#18181f] border border-white/[0.08] px-3.5 sm:px-4 py-2.5 space-y-2.5">
+      <div className="flex justify-end">
+        <div className="min-w-0 max-w-[90%] space-y-2 rounded-xl bg-ag-surface px-3.5 py-2.5 [overflow-wrap:anywhere] sm:max-w-[78%] sm:px-4">
           {item.attachments && item.attachments.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {item.attachments.map((att) => {
@@ -703,7 +572,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                           onOpenImageLightbox(att.selection?.extractedPath || att.path)
                         }
                       }}
-                      className="group flex items-center gap-2 p-1.5 pr-2.5 rounded-lg bg-[#111115] border border-white/[0.07] hover:border-white/[0.15] transition text-left"
+                      className="app-no-drag flex min-w-0 items-center gap-2 py-1 text-left hover:text-ag-accent"
                     >
                       <div className="w-9 h-9 rounded-md bg-checkerboard overflow-hidden flex items-center justify-center shrink-0">
                         {imgSrc ? (
@@ -713,16 +582,16 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                             className="w-full h-full object-contain"
                           />
                         ) : isOffice ? (
-                          <OfficeIcon className="w-4 h-4 text-sky-400" />
+                          <OfficeIcon className="size-4 text-ag-accent" />
                         ) : (
                           <Layers className="w-4 h-4 text-ag-secondary" />
                         )}
                       </div>
                       <div className="min-w-0">
-                        <div className="text-[11.5px] text-white truncate max-w-[160px]">
+                        <div className="max-w-[200px] text-xs font-medium">
                           {att.name}
                         </div>
-                        <div className="text-[10px] text-ag-muted">
+                        <div className="text-[11px] text-ag-muted">
                           {isOffice && att.officeInfo
                             ? `${att.officeInfo.format.toUpperCase()} · ${t(locale, 'officePreviewEditBtn')}`
                             : att.width && att.height
@@ -742,7 +611,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
           {item.content && (
             <div
               onContextMenu={handleContextMenu}
-              className="text-[13.5px] leading-relaxed text-white whitespace-pre-wrap select-text"
+              className="text-sm leading-relaxed text-ag-text whitespace-pre-wrap select-text"
             >
               {item.content}
             </div>
@@ -762,135 +631,117 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   const hasVisibleOutput = renderBlocks.length > 0
 
   return (
-    <div className="flex justify-start animate-ag-fade-up">
-      <div className="w-full space-y-2.5">
-        {/* Subtle model + metrics header */}
-        <div className="flex items-center gap-2 text-[11.5px] text-ag-muted">
-          <VendorIcon modelId={item.model || ''} className="w-3.5 h-3.5" />
-          <span className="text-ag-secondary font-medium">{item.model || 'Aritsia'}</span>
+    <div className="w-full min-w-0 space-y-2 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ag-muted">
+        <VendorIcon modelId={item.model || ''} className="w-3.5 h-3.5" />
+        <span className="text-ag-secondary font-medium">{item.model || 'Aritsia'}</span>
 
-          {item.usage?.tokensPerSecond ? (
-            <span className="flex items-center gap-1 text-[11px] text-ag-muted">
-              <Gauge className="w-3 h-3" />
-              {item.usage.tokensPerSecond} {t(locale, 'tokensPerSec')}
-            </span>
-          ) : null}
+        {item.usage?.tokensPerSecond ? (
+          <span className="flex items-center gap-1 text-[11px] text-ag-muted">
+            <Gauge className="w-3 h-3" />
+            {item.usage.tokensPerSecond} {t(locale, 'tokensPerSec')}
+          </span>
+        ) : null}
 
-          {item.usage?.totalTokens ? (
-            <span className="text-[11px] text-ag-muted">
-              · {item.usage.totalTokens.toLocaleString()} tok
-            </span>
-          ) : null}
+        {item.usage?.totalTokens ? (
+          <span className="text-[11px] text-ag-muted">
+            · {item.usage.totalTokens.toLocaleString()} tok
+          </span>
+        ) : null}
+      </div>
 
-        </div>
-
-        {/* Chronologically Interleaved Blocks: Multiple Flat Reasoning Sections, Tools, Ask Prompts, & Output */}
-        {renderBlocks.map((block) => {
-          if (block.type === 'reasoning') {
-            return (
-              <FlatReasoningBlock
-                key={block.id}
-                text={block.text}
-                active={block.active}
-                locale={locale}
-                onContextMenu={handleContextMenu}
-              />
-            )
-          }
-          if (block.type === 'tool') {
-            return (
-              <ToolCallInspectorRow
-                key={block.id}
-                tc={block.toolCall}
-                locale={locale}
-                onOpenImageLightbox={onOpenImageLightbox}
-              />
-            )
-          }
-          if (block.type === 'ask') {
-            return <AskQuestionCard key={block.id} ask={block.ask} locale={locale} />
-          }
+      {renderBlocks.map((block) => {
+        if (block.type === 'reasoning') {
           return (
-            <MarkdownBlock
+            <FlatReasoningBlock
               key={block.id}
               text={block.text}
-              streaming={Boolean(item.isStreaming)}
+              active={block.active}
               locale={locale}
               onContextMenu={handleContextMenu}
             />
           )
-        })}
-
-        {/* Streaming waiting dots when no block has arrived yet */}
-        {item.isStreaming && !hasVisibleOutput && (
-          <div className="flex items-center gap-1.5 py-2 text-ag-muted text-[12.5px]">
-            <span className="w-1.5 h-1.5 rounded-full bg-white/75 animate-bounce" />
-            <span
-              className="w-1.5 h-1.5 rounded-full bg-white/75 animate-bounce"
-              style={{ animationDelay: '120ms' }}
+        }
+        if (block.type === 'tool') {
+          return (
+            <ToolCallInspectorRow
+              key={block.id}
+              tc={block.toolCall}
+              locale={locale}
+              onOpenImageLightbox={onOpenImageLightbox}
             />
-            <span
-              className="w-1.5 h-1.5 rounded-full bg-white/75 animate-bounce"
-              style={{ animationDelay: '240ms' }}
-            />
-          </div>
-        )}
-
-        {/* Retry Status Banner */}
-        {item.retryAttempt && (
-          <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[12px] text-amber-200">
-            <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-            <span>
-              {t(locale, 'retryingStatus', {
-                attempt: item.retryAttempt,
-                delay: delayLabel
-              })}
-            </span>
-          </div>
-        )}
-
-        {/* Live intermediate partial image preview during Agent / Responses GPT-Image streaming */}
-        {item.partialImagePath && (
-          <div className="relative rounded-xl overflow-hidden bg-checkerboard border border-ag-accent/30 inline-flex max-w-full">
-            <img
-              src={window.aritsia.toFileUrl(item.partialImagePath)}
-              alt="Partial streaming preview"
-              className="max-h-[300px] object-contain"
-            />
-            <span className="absolute bottom-2 right-2 px-2.5 py-0.5 rounded-full bg-black/60 text-white text-[11px] backdrop-blur-sm">
-              {locale === 'zh_CN'
-                ? `中间预览 #${item.partialImageIndex || 1}`
-                : `Partial #${item.partialImageIndex || 1}`}
-            </span>
-          </div>
-        )}
-
-        {item.images && item.images.length > 0 && (
-          <InlineGeneratedImages
-            images={item.images}
+          )
+        }
+        if (block.type === 'ask') {
+          return <AskQuestionCard key={block.id} ask={block.ask} locale={locale} />
+        }
+        return (
+          <MarkdownRenderer
+            key={block.id}
+            text={block.text}
+            streaming={Boolean(item.isStreaming)}
             locale={locale}
-            onOpenImageLightbox={onOpenImageLightbox}
+            onContextMenu={handleContextMenu}
           />
-        )}
+        )
+      })}
 
-        {/* Error Display */}
-        {item.error && !item.retryAttempt && (
-          <div className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-red-500/10 border border-red-500/25 text-[12.5px] text-red-300">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span className="break-all">{item.error}</span>
-          </div>
-        )}
+      {item.isStreaming && !hasVisibleOutput && (
+        <div className="flex items-center gap-1.5 py-2 text-ag-muted text-[12.5px]">
+          <Loader2 className="size-4 animate-spin" aria-label={locale === 'zh_CN' ? '正在生成回复' : 'Generating response'} />
+        </div>
+      )}
 
-        {/* Application Interruption Warning (cross-platform: shown right where thinking/output/tool was interrupted) */}
-        {item.interrupted && !item.isStreaming && (
-          <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-amber-500/12 border border-amber-400/35 text-[12.5px] text-amber-200">
-            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
-            <span>{t(locale, 'modelInterruptedWarn')}</span>
-          </div>
-        )}
+      {item.retryAttempt && (
+        <div className="flex items-center gap-2 py-2 text-xs text-ag-warn">
+          <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span>
+            {t(locale, 'retryingStatus', {
+              attempt: item.retryAttempt,
+              delay: delayLabel
+            })}
+          </span>
+        </div>
+      )}
 
-        {renderFooter()}
-      </div>
+      {item.partialImagePath && (
+        <div className="relative inline-flex max-w-full overflow-hidden rounded-lg bg-checkerboard">
+          <img
+            src={window.aritsia.toFileUrl(item.partialImagePath)}
+            alt="Partial streaming preview"
+            className="max-h-[300px] object-contain"
+          />
+          <span className="absolute bottom-2 right-2 px-2.5 py-0.5 rounded-full bg-black/60 text-white text-[11px] backdrop-blur-sm">
+            {locale === 'zh_CN'
+              ? `中间预览 #${item.partialImageIndex || 1}`
+              : `Partial #${item.partialImageIndex || 1}`}
+          </span>
+        </div>
+      )}
+
+      {item.images && item.images.length > 0 && (
+        <InlineGeneratedImages
+          images={item.images}
+          locale={locale}
+          onOpenImageLightbox={onOpenImageLightbox}
+        />
+      )}
+
+      {item.error && !item.retryAttempt && (
+        <div role="alert" className="flex items-start gap-2 py-2 text-[13px] text-ag-danger">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span className="min-w-0 whitespace-pre-wrap select-text">{item.error}</span>
+        </div>
+      )}
+
+      {item.interrupted && !item.isStreaming && (
+        <div className="flex items-center gap-2 py-2 text-[13px] text-ag-warn">
+          <AlertTriangle className="size-4 shrink-0" />
+          <span>{t(locale, 'modelInterruptedWarn')}</span>
+        </div>
+      )}
+
+      {renderFooter()}
     </div>
   )
 }

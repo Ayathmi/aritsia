@@ -30,13 +30,12 @@ import {
   supportsGptImageStreaming
 } from '../src/shared/image-response'
 import { recoverInterruptedSession } from '../src/shared/session-recovery'
-import { AUTO_RETRY_DELAYS_MS, withAutoRetry } from '../src/main/retry'
 import {
   createInitialQueueState,
   enqueueImageResult,
+  insertCompactionCheckpoint,
   onTextPhaseTransition
 } from '../src/shared/timelineQueue'
-import { buildStatsOverview } from '../src/main/usage-store'
 import {
   ADOBE_READ_TOOLS,
   ADOBE_WRITE_TOOLS,
@@ -50,15 +49,27 @@ import {
 } from '../src/shared/agent-tools'
 import { renderFullMarkdownToHtml } from '../src/shared/markdown'
 import {
-  buildPwshPreviewCommand,
   buildShellPreviewCommand,
   getDefaultMcpShell,
   parseRawArgsToPairs
 } from '../src/shared/mcp-utils'
 import {
+  AUTO_RETRY_DELAYS_MS,
   buildOfficeAttachmentContextText,
+  buildStatsOverview,
+  canAgentCommunicate,
   computeStepUsageMetrics,
+  getActiveContextSlice,
+  estimateTimelineTokens,
+  pruneHistoryForPrompt,
+  getAgentDepth,
   isLocalOnlyAttachment,
+  resolveUserAsk,
+  shouldAutoCompact,
+  waitForUserAsk,
+  withAutoRetry
+} from '../src/core/pure-engine'
+import {
   resolveEffectiveImageConfig,
   resolveEffectiveTextConfig
 } from '../src/main/openai-service'
@@ -70,19 +81,9 @@ import {
   formatOfficeToolHistory,
   normalizeOfficeWorkspaceFile
 } from '../src/core/office-tools'
-import {
-  estimateTimelineTokens,
-  getActiveContextSlice,
-  pruneHistoryForPrompt,
-  shouldAutoCompact
-} from '../src/main/compaction'
-import {
-  buildRunningAgentTreeItems,
-  canAgentCommunicate,
-  getAgentDepth
-} from '../src/main/subagent-manager'
+import { runContextCompaction } from '../src/core/compaction'
+import { buildRunningAgentTreeItems } from '../src/main/subagent-manager'
 import { buildTraceTimeProjection, mapTimestampToVirtual } from '../src/shared/trace-layout'
-import { resolveUserAsk, waitForUserAsk } from '../src/main/ask-registry'
 import { t } from '../src/shared/i18n'
 import type {
   AppSettings,
@@ -168,7 +169,28 @@ describe('Auto-retry controller (exact 5-step schedule)', () => {
     expect(Array.from(AUTO_RETRY_DELAYS_MS)).toEqual([0, 1000, 5000, 10000, 30000])
   })
 
-  it('retries 5 times and succeeds when 4th attempt passes', async () => {
+  it.each([
+    new DOMException('Cancelled', 'AbortError'),
+    Object.assign(new Error('Cancelled'), { code: 'ABORT_ERR' }),
+    new Error('HTTP 0: ABORTED')
+  ])('does not retry a cancellation from either runtime (%s)', async (error) => {
+    let attempts = 0
+    await expect(withAutoRetry(async () => {
+      attempts++
+      throw error
+    }, { delaysMs: [0] })).rejects.toBe(error)
+    expect(attempts).toBe(1)
+  })
+
+  it('retries a transport failure which mentions an aborted connection', async () => {
+    const outcome = await withAutoRetry(async (attempt) => {
+      if (attempt === 0) throw new Error('Connection aborted by upstream proxy')
+      return 'ok'
+    }, { delaysMs: [0] })
+    expect(outcome).toEqual({ result: 'ok', retriesUsed: 1 })
+  })
+
+  it('succeeds on the fourth attempt', async () => {
     const recorded: Array<{ attempt: number; delayMs: number }> = []
     let calls = 0
     const { result, retriesUsed } = await withAutoRetry(
@@ -496,7 +518,7 @@ describe('v1.0.3 multi-provider image APIs, presets, Adobe tools, and MCP pwsh p
       userConfigValues: { api_token: 'tok 123' }
     }
 
-    const preview = buildPwshPreviewCommand(server)
+    const preview = buildShellPreviewCommand(server, 'pwsh')
     expect(preview).toContain("$env:API_KEY = 'sec''ret'")
     expect(preview).toContain("& node --config D:\\Aritsia\\mcp\\demo/cfg.json --token 'tok 123'")
   })
@@ -649,7 +671,47 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
     ]
     const activeSlice = getActiveContextSlice(withCheckpoint)
     expect(activeSlice[0].id).toBe('cmp_1')
+    expect(estimateTimelineTokens([activeSlice[0]])).toBe(600 + Math.ceil('Summary checkpoint'.length / 3.2))
     expect(estimateTimelineTokens(activeSlice)).toBeGreaterThan(600)
+  })
+
+  it('keeps the recent user turn and concurrent replies after a real checkpoint', async () => {
+    const items: TimelineItem[] = Array.from({ length: 6 }, (_, index) => ({
+      id: String(index), role: 'user', mode: 'text', createdAt: index, content: 'message ' + index
+    }))
+    items[0].pinned = true
+    const endpoint = { baseUrl: 'https://example.test/v1', apiType: 'responses' as const, apiKey: 'test' }
+    const result = await runContextCompaction({ endpoint, items, model: 'model' }, async ({ url, body }) => {
+      expect(url).toBe('https://example.test/v1/responses')
+      expect(body).toContain('message 1')
+      expect(body).not.toContain('message 5')
+      return { output: [{ content: [{ text: 'Summary' }] }] }
+    })
+    expect(result?.summary).toContain('message 0')
+    expect(result?.summary).toContain('Summary')
+    const newer = [...items, { ...items[5], id: 'reply' }]
+    const timeline = insertCompactionCheckpoint(newer, {
+      id: 'checkpoint', role: 'system', mode: 'text', createdAt: 7,
+      content: result!.summary, compactionSummary: result!
+    })
+    expect(getActiveContextSlice(timeline).map((item) => item.id))
+      .toEqual(['checkpoint', '2', '3', '4', '5', 'reply'])
+  })
+
+  it('surfaces compaction failures instead of replacing history with an excerpt', async () => {
+    const params = {
+      endpoint: { baseUrl: 'https://example.test/v1', apiType: 'chat_completions' as const, apiKey: 'test' },
+      model: 'model',
+      items: Array.from({ length: 5 }, (_, i): TimelineItem => ({
+        id: String(i), role: 'user', mode: 'text', content: 'A long message', createdAt: i
+      }))
+    }
+    await expect(runContextCompaction(params, async () => { throw new Error('network unavailable') }))
+      .rejects.toThrow('network unavailable')
+    await expect(runContextCompaction(params, async () => ({ choices: [] }))).rejects.toThrow('no summary')
+    const result = await runContextCompaction(params, async () => ({ choices: [{ message: { content: 'OK' } }] }))
+    expect(result?.summary).toBe('OK')
+    expect(getActiveContextSlice(params.items)).toHaveLength(5)
   })
 
   it('enforces strict SubAgent parent/child hierarchy communication rules', () => {
@@ -1336,6 +1398,13 @@ describe('2024+ multi-vendor text model context auto-fill & app interruption rec
       working_copy_id: copyId,
       operations: [{ action: 'add_image', image_attachment_id: 'C:\\Other\\Image.png' }]
     }, context)).rejects.toThrow(/supported image attachment/)
+  })
+
+  it('keeps event handler names and source whitespace intact in copyable code', () => {
+    const code = '  const onclick = handler\n\tconst path = "' + 'x'.repeat(2048) + '"'
+    const html = renderFullMarkdownToHtml('~~~plaintext\n' + code + '\n~~~')
+    expect(html).toContain(`>${code.replaceAll('"', '&quot;')}</code>`)
+    expect(html).toContain('data-copy-code=""')
   })
 
   it('renders full GFM Markdown, syntax-highlighted code blocks, KaTeX math, and streaming fences', () => {

@@ -1,19 +1,9 @@
-import { OFFICE_READ_TOOLS, OFFICE_WRITE_TOOLS } from '../shared/agent-tools'
+import { isOfficeAgentTool, isOfficeWriteTool, OFFICE_READ_TOOLS } from '../shared/agent-tools'
 import { isOfficeDocFile } from '../shared/models'
 import { OFFICE_EDITING_GUIDES } from '../shared/office-editing-guide'
 import { wrapUntrustedContent } from '../shared/security'
 import type { AttachmentItem, OfficeDocInfo, OfficeRenderResult, TimelineItem, ToolCallRecord } from '../shared/types'
 import { resolveGeneratedImage, resolveWorkspaceImage, type GeneratedImageContext } from './generated-image-tools'
-
-const OFFICE_TOOLS = new Set<string>([...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS])
-
-export function isOfficeAgentTool(toolName: string): boolean {
-  return OFFICE_TOOLS.has(toolName)
-}
-
-export function isOfficeWriteTool(toolName: string): boolean {
-  return OFFICE_WRITE_TOOLS.some((name) => name === toolName)
-}
 
 export function isOfficeContentReadTool(toolName: string): boolean {
   return toolName !== 'get_office_editing_guide' && OFFICE_READ_TOOLS.some((name) => name === toolName)

@@ -79,11 +79,43 @@ import { SecurityAuditPanel } from './SecurityAuditPanel'
 
 type SettingsTab = 'defaults' | 'providers' | 'workflows' | 'mcp' | 'security' | 'storage' | 'editor'
 
+function BuiltInTools({
+  title, description, icon: Icon, tools, enabled, onChange, locale
+}: {
+  title: string
+  description: string
+  icon: typeof FileText
+  tools: readonly string[]
+  enabled: boolean
+  onChange: (value: boolean) => void
+  locale: Locale
+}) {
+  return (
+    <div className="flex items-start justify-between gap-4 py-4">
+      <div className="min-w-0">
+        <h2 className="flex items-center gap-2 text-sm font-medium text-ag-text">
+          <Icon className="size-4 shrink-0 text-ag-secondary" aria-hidden="true" />
+          {title}
+        </h2>
+        <p className="mt-1 text-[13px] text-ag-secondary">{description}</p>
+        <details className="mt-1 text-xs text-ag-secondary">
+          <summary className="cursor-pointer w-fit py-1.5 hover:text-ag-text">
+            {locale === 'zh_CN' ? `查看工具（${tools.length}）` : `View tools (${tools.length})`}
+          </summary>
+          <ul className="grid sm:grid-cols-2 gap-x-5 gap-y-1 py-1 font-mono [overflow-wrap:anywhere]">
+            {tools.map((name) => <li key={name}>{name}</li>)}
+          </ul>
+        </details>
+      </div>
+      <ToggleSwitch checked={enabled} onChange={onChange} ariaLabel={title} />
+    </div>
+  )
+}
+
 function fmtMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-// Item #9: Exact 8 presets in exact order: OpenAI, Gemini, Doubao, Bailian, SCNet, Ollama, ComfyUI, SD WebUI
 const PROVIDER_PRESETS: Array<{
   name: string
   isLocal?: boolean
@@ -177,14 +209,14 @@ export const SettingsView: React.FC = () => {
   const isAndroidPhone = useAndroidPhoneLayout()
 
   const [tab, setTab] = useState<SettingsTab>('defaults')
-  // Item #35: Dedicated mobile index -> detail navigation on phone (<768px)
+
   const [isMobileViewport, setIsMobileViewport] = useState(
     () => typeof window !== 'undefined' && window.innerWidth < 768
   )
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false)
-  // Item #9: Provider name preset dropdown toggle
+
   const [providerNameMenuOpen, setProviderNameMenuOpen] = useState(false)
-  // Item #29: Cache stats (moved from SecurityAuditPanel into Storage & Paths tab)
+
   const [cacheStats, setCacheStats] = useState<{
     cacheDir: string
     totalBytes: number
@@ -282,7 +314,7 @@ export const SettingsView: React.FC = () => {
     setCompactionThresholdPercent(settings.compactionThresholdPercent ?? 90)
     setEnableAdobeTools(settings.enableAdobeTools ?? true)
     setEnableOfficeTools(settings.enableOfficeTools === true)
-    // Item #17: Always ensure every MCP server has at least 1 blank env var row ready to fill
+
     setMcpServers(
       structuredClone(settings.mcpServers || []).map((srv) => ({
         ...srv,
@@ -298,7 +330,7 @@ export const SettingsView: React.FC = () => {
     setApplyStylesDefault(settings.applyPsdStylesByDefault)
     setMinimizeToTray(settings.minimizeToTray ?? true)
     setEnableSystemNotifications(settings.enableSystemNotifications ?? true)
-    // Item #37: Normalize ordered failover lists (migrating legacy single-slot failover if present)
+
     const rawRouting = structuredClone(settings.taskRouting || {})
     const normTextList =
       rawRouting.failoverTextList && rawRouting.failoverTextList.length > 0
@@ -350,7 +382,6 @@ export const SettingsView: React.FC = () => {
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  // Items #35 & #36: Android Back navigates Mobile Detail -> Settings Index -> Auto-Save & Close Settings
   useAndroidBackHandler(true, () => {
     if (pendingMcpbInspect) {
       setPendingMcpbInspect(null)
@@ -576,7 +607,7 @@ export const SettingsView: React.FC = () => {
         },
         fallbackUrl
       )
-      // Item #12: Localized health check template: "测试xxx！返回码为yyy，延迟为zzz ms：www"
+
       const statusCode = res.httpStatus ?? (res.ok ? 200 : 0)
       const latency = res.latencyMs ?? 0
       const infoText = res.ok ? 'OK' : res.message || res.status || 'ERROR'
@@ -914,18 +945,17 @@ export const SettingsView: React.FC = () => {
   ]
   const tabs = isAndroid ? allTabs.filter((tb) => tb.id !== 'storage') : allTabs
 
-  const activeTabMeta = tabs.find((tb) => tb.id === tab) || tabs[0]
+  const activeTabMeta = tabs.find((tb) => tb.id === tab)!
 
-  // Item #35: On Mobile Phone (<768px), render a dedicated Settings Index page -> tap to open Detail page
   if (isMobileViewport && !mobileDetailOpen) {
     return (
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-ag-bg animate-ag-fade-up">
-        <div className="px-3 py-2.5 border-b border-white/[0.07] bg-ag-sidebar flex items-center gap-2 shrink-0 select-none">
+        <div className="px-3 py-2 border-b border-ag-border bg-ag-bg flex items-center gap-2 shrink-0 select-none">
           <button
             type="button"
             onClick={handleBackAndAutoSave}
             disabled={saving}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.07] transition"
+            className="ag-toolbar-action"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t(locale, 'settingsBack')}</span>
@@ -959,19 +989,18 @@ export const SettingsView: React.FC = () => {
   return (
     /* Flat shell matching main interface: left sidebar on tablet/desktop, dedicated detail header on mobile */
     <div className="flex-1 flex flex-col md:flex-row min-w-0 min-h-0 overflow-hidden bg-ag-sidebar animate-ag-fade-up">
-      {/* Mobile Detail Top Header (Item #35) */}
       {isMobileViewport && (
-        <div className="px-3 py-2.5 border-b border-white/[0.07] bg-ag-sidebar flex items-center gap-2 shrink-0 select-none">
+        <div className="px-3 py-2 border-b border-ag-border bg-ag-bg flex items-center gap-2 shrink-0 select-none">
           <button
             type="button"
             onClick={() => setMobileDetailOpen(false)}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.07] transition"
+            className="ag-toolbar-action"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t(locale, 'settingsTitle')}</span>
           </button>
           <span className="text-[14.5px] font-medium text-white truncate">
-            {activeTabMeta?.label}
+            {activeTabMeta.label}
           </span>
         </div>
       )}
@@ -983,7 +1012,7 @@ export const SettingsView: React.FC = () => {
             type="button"
             onClick={handleBackAndAutoSave}
             disabled={saving}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.07] transition"
+            className="ag-toolbar-action"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t(locale, 'settingsBack')}</span>
@@ -999,10 +1028,11 @@ export const SettingsView: React.FC = () => {
               key={tb.id}
               type="button"
               onClick={() => setTab(tb.id)}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13px] transition whitespace-nowrap ${
+              aria-current={tab === tb.id ? 'page' : undefined}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] transition ${
                 tab === tb.id
-                  ? 'bg-white/[0.1] text-white font-medium'
-                  : 'text-ag-secondary hover:text-white hover:bg-white/[0.05]'
+                  ? 'bg-ag-active text-ag-text font-medium'
+                  : 'text-ag-secondary hover:text-ag-text hover:bg-ag-hover'
               }`}
             >
               {tb.icon}
@@ -1012,11 +1042,11 @@ export const SettingsView: React.FC = () => {
         </nav>
       </aside>
 
-      {/* Right: Single Main Page Rounded Rectangle — all inner sections flattened with generous whitespace */}
-      <div className="flex-1 flex min-w-0 min-h-0 px-1.5 pb-1.5 md:pr-2 md:pb-2 pt-0.5 md:pl-0.5">
-        <main className="flex-1 flex flex-col min-w-0 min-h-0 rounded-[16px] bg-ag-bg border border-white/[0.08] overflow-y-auto shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-          <div className="max-w-[840px] w-full mx-auto px-4 md:px-8 py-5 md:py-8 space-y-10">
-            {/* TAB 1: 默认模型 */}
+      <main key={tab} className="flex-1 min-w-0 min-h-0 bg-ag-bg md:border-l border-ag-border overflow-y-auto">
+          <div className="max-w-[840px] w-full mx-auto px-5 md:px-8 py-5 md:py-8 space-y-8 [overflow-wrap:anywhere]">
+            <h1 className="hidden md:block text-[22px] font-semibold tracking-tight text-ag-text">
+              {activeTabMeta.label}
+            </h1>
             {tab === 'defaults' && (
               <>
                 <section className="space-y-4">
@@ -1039,7 +1069,7 @@ export const SettingsView: React.FC = () => {
                           )
                           if (firstText) setDefaultTextModel(firstText.id)
                         }}
-                        className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
+                        className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
                       >
                         {textEligibleProviders.length === 0 && <option value="">—</option>}
                         {textEligibleProviders.map((p) => (
@@ -1057,7 +1087,7 @@ export const SettingsView: React.FC = () => {
                         <select
                           value={defaultTextModel}
                           onChange={(e) => setDefaultTextModel(e.target.value)}
-                          className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
+                          className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
                         >
                           {!enabledTextModelsForDefault.some((m) => m.id === defaultTextModel) &&
                             defaultTextModel && (
@@ -1075,7 +1105,7 @@ export const SettingsView: React.FC = () => {
                           value={defaultTextModel}
                           onChange={(e) => setDefaultTextModel(e.target.value)}
                           placeholder="gpt-5 / gpt-4.1 / deepseek-reasoner"
-                          className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
+                          className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
                         />
                       )}
                     </div>
@@ -1102,7 +1132,7 @@ export const SettingsView: React.FC = () => {
                           )
                           if (firstImg) setDefaultImageModel(firstImg.id)
                         }}
-                        className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
+                        className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
                       >
                         {imageEligibleProviders.length === 0 && <option value="">—</option>}
                         {imageEligibleProviders.map((p) => (
@@ -1120,7 +1150,7 @@ export const SettingsView: React.FC = () => {
                         <select
                           value={defaultImageModel}
                           onChange={(e) => setDefaultImageModel(e.target.value)}
-                          className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
+                          className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
                         >
                           {!enabledImageModelsForDefault.some((m) => m.id === defaultImageModel) &&
                             defaultImageModel && (
@@ -1138,7 +1168,7 @@ export const SettingsView: React.FC = () => {
                           value={defaultImageModel}
                           onChange={(e) => setDefaultImageModel(e.target.value)}
                           placeholder="gpt-image-1.5 / doubao-seedream-4-0 / wan2.6-image"
-                          className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
+                          className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
                         />
                       )}
                     </div>
@@ -1190,7 +1220,6 @@ export const SettingsView: React.FC = () => {
                   </div>
                 </section>
 
-                {/* Item #37: Failover Settings — customizable ordered backup text & image model lists */}
                 <section className="space-y-5">
                   <h2 className="text-[14px] font-medium text-white">
                     {locale === 'zh_CN' ? '故障转移设置' : 'Failover Settings'}
@@ -1250,7 +1279,7 @@ export const SettingsView: React.FC = () => {
                                     onChange={(e) =>
                                       updateFailoverEntry(kind, idx, { providerId: e.target.value })
                                     }
-                                    className="w-full sm:w-[180px] shrink-0 px-2.5 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                                    className="w-full sm:w-[180px] shrink-0 px-2.5 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
                                   >
                                     {eligibleProvs.map((p) => (
                                       <option key={p.id} value={p.id}>
@@ -1265,7 +1294,7 @@ export const SettingsView: React.FC = () => {
                                     onChange={(e) =>
                                       updateFailoverEntry(kind, idx, { model: e.target.value })
                                     }
-                                    className="flex-1 min-w-[140px] px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                                    className="flex-1 min-w-[140px] px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
                                   />
                                   <datalist id={datalistId}>
                                     {suggestedModels.map((m) => (
@@ -1312,7 +1341,6 @@ export const SettingsView: React.FC = () => {
               </>
             )}
 
-            {/* TAB 2: 供应商与模型管理 (Item #9: Single-select list + Preset dropdown on Provider Name) */}
             {tab === 'providers' && (
               <>
                 <section className="space-y-4">
@@ -1340,7 +1368,7 @@ export const SettingsView: React.FC = () => {
                         setFetchInfo(null)
                         setProviderNameMenuOpen(false)
                       }}
-                      className="flex-1 min-w-0 px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
+                      className="flex-1 min-w-0 px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
                     >
                       {providers.map((p, idx) => {
                         const enabledCount = p.models.filter((m) => m.enabled).length
@@ -1386,7 +1414,7 @@ export const SettingsView: React.FC = () => {
                               placeholder={
                                 locale === 'zh_CN' ? '选择预设或输入自定义名称' : 'Pick preset or enter name'
                               }
-                              className="w-full pl-3 pr-9 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white placeholder:text-ag-muted"
+                              className="w-full pl-3 pr-9 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white placeholder:text-ag-muted"
                             />
                             <button
                               type="button"
@@ -1398,7 +1426,6 @@ export const SettingsView: React.FC = () => {
                             </button>
                           </div>
 
-                          {/* Item #9: Preset Dropdown directly on Provider Name */}
                           {providerNameMenuOpen && (
                             <>
                               <div
@@ -1437,12 +1464,11 @@ export const SettingsView: React.FC = () => {
                               updateSelectedProvider((p) => ({ ...p, apiKey: e.target.value }))
                             }}
                             placeholder={t(locale, 'apiKeyPlaceholder')}
-                            className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
+                            className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
                           />
                         </div>
                       </div>
 
-                      {/* Item #4a: Separate toggles for Text Models and Image Models per provider */}
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
                         <div className="space-y-2.5">
                           <div className="flex items-center justify-between">
@@ -1466,7 +1492,7 @@ export const SettingsView: React.FC = () => {
                                   textApiType: e.target.value as TextApiType
                                 }))
                               }
-                              className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
                             >
                               <option value="responses">{t(locale, 'apiTypeResponses')}</option>
                               <option value="chat_completions">{t(locale, 'apiTypeChat')}</option>
@@ -1496,7 +1522,7 @@ export const SettingsView: React.FC = () => {
                                   imageApiType: e.target.value as ImageApiType
                                 }))
                               }
-                              className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
                             >
                               <option value="images">{t(locale, 'apiTypeImages')}</option>
                               <option value="responses">{t(locale, 'apiTypeResponsesImage')}</option>
@@ -1541,7 +1567,7 @@ export const SettingsView: React.FC = () => {
                                 }))
                               }
                               placeholder={t(locale, 'customBaseUrlPlaceholder')}
-                              className="w-full px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white"
+                              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
                             />
                             {selectedProvider.customBaseUrl.trim() && (() => {
                               const check = validateEndpointBaseUrl(selectedProvider.customBaseUrl.trim())
@@ -1575,7 +1601,6 @@ export const SettingsView: React.FC = () => {
                       </div>
                     </section>
 
-                    {/* Models List with Inline Click-to-Expand Context & Reasoning Drawer (Item #2) */}
                     <section className="space-y-4">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <h3 className="text-[13.5px] font-medium text-white">
@@ -1630,14 +1655,14 @@ export const SettingsView: React.FC = () => {
                             if (e.key === 'Enter') handleManualAddModel()
                           }}
                           placeholder={t(locale, 'providerAddModelPlaceholder')}
-                          className="flex-1 px-3 py-1.5 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted"
+                          className="flex-1 px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted"
                         />
                         <select
                           value={newModelKind}
                           onChange={(e) =>
                             setNewModelKind(e.target.value as ProviderModelEntry['kind'])
                           }
-                          className="px-2.5 py-1.5 rounded-[10px] bg-[#13141a] border border-ag-border text-[12px] text-white"
+                          className="px-2.5 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12px] text-white"
                         >
                           <option value="text">{t(locale, 'providerAddModelKindText')}</option>
                           <option value="image">{t(locale, 'providerAddModelKindImage')}</option>
@@ -1776,7 +1801,7 @@ export const SettingsView: React.FC = () => {
 
                                 {/* Click-to-open Inline Context & Reasoning Settings Panel + Dedicated Save Button */}
                                 {isExpanded && profile && (
-                                  <div className="mt-2 mb-1 rounded-[12px] bg-[#13141a] border border-white/[0.09] p-4 space-y-4 animate-ag-fade-up">
+                                  <div className="mt-2 mb-1 border-l-2 border-ag-borderStrong pl-3 sm:pl-5 py-2 space-y-4">
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                       <div className="space-y-2">
                                         <label className="block text-[12px] text-ag-secondary">
@@ -2048,7 +2073,6 @@ export const SettingsView: React.FC = () => {
               </>
             )}
 
-            {/* TAB: 工作流管理 (Item #6: Launches fullscreen WorkflowEditorView) */}
             {tab === 'workflows' && (
               <section className="space-y-5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2156,69 +2180,30 @@ export const SettingsView: React.FC = () => {
               </section>
             )}
 
-            {/* TAB 3: MCP工具 (Item #3: Identical inline expandable row + drawer style as Model rows) */}
             {tab === 'mcp' && (
               <>
-                <section className="space-y-3">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2 text-[14px] font-medium text-white">
-                        <FileText className="w-4 h-4 text-ag-secondary" />
-                        <span>{t(locale, 'officeToolsSection')}</span>
-                      </div>
-                      <p className="text-[12px] text-ag-muted">{t(locale, 'officeToolsDesc')}</p>
-                    </div>
-                    <ToggleSwitch
-                      checked={enableOfficeTools}
-                      onChange={setEnableOfficeTools}
-                      ariaLabel={t(locale, 'officeToolsSection')}
+                <section className="divide-y divide-ag-border">
+                  <BuiltInTools
+                    title={t(locale, 'officeToolsSection')}
+                    description={t(locale, 'officeToolsDesc')}
+                    icon={FileText}
+                    tools={[...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS]}
+                    enabled={enableOfficeTools}
+                    onChange={setEnableOfficeTools}
+                    locale={locale}
+                  />
+                  {(window.aritsia.platform === 'win32' || window.aritsia.platform === 'darwin') && (
+                    <BuiltInTools
+                      title={t(locale, 'adobeToolsSection')}
+                      description={t(locale, 'adobeToolsDesc')}
+                      icon={Wand2}
+                      tools={[...ADOBE_READ_TOOLS, ...ADOBE_WRITE_TOOLS]}
+                      enabled={enableAdobeTools}
+                      onChange={setEnableAdobeTools}
+                      locale={locale}
                     />
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {[...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS].map((toolName) => (
-                      <span
-                        key={toolName}
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-mono border ${
-                          enableOfficeTools
-                            ? 'bg-white/[0.04] border-white/[0.08] text-ag-secondary'
-                            : 'bg-transparent border-white/[0.04] text-ag-muted opacity-50'
-                        }`}
-                      >
-                        {toolName}
-                      </span>
-                    ))}
-                  </div>
+                  )}
                 </section>
-
-                {(window.aritsia.platform === 'win32' || window.aritsia.platform === 'darwin') && (
-                <section className="space-y-3">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2 text-[14px] font-medium text-white">
-                        <Wand2 className="w-4 h-4 text-ag-secondary" />
-                        <span>{t(locale, 'adobeToolsSection')}</span>
-                      </div>
-                      <p className="text-[12px] text-ag-muted">{t(locale, 'adobeToolsDesc')}</p>
-                    </div>
-                    <ToggleSwitch checked={enableAdobeTools} onChange={setEnableAdobeTools} />
-                  </div>
-
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {[...ADOBE_READ_TOOLS, ...ADOBE_WRITE_TOOLS].map((toolName) => (
-                      <span
-                        key={toolName}
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-mono border ${
-                          enableAdobeTools
-                            ? 'bg-white/[0.04] border-white/[0.08] text-ag-secondary'
-                            : 'bg-transparent border-white/[0.04] text-ag-muted opacity-50'
-                        }`}
-                      >
-                        {toolName}
-                      </span>
-                    ))}
-                  </div>
-                </section>
-                )}
 
                 {!isAndroid && (
                 <section className="space-y-4">
@@ -2337,7 +2322,7 @@ export const SettingsView: React.FC = () => {
 
                             {/* Identical click-to-open inline panel + dedicated Save button */}
                             {isExpanded && (
-                              <div className="mt-2 mb-1 rounded-[12px] bg-[#13141a] border border-white/[0.09] p-4 space-y-4 animate-ag-fade-up">
+                              <div className="mt-2 mb-1 border-l-2 border-ag-borderStrong pl-3 sm:pl-5 py-2 space-y-4">
                                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                                   <div>
                                     <label className="block text-[11.5px] text-ag-secondary mb-1">
@@ -2353,7 +2338,7 @@ export const SettingsView: React.FC = () => {
                                           displayName: e.target.value
                                         }))
                                       }
-                                      className="w-full px-3 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white"
+                                      className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
                                     />
                                   </div>
                                   <div>
@@ -2370,7 +2355,7 @@ export const SettingsView: React.FC = () => {
                                         }))
                                       }
                                       placeholder="npx / node / python / uvx"
-                                      className="w-full px-3 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white font-mono"
+                                      className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white font-mono"
                                     />
                                   </div>
                                   <div>
@@ -2385,7 +2370,7 @@ export const SettingsView: React.FC = () => {
                                           terminalShell: e.target.value as McpTerminalShell
                                         }))
                                       }
-                                      className="w-full px-3 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white font-mono"
+                                      className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white font-mono"
                                     >
                                       {availableShells.map((sh) => (
                                         <option key={sh} value={sh}>
@@ -2396,7 +2381,6 @@ export const SettingsView: React.FC = () => {
                                   </div>
                                 </div>
 
-                                {/* Items #13 & #14: MCP Trust Level (no S07 tag; options: 需要批准 / 允许运行 / 不允许运行) */}
                                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
                                   <div className="flex items-center gap-2 text-[12px]">
                                     <span className="text-ag-secondary">
@@ -2458,7 +2442,7 @@ export const SettingsView: React.FC = () => {
                                           placeholder={
                                             field.description || field.defaultValue || ''
                                           }
-                                          className="w-full px-3 py-1.5 rounded-[10px] bg-ag-bg border border-ag-border text-[12.5px] text-white"
+                                          className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
                                         />
                                       </div>
                                     ))}
@@ -2633,7 +2617,7 @@ export const SettingsView: React.FC = () => {
                                     readOnly
                                     rows={Math.min(6, Math.max(2, previewCmd.split('\n').length))}
                                     value={previewCmd}
-                                    className="w-full px-3 py-2 rounded-[10px] bg-[#09090c] border border-white/[0.08] text-[11.5px] font-mono text-[#a8c7fa] focus:outline-none select-text resize-none cursor-default"
+                                    className="w-full bg-ag-surface px-3 py-2 text-xs font-mono text-ag-text whitespace-pre-wrap [overflow-wrap:anywhere] select-text resize-y"
                                   />
                                 </div>
 
@@ -2693,7 +2677,6 @@ export const SettingsView: React.FC = () => {
               </>
             )}
 
-            {/* TAB 4: 存储与路径 — Path Settings (Item #31) + Cache & Backups (Item #29) + Merged Python Runtime (Item #33) */}
             {tab === 'storage' && !isAndroid && (
               <>
                 <section className="space-y-4">
@@ -2712,7 +2695,7 @@ export const SettingsView: React.FC = () => {
                       type="text"
                       readOnly
                       value={settings.storageRoot}
-                      className="flex-1 min-w-0 px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[12.5px] text-white font-mono"
+                      className="flex-1 min-w-0 px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white font-mono"
                     />
                     <button
                       type="button"
@@ -2730,7 +2713,7 @@ export const SettingsView: React.FC = () => {
                   </div>
 
                   {migrateMsg && (
-                    <div className="text-[12px] text-ag-accent bg-ag-accent/10 border border-ag-accent/25 rounded-lg px-3 py-2">
+                    <div className="text-xs text-ag-accent py-1">
                       {migrateMsg}
                     </div>
                   )}
@@ -2747,7 +2730,6 @@ export const SettingsView: React.FC = () => {
                   </div>
                 </section>
 
-                {/* Item #29: Cache & Backups moved from Security tab into Storage & Paths */}
                 {cacheStats && (
                   <section className="space-y-4">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2759,7 +2741,7 @@ export const SettingsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => window.aritsia.shell.revealPath(cacheStats.cacheDir)}
-                          className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11.5px] text-ag-secondary hover:text-white flex items-center gap-1"
+                          className="ag-toolbar-action"
                         >
                           <FolderOpen className="w-3.5 h-3.5" />
                           <span>{locale === 'zh_CN' ? '打开缓存目录' : 'Open Folder'}</span>
@@ -2767,7 +2749,7 @@ export const SettingsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void handleClearCache(false)}
-                          className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-[11.5px] text-amber-200 flex items-center gap-1"
+                          className="ag-toolbar-action"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>{locale === 'zh_CN' ? '清理缓存（保留 PSD 备份）' : 'Clear Cache'}</span>
@@ -2775,32 +2757,19 @@ export const SettingsView: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
-                      <div className="p-2.5 rounded-lg bg-[#13141a] border border-white/[0.06]">
-                        <div className="text-ag-muted">{locale === 'zh_CN' ? '总计占用' : 'Total'}</div>
-                        <div className="text-white font-medium mt-0.5">
-                          {fmtMb(cacheStats.totalBytes)} ({cacheStats.fileCount})
+                    <dl className="grid grid-cols-2 sm:grid-cols-4 gap-4 border-y border-ag-border py-4">
+                      {[
+                        [locale === 'zh_CN' ? '总计占用' : 'Total', `${fmtMb(cacheStats.totalBytes)} (${cacheStats.fileCount})`],
+                        [locale === 'zh_CN' ? 'PSD 提取图层' : 'PSD Layers', fmtMb(cacheStats.breakdown.psdLayersBytes)],
+                        [locale === 'zh_CN' ? 'PSD 自动备份' : 'PSD Backups', fmtMb(cacheStats.breakdown.psdBackupsBytes)],
+                        [locale === 'zh_CN' ? '办公文档渲染' : 'Office Renders', fmtMb(cacheStats.breakdown.officeRendersBytes)]
+                      ].map(([label, value]) => (
+                        <div key={label}>
+                          <dt className="text-xs text-ag-secondary">{label}</dt>
+                          <dd className="mt-1 font-medium tabular-nums text-ag-text">{value}</dd>
                         </div>
-                      </div>
-                      <div className="p-2.5 rounded-lg bg-[#13141a] border border-white/[0.06]">
-                        <div className="text-ag-muted">{locale === 'zh_CN' ? 'PSD 提取图层' : 'PSD Layers'}</div>
-                        <div className="text-white font-medium mt-0.5">
-                          {fmtMb(cacheStats.breakdown.psdLayersBytes)}
-                        </div>
-                      </div>
-                      <div className="p-2.5 rounded-lg bg-[#13141a] border border-white/[0.06]">
-                        <div className="text-ag-muted">{locale === 'zh_CN' ? 'PSD 自动备份' : 'PSD Backups'}</div>
-                        <div className="text-white font-medium mt-0.5">
-                          {fmtMb(cacheStats.breakdown.psdBackupsBytes)}
-                        </div>
-                      </div>
-                      <div className="p-2.5 rounded-lg bg-[#13141a] border border-white/[0.06]">
-                        <div className="text-ag-muted">{locale === 'zh_CN' ? '办公文档渲染' : 'Office Renders'}</div>
-                        <div className="text-white font-medium mt-0.5">
-                          {fmtMb(cacheStats.breakdown.officeRendersBytes)}
-                        </div>
-                      </div>
-                    </div>
+                      ))}
+                    </dl>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div className="flex items-center justify-between">
@@ -2835,7 +2804,6 @@ export const SettingsView: React.FC = () => {
                   </section>
                 )}
 
-                {/* Item #33: Python Environment merged into Storage & Paths, "Refresh" -> "刷新" */}
                 <section className="space-y-4">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-[14px] font-medium text-white">
@@ -2875,7 +2843,6 @@ export const SettingsView: React.FC = () => {
               </>
             )}
 
-            {/* TAB 5: 界面与绘制 */}
             {tab === 'editor' && (
               <>
                 <section className="space-y-3">
@@ -2885,7 +2852,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={localeDraft}
                     onChange={(e) => setLocaleDraft(e.target.value as Locale)}
-                    className="w-full max-w-[260px] px-3 py-2 rounded-[10px] bg-[#13141a] border border-ag-border text-[13px] text-white"
+                    className="w-full max-w-[260px] px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
                   >
                     <option value="zh_CN">简体中文 (zh_CN)</option>
                     <option value="en_US">English (en_US)</option>
@@ -2936,13 +2903,12 @@ export const SettingsView: React.FC = () => {
             {/* TAB: 智能体设置 */}
             {tab === 'security' && <SecurityAuditPanel />}
           </div>
-        </main>
-      </div>
+      </main>
 
       {/* S08: Pre-Import .mcpb Security Inspection Modal */}
       {pendingMcpbInspect && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-[520px] rounded-2xl bg-[#111216] border border-white/[0.12] shadow-panel p-5 space-y-4 animate-ag-fade-up">
+          <div className="w-full max-w-[520px] max-h-[85dvh] overflow-y-auto [overflow-wrap:anywhere] rounded-xl bg-ag-elevated shadow-panel p-5 space-y-4">
             <div className="flex items-center gap-2 text-white">
               <ShieldCheck className="w-4 h-4 text-amber-300" />
               <h3 className="text-[15px] font-medium">

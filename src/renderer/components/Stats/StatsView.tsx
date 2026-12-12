@@ -8,17 +8,7 @@ import {
   Tooltip,
   CartesianGrid
 } from 'recharts'
-import {
-  BarChart3,
-  Coins,
-  Gauge,
-  Image as ImageIcon,
-  Layers,
-  CheckCircle2,
-  RefreshCw,
-  Download,
-  DollarSign
-} from 'lucide-react'
+import { Download, RefreshCw } from 'lucide-react'
 import type { StatsOverview, StatsRange } from '@shared/types'
 import { estimateModelCost } from '@shared/model-capabilities'
 import { t } from '@shared/i18n'
@@ -32,7 +22,6 @@ export const StatsView: React.FC = () => {
   const [data, setData] = useState<StatsOverview | null>(null)
   const [loading, setLoading] = useState(false)
 
-  // F10: Estimate cumulative cost across configured default model pricing
   const defaultTextPricing = settings?.modelProfiles?.[settings.defaultTextModel || '']?.pricing
   const defaultImgPricing = settings?.modelProfiles?.[settings.defaultImageModel || '']?.pricing
   const estTextCost = estimateModelCost({
@@ -125,159 +114,105 @@ export const StatsView: React.FC = () => {
     }
   ]
 
+  const isZh = locale === 'zh_CN'
+  const ranges = [
+    { id: '1h', label: t(locale, 'range1h') },
+    { id: '1d', label: t(locale, 'range1d') },
+    { id: '30d', label: t(locale, 'range30d') }
+  ] as const
+  const totals = data?.totals
+  const metrics = totals && [
+    {
+      label: t(locale, 'kpiTotalTokens'),
+      value: totals.cumulativeTokens.toLocaleString(),
+      detail: `${isZh ? '输入' : 'In'} ${totals.cumulativeInputTokens.toLocaleString()} · ${isZh ? '输出' : 'Out'} ${totals.cumulativeOutputTokens.toLocaleString()}`
+    },
+    {
+      label: t(locale, 'kpiOutputSpeed'),
+      value: totals.avgOutputSpeed,
+      unit: 'tok/s',
+      detail: `${isZh ? '最近一次' : 'Latest'} ${totals.latestOutputSpeed} tok/s`
+    },
+    { label: t(locale, 'kpiImageRequests'), value: totals.imageRequests.toLocaleString() },
+    { label: t(locale, 'kpiImagesObtained'), value: totals.totalImagesObtained.toLocaleString() },
+    { label: t(locale, 'kpiSuccessRate'), value: `${totals.imageSuccessRate}%` },
+    {
+      label: isZh ? '估算费用' : 'Est. Cost',
+      value: `${estTextCost.currency === 'CNY' ? '¥' : '$'}${totalEstCost.toFixed(3)}`,
+      detail: defaultTextPricing || defaultImgPricing
+        ? isZh ? '基于模型单价配置' : 'From model pricing'
+        : isZh ? '可在模型设置中配置单价' : 'Set prices in Model Profile'
+    }
+  ]
+
   return (
-    <div className="flex-1 overflow-y-auto bg-ag-bg px-3.5 sm:px-7 py-4 sm:py-6">
-      <div className="max-w-[1160px] mx-auto space-y-5 sm:space-y-6 animate-ag-fade-up">
-        {/* Header + Range Switcher (Item #12: no subtitle) */}
-        <div className="flex items-center justify-between gap-3 sm:gap-4 flex-wrap">
-          <div className="flex items-center gap-2.5">
-            <BarChart3 className="w-5 h-5 text-ag-secondary" />
-            <h1 className="text-[19px] sm:text-[22px] font-medium text-white tracking-tight">
-              {t(locale, 'statsTitle')}
-            </h1>
+    <div className="min-w-0 flex-1 overflow-y-auto bg-ag-bg px-4 py-4 text-ag-text sm:px-7 sm:py-6">
+      <div className="mx-auto max-w-[1160px]">
+        <header className="flex flex-wrap items-center gap-x-3 gap-y-2 pb-3">
+          <h1 className="min-w-0 flex-1 text-lg font-semibold tracking-tight sm:text-[22px]">
+            {t(locale, 'statsTitle')}
+          </h1>
+          <div
+            className="order-last flex w-full flex-wrap items-center gap-1 sm:order-none sm:w-auto"
+            role="group"
+            aria-label={isZh ? '统计时段' : 'Time range'}
+          >
+            {ranges.map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={range === id}
+                onClick={() => setRange(id)}
+                className="ag-toolbar-action flex-1 whitespace-nowrap sm:flex-none"
+              >
+                {label}
+              </button>
+            ))}
           </div>
-
-          <div className="flex items-center gap-2">
-            <div className="flex items-center p-1 rounded-full bg-ag-surface border border-ag-border">
-              {(
-                [
-                  { id: '1h' as const, label: t(locale, 'range1h') },
-                  { id: '1d' as const, label: t(locale, 'range1d') },
-                  { id: '30d' as const, label: t(locale, 'range30d') }
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  onClick={() => setRange(opt.id)}
-                  className={`px-3.5 py-1.5 rounded-full text-[12.5px] transition ${
-                    range === opt.id
-                      ? 'bg-white text-[#09090b] font-medium'
-                      : 'text-ag-secondary hover:text-white'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
+          <div className="flex items-center gap-1">
             <button
+              type="button"
               onClick={handleExportCsv}
               disabled={!data}
-              className="px-3 py-1.5 rounded-full bg-ag-surface border border-ag-border text-[12px] text-ag-secondary hover:text-white hover:bg-white/[0.06] flex items-center gap-1.5 transition disabled:opacity-40"
+              className="ag-toolbar-action"
+              aria-label={isZh ? '导出 CSV' : 'Export CSV'}
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>CSV</span>
+              <Download className="h-4 w-4" />
+              CSV
             </button>
-
             <button
-              onClick={() => load(range)}
-              className="p-2 rounded-full bg-ag-surface border border-ag-border text-ag-secondary hover:text-white hover:bg-white/[0.06] transition"
+              type="button"
+              onClick={() => void load(range)}
+              className="ag-toolbar-action"
+              title={isZh ? '刷新' : 'Refresh'}
+              disabled={loading}
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
-        </div>
-
-        {/* Clean single-layer KPI Cards (Item #2 + F10 Cost Estimation) */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3.5">
-          <div className="p-4 rounded-xl bg-[#111216] border border-white/[0.08]">
-            <div className="flex items-center justify-between text-ag-muted text-[12px] mb-2">
-              <span>{t(locale, 'kpiTotalTokens')}</span>
-              <Coins className="w-4 h-4 text-ag-accent" />
+        </header>
+        <dl
+          className="grid grid-cols-2 gap-x-5 gap-y-6 border-y border-ag-border py-5 sm:grid-cols-3 lg:grid-cols-6"
+          aria-busy={loading}
+        >
+          {metrics?.map(({ label, value, unit, detail }) => (
+            <div key={label} className="min-w-0 [overflow-wrap:anywhere]">
+              <dt className="text-[13px] text-ag-secondary">{label}</dt>
+              <dd className="mt-1 text-xl font-semibold tabular-nums sm:text-[22px]">
+                {value}
+                {unit && <span className="ml-1 text-xs font-normal text-ag-secondary">{unit}</span>}
+              </dd>
+              {detail && <dd className="mt-1 text-xs text-ag-secondary">{detail}</dd>}
             </div>
-            <div className="text-[22px] font-medium text-white tabular-nums">
-              {(data?.totals.cumulativeTokens || 0).toLocaleString()}
-            </div>
-            <div className="text-[11px] text-ag-muted mt-1">
-              In {(data?.totals.cumulativeInputTokens || 0).toLocaleString()} · Out{' '}
-              {(data?.totals.cumulativeOutputTokens || 0).toLocaleString()}
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[#111216] border border-white/[0.08]">
-            <div className="flex items-center justify-between text-ag-muted text-[12px] mb-2">
-              <span>{t(locale, 'kpiOutputSpeed')}</span>
-              <Gauge className="w-4 h-4 text-ag-success" />
-            </div>
-            <div className="text-[22px] font-medium text-white tabular-nums">
-              {data?.totals.avgOutputSpeed || 0}
-              <span className="text-[12px] text-ag-muted ml-1">tok/s</span>
-            </div>
-            <div className="text-[11px] text-ag-muted mt-1">
-              Latest: {data?.totals.latestOutputSpeed || 0} tok/s
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[#111216] border border-white/[0.08]">
-            <div className="flex items-center justify-between text-ag-muted text-[12px] mb-2">
-              <span>{t(locale, 'kpiImageRequests')}</span>
-              <Layers className="w-4 h-4 text-purple-400" />
-            </div>
-            <div className="text-[22px] font-medium text-white tabular-nums">
-              {data?.totals.imageRequests || 0}
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[#111216] border border-white/[0.08]">
-            <div className="flex items-center justify-between text-ag-muted text-[12px] mb-2">
-              <span>{t(locale, 'kpiImagesObtained')}</span>
-              <ImageIcon className="w-4 h-4 text-amber-400" />
-            </div>
-            <div className="text-[22px] font-medium text-white tabular-nums">
-              {data?.totals.totalImagesObtained || 0}
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[#111216] border border-white/[0.08]">
-            <div className="flex items-center justify-between text-ag-muted text-[12px] mb-2">
-              <span>{t(locale, 'kpiSuccessRate')}</span>
-              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-            </div>
-            <div className="text-[22px] font-medium text-white tabular-nums">
-              {data?.totals.imageSuccessRate || 0}%
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[#111216] border border-white/[0.08]">
-            <div className="flex items-center justify-between text-ag-muted text-[12px] mb-2">
-              <span>{locale === 'zh_CN' ? '估算费用' : 'Est. Cost'}</span>
-              <DollarSign className="w-4 h-4 text-sky-400" />
-            </div>
-            <div className="text-[22px] font-medium text-white tabular-nums">
-              {estTextCost.currency === 'CNY' ? '¥' : '$'}
-              {totalEstCost.toFixed(3)}
-            </div>
-            <div className="text-[11px] text-ag-muted mt-1">
-              {defaultTextPricing || defaultImgPricing
-                ? locale === 'zh_CN'
-                  ? '基于模型单价配置'
-                  : 'From model pricing'
-                : locale === 'zh_CN'
-                  ? '可在模型设置配单价'
-                  : 'Set price in Model Profile'}
-            </div>
-          </div>
-        </div>
-
-        {/* 5 Line Charts — Clean single-layer cards */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          ))}
+        </dl>
+        <div className="grid grid-cols-1 gap-x-10 lg:grid-cols-2">
           {charts.map((chart, idx) => (
-            <div
+            <section
               key={chart.key}
-              className={`p-4 rounded-xl bg-[#111216] border border-white/[0.08] ${
-                idx === charts.length - 1 ? 'lg:col-span-2' : ''
-              }`}
+              className={`min-w-0 border-b border-ag-border py-5 last:border-b-0 ${idx === charts.length - 1 ? 'lg:col-span-2' : ''}`}
             >
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-[14px] font-medium text-white flex items-center gap-2">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full"
-                    style={{ backgroundColor: chart.color }}
-                  />
-                  <span>{chart.title}</span>
-                </h3>
-              </div>
-
+              <h2 className="mb-3 text-sm font-medium">{chart.title}</h2>
               <div className="h-[210px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart
@@ -326,7 +261,7 @@ export const StatsView: React.FC = () => {
                   </LineChart>
                 </ResponsiveContainer>
               </div>
-            </div>
+            </section>
           ))}
         </div>
       </div>

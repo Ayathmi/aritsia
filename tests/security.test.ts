@@ -14,6 +14,7 @@ import {
 } from '@shared/security'
 import { renderFullMarkdownToHtml } from '@shared/markdown'
 import { attenuateSubAgentMode, evaluateToolAuthorization } from '@shared/capability-policy'
+import { getAllowedToolNames, OFFICE_READ_TOOLS, OFFICE_WRITE_TOOLS } from '@shared/agent-tools'
 import {
   downgradeUnsupportedImageParams,
   estimateModelCost,
@@ -31,7 +32,7 @@ import {
 } from '@shared/workflow-engine'
 import { AuditLogManager } from '../src/main/audit-log'
 import { TaskQueueManager, executeWithFailover } from '../src/main/task-queue'
-import { pruneHistoryForPrompt } from '../src/main/compaction'
+import { pruneHistoryForPrompt } from '../src/core/pure-engine'
 import { StagingManager } from '../src/main/staging-manager'
 import { CacheManager } from '../src/main/cache-manager'
 import type { McpServerConfig, OfficeDocInfo, TimelineItem } from '@shared/types'
@@ -157,22 +158,6 @@ describe('Security & Privacy Defenses (S01–S16)', () => {
     expect(taintedDecision.allowed).toBe(true)
     expect(taintedDecision.requiresConfirmation).toBe(true)
 
-    const officeWrite = {
-      toolName: 'export_office_document',
-      controlMode: 'auto_generate' as const,
-      allowedBuiltInTools: ['copy_office_document', 'edit_office_document', 'export_office_document'],
-      isMcpTool: false,
-      twoPhaseWorkspaceWrites: true,
-      toolCallsThisTurn: 0,
-      generatedImagesThisTurn: 0
-    }
-    expect(evaluateToolAuthorization(officeWrite)).toMatchObject({
-      allowed: true, requiresConfirmation: true
-    })
-    expect(evaluateToolAuthorization({ ...officeWrite, toolName: 'edit_office_document' }))
-      .toMatchObject({ allowed: true, requiresConfirmation: false })
-    expect(evaluateToolAuthorization({ ...officeWrite, allowedBuiltInTools: [] }).allowed).toBe(false)
-
     // Circuit breaker triggers when tool calls exceed cap
     const circuitDecision = evaluateToolAuthorization({
       toolName: 'list_workspace_files',
@@ -185,6 +170,34 @@ describe('Security & Privacy Defenses (S01–S16)', () => {
     })
     expect(circuitDecision.allowed).toBe(false)
     expect(circuitDecision.circuitBreakerTripped).toBe(true)
+  })
+
+  it('executes enabled Office tools without approval only in Auto Generate, including exports', () => {
+    const request = {
+      toolName: 'export_office_document',
+      controlMode: 'auto_generate' as const,
+      allowedBuiltInTools: getAllowedToolNames('auto_generate', { enableOfficeTools: true }),
+      isMcpTool: false,
+      twoPhaseWorkspaceWrites: true,
+      dryRunHighRiskTools: true,
+      taintedByUntrustedData: true,
+      toolCallsThisTurn: 0,
+      generatedImagesThisTurn: 0
+    }
+    for (const toolName of [...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS]) {
+      expect(evaluateToolAuthorization({ ...request, toolName }))
+        .toMatchObject({ allowed: true, requiresConfirmation: false })
+    }
+    expect(evaluateToolAuthorization({ ...request, allowedBuiltInTools: getAllowedToolNames('auto_generate') }).allowed)
+      .toBe(false)
+    expect(evaluateToolAuthorization({ ...request, toolName: 'copy_generated_image_to_workspace' }))
+      .toMatchObject({ allowed: true, requiresConfirmation: true })
+    for (const controlMode of ['accelerate', 'unrestricted'] as const) {
+      expect(evaluateToolAuthorization({ ...request, controlMode, taintedByUntrustedData: false, dryRunHighRiskTools: false }))
+        .toMatchObject({ allowed: true, requiresConfirmation: true })
+      expect(evaluateToolAuthorization({ ...request, controlMode, toolName: 'edit_office_document' }))
+        .toMatchObject({ allowed: true, requiresConfirmation: true })
+    }
   })
 
   it('S13: detects tampering in SHA-256 hash-chained audit logs', () => {

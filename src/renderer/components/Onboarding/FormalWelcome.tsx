@@ -20,7 +20,7 @@ export const FormalWelcome: React.FC<FormalWelcomeProps> = ({ onEnter }) => {
       />
 
       <div className="z-10 flex flex-col items-center animate-ag-fade-up -mt-8 px-4 text-center">
-        <div className="mb-7 w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-center shadow-[0_0_36px_rgba(255,255,255,0.1)] text-ag-text">
+        <div className="mb-6 text-ag-accent">
           <svg width="30" height="30" viewBox="0 0 32 32" fill="none">
             <path
               d="M3 16C7.5 8 12.5 8 16 16C19.5 24 24.5 24 29 16"

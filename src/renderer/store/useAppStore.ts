@@ -20,6 +20,7 @@ import { recoverInterruptedSession } from '@shared/session-recovery'
 import {
   createInitialQueueState,
   enqueueImageResult,
+  insertCompactionCheckpoint,
   onTextPhaseTransition,
   type TimelineQueueState
 } from '@shared/timelineQueue'
@@ -857,16 +858,17 @@ export const useAppStore = create<AppState>((set, get) => ({
           compactionSummary: outcome
         }
         const latestSess = get().sessions.find((s) => s.id === sessionId) || sess
-        const updatedSess = updateItemsForAgent(latestSess, targetSub?.id, (items) => [
-          ...items,
-          cmpItem
-        ])
+        const updatedSess = updateItemsForAgent(latestSess, targetSub?.id, (items) =>
+          insertCompactionCheckpoint(items, cmpItem)
+        )
         const saved = await window.aritsia.session.save(updatedSess)
         set((prev) => ({
           sessions: prev.sessions.map((s) => (s.id === sessionId ? saved : s))
         }))
         st.showToast(t(st.settings.locale, 'compactionDoneToast', { count: outcome.compactedCount }))
       }
+    } catch (error) {
+      st.showToast(error instanceof Error ? error.message : String(error))
     } finally {
       set((prev) => ({
         compactingSessions: { ...prev.compactingSessions, [sessionId]: false }
@@ -1431,7 +1433,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           summary: cmp.summary
         }
       }
-      const nextSess = updateItemsForAgent(session, ev.agentId, (items) => [...items, cmpItem])
+      const nextSess = updateItemsForAgent(session, ev.agentId, (items) => insertCompactionCheckpoint(items, cmpItem))
       set((prev) => ({
         sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? nextSess : s))
       }))
