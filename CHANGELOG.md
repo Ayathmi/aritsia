@@ -2,6 +2,13 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.15
+
+- Run enabled Office tools on workspace copies in Auto Generate without asking for approval at each step.
+- Simplify chat, settings, usage statistics, and trace views. Wrap long code blocks and approval requests, and keep the send button visible on small screens.
+- Preserve recent messages during context compaction and report failures when summarizing conversations or adding PNG provenance and watermarks.
+- Share more code across desktop and Android, remove unused fonts and assets, and refresh both READMEs.
+
 ## v1.0.14
 
 - Fix the generated-image reuse test on Windows and macOS by comparing resolved file paths when the workspace is accessed through a directory alias.
