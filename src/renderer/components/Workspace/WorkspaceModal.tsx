@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react'
 import { FolderPlus, Trash2, X, ChevronDown, ChevronRight, Sliders } from 'lucide-react'
 import type { ControlMode } from '@shared/types'
+import { controlModeOptions } from '../ui/controlModeOptions'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { MenuSelect } from '../ui/MenuSelect'
 
 function folderBaseName(p: string): string {
   const parts = p.replace(/[\\/]+$/, '').split(/[\\/]/)
@@ -347,21 +349,19 @@ export const WorkspaceModal: React.FC = () => {
                   />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] text-ag-muted mb-1">
+                  <div className="min-w-0">
+                    <span className="block text-[11px] text-ag-muted mb-1">
                       {locale === 'zh_CN' ? '默认权限档位' : 'Default Mode'}
-                    </label>
-                    <select
+                    </span>
+                    <MenuSelect
+                      label={locale === 'zh_CN' ? '默认权限档位' : 'Default Mode'}
                       value={defaultControlMode}
-                      onChange={(e) => setDefaultControlMode(e.target.value as ControlMode | '')}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
-                    >
-                      <option value="">{locale === 'zh_CN' ? '跟随全局' : 'Global Default'}</option>
-                      <option value="read_only">{locale === 'zh_CN' ? '只读' : 'Read Only'}</option>
-                      <option value="fill_prompt">{locale === 'zh_CN' ? '帮我填写' : 'Fill Prompt'}</option>
-                      <option value="auto_generate">{locale === 'zh_CN' ? '自动生成' : 'Auto Generate'}</option>
-                      <option value="accelerate">{locale === 'zh_CN' ? '加速模式' : 'Accelerate'}</option>
-                    </select>
+                      onChange={(value) => setDefaultControlMode(value as ControlMode | '')}
+                      options={[
+                        { value: '', label: locale === 'zh_CN' ? '跟随全局' : 'Global Default' },
+                        ...controlModeOptions(locale).filter(({ value }) => value !== 'unrestricted')
+                      ]}
+                    />
                   </div>
                   <div>
                     <label className="block text-[11px] text-ag-muted mb-1">

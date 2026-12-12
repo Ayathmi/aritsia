@@ -16,6 +16,7 @@ import {
 import type { GeneratedImageItem, PsdInspectResult, PsdLayerNode, TimelineItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { MenuSelect, type MenuOption } from '../ui/MenuSelect'
 import { RangeSlider } from '../ui/RangeSlider'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
 
@@ -35,29 +36,34 @@ type PlacementMode = 'fit_canvas' | 'selection_bbox' | 'center' | 'original'
 type InsertPosition = 'top' | 'above_layer' | 'below_layer' | 'replace_layer' | 'clipping_mask'
 
 const BLEND_MODES = [
-  { id: 'normal', label: 'Normal' },
-  { id: 'multiply', label: 'Multiply' },
-  { id: 'screen', label: 'Screen' },
-  { id: 'overlay', label: 'Overlay' },
-  { id: 'soft_light', label: 'Soft Light' },
-  { id: 'linear_dodge', label: 'Linear Dodge (Add)' },
-  { id: 'darken', label: 'Darken' },
-  { id: 'lighten', label: 'Lighten' },
-  { id: 'color', label: 'Color' }
+  { value: 'normal', label: 'Normal' },
+  { value: 'multiply', label: 'Multiply' },
+  { value: 'screen', label: 'Screen' },
+  { value: 'overlay', label: 'Overlay' },
+  { value: 'soft_light', label: 'Soft Light' },
+  { value: 'linear_dodge', label: 'Linear Dodge (Add)' },
+  { value: 'darken', label: 'Darken' },
+  { value: 'lighten', label: 'Lighten' },
+  { value: 'color', label: 'Color' }
 ] as const
 
-function flattenPsdNodes(
-  nodes: PsdLayerNode[],
-  depth = 0
-): Array<{ id: string; name: string; isGroup: boolean; depth: number }> {
-  const out: Array<{ id: string; name: string; isGroup: boolean; depth: number }> = []
-  for (const n of nodes) {
-    out.push({ id: n.id, name: n.name, isGroup: n.isGroup, depth })
-    if (n.children && n.children.length > 0) {
-      out.push(...flattenPsdNodes(n.children, depth + 1))
-    }
+function psdLayerOptions(nodes: PsdLayerNode[]) {
+  const options: Array<MenuOption & { isGroup: boolean }> = []
+
+  function visit(node: PsdLayerNode, parentPath: string) {
+    options.push({
+      value: node.id,
+      label: node.name,
+      detail: parentPath,
+      icon: node.isGroup ? <FolderOpen size={15} /> : <Layers size={15} />,
+      isGroup: node.isGroup
+    })
+    const path = parentPath ? `${parentPath} / ${node.name}` : node.name
+    node.children?.forEach((child) => visit(child, path))
   }
-  return out
+
+  nodes.forEach((node) => visit(node, ''))
+  return options
 }
 
 export const MergeModal: React.FC<MergeModalProps> = ({
@@ -97,11 +103,11 @@ export const MergeModal: React.FC<MergeModalProps> = ({
   const [lastBackupPath, setLastBackupPath] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const flatNodes = useMemo(
-    () => (psdMeta?.layers ? flattenPsdNodes(psdMeta.layers) : []),
+  const layerOptions = useMemo(
+    () => (psdMeta?.layers ? psdLayerOptions(psdMeta.layers) : []),
     [psdMeta]
   )
-  const groupNodes = useMemo(() => flatNodes.filter((n) => n.isGroup), [flatNodes])
+  const groupOptions = useMemo(() => layerOptions.filter((n) => n.isGroup), [layerOptions])
 
   const selectionBbox = item?.imageParams?.attachments?.find((a) => a.selection?.bbox)?.selection
     ?.bbox
@@ -258,8 +264,8 @@ export const MergeModal: React.FC<MergeModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/72 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[660px] max-h-[90vh] overflow-y-auto rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel p-5 animate-ag-fade-up">
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+      <div className="w-full max-w-[660px] max-h-[90vh] overflow-y-auto rounded-2xl bg-ag-surface border border-ag-borderStrong shadow-panel p-4 sm:p-5 animate-ag-fade-up">
         <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-2 text-white">
             <Layers className="w-4 h-4 text-ag-secondary" />
@@ -267,14 +273,14 @@ export const MergeModal: React.FC<MergeModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06]"
+            aria-label={t(locale, 'close')}
+            className="ag-toolbar-action shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Mode Selection Cards */}
-        <div className="space-y-2 mb-5">
+        <div className="space-y-1 mb-4">
           {(
             [
               {
@@ -287,13 +293,13 @@ export const MergeModal: React.FC<MergeModalProps> = ({
                 id: 'overwrite' as const,
                 title: t(locale, 'mergeOverwritePsd'),
                 desc: t(locale, 'mergeOverwritePsdDesc'),
-                icon: <FileWarning className="w-4 h-4 text-amber-300" />
+                icon: <FileWarning className="w-4 h-4 text-ag-warn" />
               },
               {
                 id: 'export_png' as const,
                 title: t(locale, 'mergeExportPng'),
                 desc: t(locale, 'mergeExportPngDesc'),
-                icon: <ImageDown className="w-4 h-4 text-emerald-300" />
+                icon: <ImageDown className="w-4 h-4 text-ag-success" />
               }
             ] as const
           ).map((opt) => (
@@ -305,24 +311,23 @@ export const MergeModal: React.FC<MergeModalProps> = ({
                 setConfirmOverwrite(false)
                 setDonePath(null)
               }}
-              className={`w-full text-left p-3.5 rounded-xl border flex items-start gap-3 transition ${
-                mode === opt.id
-                  ? 'bg-ag-accent/10 border-ag-accent/45'
-                  : 'bg-ag-bg/60 border-ag-border hover:border-ag-borderStrong'
-              }`}
+              aria-pressed={mode === opt.id}
+              data-selected={mode === opt.id || undefined}
+              className="ag-menu-item !items-start"
             >
-              <div className="mt-0.5 shrink-0">{opt.icon}</div>
-              <div>
-                <div className="text-[13.5px] font-medium text-white">{opt.title}</div>
-                <div className="text-[12px] text-ag-secondary mt-0.5">{opt.desc}</div>
-              </div>
+              <span className="mt-0.5 shrink-0">{opt.icon}</span>
+              <span className="min-w-0 flex-1">
+                <span className="font-medium text-ag-text">{opt.title}</span>
+                <span className="ag-menu-detail">{opt.desc}</span>
+              </span>
+              {mode === opt.id && <CheckCircle2 className="ag-menu-check w-4 h-4 mt-0.5" />}
             </button>
           ))}
         </div>
 
         {/* PSD-specific Settings */}
         {mode !== 'export_png' && (
-          <div className="space-y-3.5 p-4 rounded-xl bg-ag-bg/70 border border-ag-border mb-4">
+          <div className="space-y-3.5 pt-4 border-t border-ag-border mb-4">
             <div>
               <label className="block text-[12px] text-ag-secondary mb-1.5">
                 {t(locale, 'mergeSourcePsd')}
@@ -333,7 +338,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
                   readOnly
                   value={sourcePsdPath}
                   placeholder={t(locale, 'mergeNoPsdSelected')}
-                  className="flex-1 px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted truncate"
+                  className="min-w-0 flex-1 px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted truncate"
                 />
                 <button
                   type="button"
@@ -359,105 +364,95 @@ export const MergeModal: React.FC<MergeModalProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-[12px] text-ag-secondary mb-1.5">
+              <div className="min-w-0">
+                <span className="block text-[12px] text-ag-secondary mb-1.5">
                   {t(locale, 'mergePlacement')}
-                </label>
-                <select
+                </span>
+                <MenuSelect
+                  label={t(locale, 'mergePlacement')}
                   value={placement}
-                  onChange={(e) => setPlacement(e.target.value as PlacementMode)}
-                  className="w-full px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12.5px] text-white focus:outline-none focus:border-ag-accent/60"
-                >
-                  <option value="fit_canvas">{t(locale, 'mergePlaceFit')}</option>
-                  {selectionBbox && (
-                    <option value="selection_bbox">{t(locale, 'mergePlaceSelection')}</option>
-                  )}
-                  <option value="center">{t(locale, 'mergePlaceCenter')}</option>
-                  <option value="original">{t(locale, 'mergePlaceOriginal')}</option>
-                </select>
+                  onChange={(value) => setPlacement(value as PlacementMode)}
+                  options={[
+                    { value: 'fit_canvas', label: t(locale, 'mergePlaceFit') },
+                    ...(selectionBbox
+                      ? [{ value: 'selection_bbox', label: t(locale, 'mergePlaceSelection') }]
+                      : []),
+                    { value: 'center', label: t(locale, 'mergePlaceCenter') },
+                    { value: 'original', label: t(locale, 'mergePlaceOriginal') }
+                  ]}
+                />
               </div>
             </div>
 
             {/* F01: Precise Insertion Position, Target Group/Layer, Blend Mode & Clipping Mask */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[12px] text-ag-secondary mb-1.5">
+              <div className="min-w-0">
+                <span className="block text-[12px] text-ag-secondary mb-1.5">
                   {locale === 'zh_CN' ? '插入位置' : 'Insert Position'}
-                </label>
-                <select
+                </span>
+                <MenuSelect
+                  label={locale === 'zh_CN' ? '插入位置' : 'Insert Position'}
                   value={insertPosition}
-                  onChange={(e) => {
-                    const pos = e.target.value as InsertPosition
-                    setInsertPosition(pos)
-                    if (pos === 'clipping_mask') setClipping(true)
+                  onChange={(value) => {
+                    setInsertPosition(value as InsertPosition)
+                    if (value === 'clipping_mask') setClipping(true)
                   }}
-                  className="w-full px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12.5px] text-white focus:outline-none focus:border-ag-accent/60"
-                >
-                  <option value="top">{locale === 'zh_CN' ? '顶层 / 目标组顶部' : 'Top of Document / Group'}</option>
-                  <option value="above_layer">{locale === 'zh_CN' ? '指定图层上方' : 'Above Target Layer'}</option>
-                  <option value="below_layer">{locale === 'zh_CN' ? '指定图层下方' : 'Below Target Layer'}</option>
-                  <option value="replace_layer">{locale === 'zh_CN' ? '替换目标图层' : 'Replace Target Layer'}</option>
-                  <option value="clipping_mask">{locale === 'zh_CN' ? '剪贴蒙版（附着于目标图层）' : 'Clipping Mask onto Layer'}</option>
-                </select>
+                  options={[
+                    { value: 'top', label: locale === 'zh_CN' ? '顶层 / 目标组顶部' : 'Top of Document / Group' },
+                    { value: 'above_layer', label: locale === 'zh_CN' ? '指定图层上方' : 'Above Target Layer' },
+                    { value: 'below_layer', label: locale === 'zh_CN' ? '指定图层下方' : 'Below Target Layer' },
+                    { value: 'replace_layer', label: locale === 'zh_CN' ? '替换目标图层' : 'Replace Target Layer' },
+                    { value: 'clipping_mask', label: locale === 'zh_CN' ? '剪贴蒙版（附着于目标图层）' : 'Clipping Mask onto Layer' }
+                  ]}
+                />
               </div>
 
-              <div>
-                <label className="block text-[12px] text-ag-secondary mb-1.5">
+              <div className="min-w-0">
+                <span className="block text-[12px] text-ag-secondary mb-1.5">
                   {locale === 'zh_CN' ? '混合模式' : 'Blend Mode'}
-                </label>
-                <select
+                </span>
+                <MenuSelect
+                  label={locale === 'zh_CN' ? '混合模式' : 'Blend Mode'}
                   value={blendMode}
-                  onChange={(e) => setBlendMode(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12.5px] text-white focus:outline-none focus:border-ag-accent/60"
-                >
-                  {BLEND_MODES.map((bm) => (
-                    <option key={bm.id} value={bm.id}>
-                      {bm.label}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setBlendMode}
+                  options={BLEND_MODES}
+                />
               </div>
             </div>
 
-            {flatNodes.length > 0 && (
+            {layerOptions.length > 0 && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {insertPosition === 'top' && groupNodes.length > 0 && (
-                  <div>
-                    <label className="block text-[12px] text-ag-secondary mb-1.5">
+                {insertPosition === 'top' && groupOptions.length > 0 && (
+                  <div className="min-w-0">
+                    <span className="block text-[12px] text-ag-secondary mb-1.5">
                       {locale === 'zh_CN' ? '目标图层组（可选）' : 'Target Group (Optional)'}
-                    </label>
-                    <select
+                    </span>
+                    <MenuSelect
+                      label={locale === 'zh_CN' ? '目标图层组（可选）' : 'Target Group (Optional)'}
                       value={targetGroupId}
-                      onChange={(e) => setTargetGroupId(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12.5px] text-white focus:outline-none focus:border-ag-accent/60"
-                    >
-                      <option value="">{locale === 'zh_CN' ? '根目录顶层' : 'Root Top Level'}</option>
-                      {groupNodes.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {'　'.repeat(g.depth)}📁 {g.name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setTargetGroupId}
+                      options={[
+                        { value: '', label: locale === 'zh_CN' ? '根目录顶层' : 'Root Top Level' },
+                        ...groupOptions
+                      ]}
+                    />
                   </div>
                 )}
 
                 {insertPosition !== 'top' && (
-                  <div className="md:col-span-2">
-                    <label className="block text-[12px] text-ag-secondary mb-1.5">
+                  <div className="min-w-0 md:col-span-2">
+                    <span className="block text-[12px] text-ag-secondary mb-1.5">
                       {locale === 'zh_CN' ? '锚点目标图层' : 'Anchor Target Layer'}
-                    </label>
-                    <select
+                    </span>
+                    <MenuSelect
+                      label={locale === 'zh_CN' ? '锚点目标图层' : 'Anchor Target Layer'}
                       value={targetLayerId}
-                      onChange={(e) => setTargetLayerId(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12.5px] text-white focus:outline-none focus:border-ag-accent/60"
-                    >
-                      <option value="">{locale === 'zh_CN' ? '请选择图层...' : 'Select layer...'}</option>
-                      {flatNodes.map((n) => (
-                        <option key={n.id} value={n.id}>
-                          {'　'.repeat(n.depth)}{n.isGroup ? '📁 ' : '▫ '}{n.name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setTargetLayerId}
+                      options={[
+                        { value: '', label: locale === 'zh_CN' ? '请选择图层…' : 'Select layer…' },
+                        ...layerOptions
+                      ]}
+                    />
                   </div>
                 )}
               </div>
@@ -492,6 +487,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
               <span>{locale === 'zh_CN' ? '设为剪贴蒙版 (Clipping Mask)' : 'Set as Clipping Mask'}</span>
               <ToggleSwitch
                 size="sm"
+                ariaLabel={locale === 'zh_CN' ? '设为剪贴蒙版' : 'Set as Clipping Mask'}
                 checked={clipping || insertPosition === 'clipping_mask'}
                 onChange={setClipping}
               />
@@ -599,7 +595,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-2.5">
+        <div className="flex flex-wrap items-center justify-end gap-2.5">
           <button
             type="button"
             onClick={onClose}

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
-import { Minus, Square, Copy, X, Globe, ChevronDown, Pencil, Menu } from 'lucide-react'
+import { Minus, Square, Copy, X, Globe, Folder, Pencil, Menu } from 'lucide-react'
+import { MenuSelect } from './ui/MenuSelect'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../store/useAppStore'
 
@@ -20,7 +21,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
   const setLocale = useAppStore((s) => s.setLocale)
 
   const [isMaximized, setIsMaximized] = useState(false)
-  const [wsDropdownOpen, setWsDropdownOpen] = useState(false)
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
 
@@ -93,21 +93,30 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
         <div className="min-w-0 flex items-center justify-start overflow-hidden">
           {settings?.onboardingCompleted && activeWs && (
             <div className="relative flex items-center gap-1 text-[12px] text-ag-secondary pl-2 border-l border-white/[0.08] min-w-0 max-w-full">
-              <button
-                onClick={() => {
-                  if (canSwitchWs && workspaces.length > 1) {
-                    setWsDropdownOpen((v) => !v)
-                  } else {
-                    openWorkspaceHome(activeWs.id)
-                  }
-                }}
-                className="app-no-drag flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-ag-hover text-ag-secondary hover:text-ag-text transition min-w-0 max-w-[44%] sm:max-w-[180px]"
-              >
-                <span className="truncate">{activeWs.name}</span>
-                {canSwitchWs && workspaces.length > 1 && (
-                  <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
-                )}
-              </button>
+              {canSwitchWs && workspaces.length > 1 ? (
+                <div className="app-no-drag min-w-0 max-w-[44%] sm:max-w-[180px]">
+                  <MenuSelect
+                    compact
+                    width={280}
+                    label={t(locale, 'workspaceFilesTitle')}
+                    value={activeWs.id}
+                    onChange={selectWorkspace}
+                    options={workspaces.map((ws) => ({
+                      value: ws.id,
+                      label: ws.name,
+                      detail: ws.primaryFolder,
+                      icon: <Folder size={15} aria-hidden />
+                    }))}
+                  />
+                </div>
+              ) : (
+                <button
+                  onClick={() => openWorkspaceHome(activeWs.id)}
+                  className="app-no-drag truncate px-1.5 py-0.5 rounded hover:bg-ag-hover text-ag-secondary hover:text-ag-text transition min-w-0 max-w-[44%] sm:max-w-[180px]"
+                >
+                  {activeWs.name}
+                </button>
+              )}
 
               {activeSession && (
                 <>
@@ -151,33 +160,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
                 </>
               )}
 
-              {wsDropdownOpen && canSwitchWs && (
-                <>
-                  <div
-                    className="app-no-drag fixed inset-0 z-40"
-                    onClick={() => setWsDropdownOpen(false)}
-                  />
-                  <div className="app-no-drag fixed sm:absolute top-[52px] sm:top-full left-3 sm:left-2 mt-1 min-w-[200px] max-w-[80vw] bg-ag-elevated border border-ag-borderStrong rounded-xl shadow-panel py-1.5 z-50">
-                    {workspaces.map((ws) => (
-                      <button
-                        key={ws.id}
-                        onClick={() => {
-                          selectWorkspace(ws.id)
-                          setWsDropdownOpen(false)
-                        }}
-                        className={`w-full text-left px-3 py-1.5 text-[12px] flex items-center justify-between hover:bg-white/[0.07] transition ${
-                          ws.id === activeWs.id ? 'text-white font-medium' : 'text-ag-secondary'
-                        }`}
-                      >
-                        <span className="truncate">{ws.name}</span>
-                        {ws.id === activeWs.id && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-ag-text shrink-0" />
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
             </div>
           )}
         </div>

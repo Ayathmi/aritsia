@@ -2,6 +2,12 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.16
+
+- Match image settings, permissions, workspaces, and other dropdowns to the model picker. Keep model lists free of search fields and retain provider grouping and sorting.
+- Improve keyboard navigation, touch controls, and menu placement on small screens. Group chat actions in the sidebar.
+- Center the Android subagent panel within the visible screen area on phones and tablets, including after rotation or zoom.
+
 ## v1.0.15
 
 - Run enabled Office tools on workspace copies in Auto Generate without asking for approval at each step.

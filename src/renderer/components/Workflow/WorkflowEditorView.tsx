@@ -23,6 +23,8 @@ import type {
   WorkflowNodeType,
   WorkflowTemplate
 } from '@shared/types'
+import { controlModeOptions } from '../ui/controlModeOptions'
+import { t } from '@shared/i18n'
 import {
   BUILTIN_WORKFLOW_TEMPLATES,
   deriveWorkflowEdges,
@@ -31,9 +33,12 @@ import {
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { useAndroidPhoneLayout } from '../../utils/android-layout'
+import { MenuSelect } from '../ui/MenuSelect'
 
 const NODE_W = 210
 const NODE_H = 88
+
+type TargetField = 'nextNodeId' | 'trueTargetId' | 'falseTargetId' | 'loopBodyTargetId' | 'loopExitTargetId'
 
 interface CanvasPoint {
   x: number
@@ -163,6 +168,31 @@ export const WorkflowEditorView: React.FC = () => {
       ...prev,
       nodes: (prev.nodes || []).map((n) => (n.id === id ? updater(n) : n))
     }))
+  }
+
+  const targetOptions = nodes
+    .filter((node) => node.id !== selectedNodeId)
+    .map((node) => ({
+      value: node.id,
+      label: node.title,
+      detail: locale === 'zh_CN' ? NODE_TYPE_STYLES[node.type].labelZh : NODE_TYPE_STYLES[node.type].labelEn
+    }))
+
+  function renderTargetMenu(node: WorkflowNode, field: TargetField, label: string, tone = 'text-ag-secondary') {
+    const emptyLabel = field === 'nextNodeId'
+      ? locale === 'zh_CN' ? '无 / 结束' : 'None / End'
+      : locale === 'zh_CN' ? '未连接' : 'Not connected'
+    return (
+      <div className="min-w-0">
+        <span className={`block text-[11.5px] mb-1 ${tone}`}>{label}</span>
+        <MenuSelect
+          label={label}
+          value={node[field] || ''}
+          onChange={(value) => updateNode(node.id, (n) => ({ ...n, [field]: value || undefined }))}
+          options={[{ value: '', label: emptyLabel }, ...targetOptions]}
+        />
+      </div>
+    )
   }
 
   const addNode = (type: WorkflowNodeType) => {
@@ -366,17 +396,16 @@ export const WorkflowEditorView: React.FC = () => {
               onChange={(e) => setWf((prev) => ({ ...prev, name: e.target.value }))}
               className="px-2.5 py-1 rounded-lg bg-ag-elevated border border-ag-borderStrong text-[13.5px] font-medium text-ag-text min-w-[160px]"
             />
-            <select
-              value={wf.controlMode}
-              onChange={(e) => setWf((prev) => ({ ...prev, controlMode: e.target.value as ControlMode }))}
-              className="h-8 px-2.5 rounded-lg bg-ag-elevated border border-ag-borderStrong text-[12px] text-ag-text"
-            >
-              <option value="read_only">{locale === 'zh_CN' ? '模式：只读' : 'Mode: Read Only'}</option>
-              <option value="fill_prompt">{locale === 'zh_CN' ? '模式：帮我填写' : 'Mode: Fill Prompt'}</option>
-              <option value="auto_generate">{locale === 'zh_CN' ? '模式：自动生成' : 'Mode: Auto Generate'}</option>
-              <option value="accelerate">{locale === 'zh_CN' ? '模式：加速模式' : 'Mode: Accelerate'}</option>
-              <option value="unrestricted">{locale === 'zh_CN' ? '模式：解除限制' : 'Mode: Unrestricted'}</option>
-            </select>
+            <div className="min-w-0 max-w-full">
+              <MenuSelect
+                compact
+                label={t(locale, 'controlModeMenuTitle')}
+                value={wf.controlMode}
+                onChange={(value) => setWf((prev) => ({ ...prev, controlMode: value as ControlMode }))}
+                width={310}
+                options={controlModeOptions(locale)}
+              />
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -651,38 +680,14 @@ export const WorkflowEditorView: React.FC = () => {
 
                 {(selectedNode.type === 'start' ||
                   selectedNode.type === 'step' ||
-                  selectedNode.type === 'jump') && (
-                  <div>
-                    <label className="block text-[11.5px] text-ag-secondary mb-1">
-                      {selectedNode.type === 'jump'
-                        ? locale === 'zh_CN'
-                          ? '跳转到目标节点'
-                          : 'Jump Target Node'
-                        : locale === 'zh_CN'
-                          ? '下一步连接节点'
-                          : 'Next Node'}
-                    </label>
-                    <select
-                      value={selectedNode.nextNodeId || ''}
-                      onChange={(e) =>
-                        updateNode(selectedNode.id, (n) => ({
-                          ...n,
-                          nextNodeId: e.target.value || undefined
-                        }))
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
-                    >
-                      <option value="">{locale === 'zh_CN' ? '（无 / 结束）' : '(None / End)'}</option>
-                      {nodes
-                        .filter((n) => n.id !== selectedNode.id)
-                        .map((n) => (
-                          <option key={n.id} value={n.id}>
-                            {n.title} ({n.type})
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-                )}
+                  selectedNode.type === 'jump') &&
+                  renderTargetMenu(
+                    selectedNode,
+                    'nextNodeId',
+                    selectedNode.type === 'jump'
+                      ? locale === 'zh_CN' ? '跳转到目标节点' : 'Jump Target Node'
+                      : locale === 'zh_CN' ? '下一步连接节点' : 'Next Node'
+                  )}
 
                 {selectedNode.type === 'logic' && (
                   <div className="space-y-3">
@@ -745,40 +750,37 @@ export const WorkflowEditorView: React.FC = () => {
                         </button>
                       </div>
 
-                      {(selectedNode.conditions || []).map((cond: WorkflowConditionItem) => (
-                        <div key={cond.id} className="flex items-center gap-1.5">
-                          <select
-                            value={cond.kind}
-                            onChange={(e) =>
-                              updateNode(selectedNode.id, (n) => ({
-                                ...n,
-                                conditions: (n.conditions || []).map((c) =>
-                                  c.id === cond.id
-                                    ? {
-                                        ...c,
-                                        kind: e.target.value as WorkflowConditionKind,
-                                        minImageCount:
-                                          e.target.value === 'image_count_enough' ? c.minImageCount || 2 : undefined
-                                      }
-                                    : c
-                                )
-                              }))
-                            }
-                            className="flex-1 px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-ag-text"
-                          >
-                            <option value="output_success">
-                              {locale === 'zh_CN' ? '输出是否成功' : 'Output succeeded'}
-                            </option>
-                            <option value="has_image">
-                              {locale === 'zh_CN' ? '输出是否含有图像' : 'Output contains image'}
-                            </option>
-                            <option value="image_count_enough">
-                              {locale === 'zh_CN' ? '输出图像数量达标 (>= N)' : 'Image count >= N'}
-                            </option>
-                          </select>
+                      {(selectedNode.conditions || []).map((cond: WorkflowConditionItem, index) => (
+                        <div key={cond.id} className="flex min-w-0 items-center gap-1.5">
+                          <div className="min-w-0 flex-1">
+                            <MenuSelect
+                              label={locale === 'zh_CN' ? `判断条件 ${index + 1}` : `Condition ${index + 1}`}
+                              value={cond.kind}
+                              onChange={(kind) =>
+                                updateNode(selectedNode.id, (n) => ({
+                                  ...n,
+                                  conditions: (n.conditions || []).map((c) =>
+                                    c.id === cond.id
+                                      ? {
+                                          ...c,
+                                          kind: kind as WorkflowConditionKind,
+                                          minImageCount: kind === 'image_count_enough' ? c.minImageCount || 2 : undefined
+                                        }
+                                      : c
+                                  )
+                                }))
+                              }
+                              options={[
+                                { value: 'output_success', label: locale === 'zh_CN' ? '输出是否成功' : 'Output succeeded' },
+                                { value: 'has_image', label: locale === 'zh_CN' ? '输出是否含有图像' : 'Output contains image' },
+                                { value: 'image_count_enough', label: locale === 'zh_CN' ? '输出图像数量 ≥ N' : 'Image count ≥ N' }
+                              ]}
+                            />
+                          </div>
                           {cond.kind === 'image_count_enough' && (
                             <input
                               type="number"
+                              aria-label={locale === 'zh_CN' ? '最少图像数量' : 'Minimum image count'}
                               min={1}
                               max={20}
                               value={cond.minImageCount ?? 2}
@@ -797,13 +799,14 @@ export const WorkflowEditorView: React.FC = () => {
                           )}
                           <button
                             type="button"
+                            aria-label={locale === 'zh_CN' ? `删除条件 ${index + 1}` : `Remove condition ${index + 1}`}
                             onClick={() =>
                               updateNode(selectedNode.id, (n) => ({
                                 ...n,
                                 conditions: (n.conditions || []).filter((c) => c.id !== cond.id)
                               }))
                             }
-                            className="p-1 text-ag-muted hover:text-ag-danger"
+                            className="shrink-0 p-2 text-ag-muted hover:text-ag-danger"
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
@@ -812,54 +815,18 @@ export const WorkflowEditorView: React.FC = () => {
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[11px] text-ag-success mb-1">
-                          {locale === 'zh_CN' ? '成立 (TRUE) 跳转' : 'If TRUE'}
-                        </label>
-                        <select
-                          value={selectedNode.trueTargetId || ''}
-                          onChange={(e) =>
-                            updateNode(selectedNode.id, (n) => ({
-                              ...n,
-                              trueTargetId: e.target.value || undefined
-                            }))
-                          }
-                          className="w-full px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-ag-text"
-                        >
-                          <option value="">—</option>
-                          {nodes
-                            .filter((n) => n.id !== selectedNode.id)
-                            .map((n) => (
-                              <option key={n.id} value={n.id}>
-                                {n.title}
-                              </option>
-                            ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-rose-300 mb-1">
-                          {locale === 'zh_CN' ? '不成立 (FALSE) 跳转' : 'If FALSE'}
-                        </label>
-                        <select
-                          value={selectedNode.falseTargetId || ''}
-                          onChange={(e) =>
-                            updateNode(selectedNode.id, (n) => ({
-                              ...n,
-                              falseTargetId: e.target.value || undefined
-                            }))
-                          }
-                          className="w-full px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-ag-text"
-                        >
-                          <option value="">—</option>
-                          {nodes
-                            .filter((n) => n.id !== selectedNode.id)
-                            .map((n) => (
-                              <option key={n.id} value={n.id}>
-                                {n.title}
-                              </option>
-                            ))}
-                        </select>
-                      </div>
+                      {renderTargetMenu(
+                        selectedNode,
+                        'trueTargetId',
+                        locale === 'zh_CN' ? '成立 (TRUE) 跳转' : 'If TRUE',
+                        'text-ag-success'
+                      )}
+                      {renderTargetMenu(
+                        selectedNode,
+                        'falseTargetId',
+                        locale === 'zh_CN' ? '不成立 (FALSE) 跳转' : 'If FALSE',
+                        'text-ag-danger'
+                      )}
                     </div>
                   </div>
                 )}
@@ -884,54 +851,17 @@ export const WorkflowEditorView: React.FC = () => {
                         className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
                       />
                     </div>
-                    <div>
-                      <label className="block text-[11px] text-ag-accentStrong mb-1">
-                        {locale === 'zh_CN' ? '循环体内执行节点' : 'Loop Body Target'}
-                      </label>
-                      <select
-                        value={selectedNode.loopBodyTargetId || ''}
-                        onChange={(e) =>
-                          updateNode(selectedNode.id, (n) => ({
-                            ...n,
-                            loopBodyTargetId: e.target.value || undefined
-                          }))
-                        }
-                        className="w-full px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-ag-text"
-                      >
-                        <option value="">—</option>
-                        {nodes
-                          .filter((n) => n.id !== selectedNode.id)
-                          .map((n) => (
-                            <option key={n.id} value={n.id}>
-                              {n.title}
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-ag-secondary mb-1">
-                        {locale === 'zh_CN' ? '循环结束后跳转' : 'After Loop Exit Target'}
-                      </label>
-                      <select
-                        value={selectedNode.loopExitTargetId || ''}
-                        onChange={(e) =>
-                          updateNode(selectedNode.id, (n) => ({
-                            ...n,
-                            loopExitTargetId: e.target.value || undefined
-                          }))
-                        }
-                        className="w-full px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-ag-text"
-                      >
-                        <option value="">—</option>
-                        {nodes
-                          .filter((n) => n.id !== selectedNode.id)
-                          .map((n) => (
-                            <option key={n.id} value={n.id}>
-                              {n.title}
-                            </option>
-                          ))}
-                      </select>
-                    </div>
+                    {renderTargetMenu(
+                      selectedNode,
+                      'loopBodyTargetId',
+                      locale === 'zh_CN' ? '循环体内执行节点' : 'Loop Body Target',
+                      'text-ag-accentStrong'
+                    )}
+                    {renderTargetMenu(
+                      selectedNode,
+                      'loopExitTargetId',
+                      locale === 'zh_CN' ? '循环结束后跳转' : 'After Loop Exit Target'
+                    )}
                   </div>
                 )}
               </div>

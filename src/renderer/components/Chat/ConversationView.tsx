@@ -29,6 +29,7 @@ import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { MessageItem } from './MessageItem'
 import { GeneratedImageCard } from './GeneratedImageCard'
 import { Composer } from './Composer'
+import { AnchoredPopover } from '../ui/AnchoredPopover'
 import { SubAgentTreePopover } from './SubAgentTreePopover'
 import { ImageAnnotateModal } from './ImageAnnotateModal'
 import { GenerationHistoryModal } from './GenerationHistoryModal'
@@ -80,6 +81,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
     : timelineQueues[session.id]?.pendingImages.length || 0
   const isCompacting = Boolean(compactingSessions[session.id])
 
+  const contextPoint = useRef<HTMLSpanElement>(null)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null)
   const [touchSelectionText, setTouchSelectionText] = useState<string>('')
   const [lightboxPath, setLightboxPath] = useState<string | null>(null)
@@ -141,13 +143,6 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [extractPromptToComposer, locale, showToast])
-
-  useEffect(() => {
-    if (!ctxMenu) return
-    const close = () => setCtxMenu(null)
-    window.addEventListener('click', close)
-    return () => window.removeEventListener('click', close)
-  }, [ctxMenu])
 
   // Android / touch text selection watcher -> floating "Extract as Image Prompt" pill
   useEffect(() => {
@@ -664,40 +659,52 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       )}
 
       {ctxMenu && (
-        <div
-          style={{
-            left: Math.min(ctxMenu.x, window.innerWidth - 260),
-            top: Math.min(ctxMenu.y, window.innerHeight - 120)
-          }}
-          className="fixed z-50 w-[244px] bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1 space-y-0.5 animate-ag-fade-up"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            onClick={handleCopyText}
-            className="w-full px-3 py-2 text-left text-[12.5px] rounded-lg text-ag-text hover:bg-white/[0.08] flex items-center justify-between transition"
+        <>
+          <span
+            ref={contextPoint}
+            aria-hidden
+            className="fixed size-px pointer-events-none"
+            style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          />
+          <AnchoredPopover
+            anchorRef={contextPoint}
+            role="menu"
+            label={locale === 'zh_CN' ? '所选文本' : 'Selected text'}
+            onClose={() => setCtxMenu(null)}
+            width={260}
+            className="ag-menu-frame overflow-y-auto"
           >
-            <span className="flex items-center gap-2">
-              <Copy className="w-3.5 h-3.5 text-ag-secondary" />
-              <span>{t(locale, 'ctxCopy')}</span>
-            </span>
-            <span className="text-[11px] text-ag-muted">{isMac ? '⌘C' : 'Ctrl+C'}</span>
-          </button>
+            <button
+              type="button"
+              onClick={handleCopyText}
+              role="menuitem"
+              data-menu-row
+              className="ag-menu-item justify-between"
+            >
+              <span className="flex items-center gap-2">
+                <Copy className="w-3.5 h-3.5 text-ag-secondary" />
+                <span>{t(locale, 'ctxCopy')}</span>
+              </span>
+              <span className="text-[11px] text-ag-muted">{isMac ? '⌘C' : 'Ctrl+C'}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleExtractPrompt}
-            className="w-full px-3 py-2 text-left text-[12.5px] rounded-lg text-ag-accent hover:bg-ag-accent/12 flex items-center justify-between transition"
-          >
-            <span className="flex items-center gap-2">
-              <Wand2 className="w-3.5 h-3.5" />
-              <span>{t(locale, 'ctxExtractPrompt')}</span>
-            </span>
-            <span className="text-[11px] text-ag-accent/70">
-              {isMac ? '⌘⇧C' : 'Ctrl+Shift+C'}
-            </span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={handleExtractPrompt}
+              role="menuitem"
+              data-menu-row
+              className="ag-menu-item justify-between"
+            >
+              <span className="flex items-center gap-2">
+                <Wand2 className="w-3.5 h-3.5" />
+                <span>{t(locale, 'ctxExtractPrompt')}</span>
+              </span>
+              <span className="text-[11px] text-ag-muted">
+                {isMac ? '⌘⇧C' : 'Ctrl+Shift+C'}
+              </span>
+            </button>
+          </AnchoredPopover>
+        </>
       )}
 
       {/* Fullscreen Lightbox */}

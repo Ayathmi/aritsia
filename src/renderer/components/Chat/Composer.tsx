@@ -11,7 +11,16 @@ import {
   Crop,
   FolderOpen,
   Upload,
-  ChevronDown,
+  Scaling,
+  RectangleHorizontal,
+  RectangleVertical,
+  SignalLow,
+  SignalMedium,
+  SignalHigh,
+  Gem,
+  Blend,
+  SquareDashed,
+  SlidersHorizontal,
   Image as ImageIcon,
   Lock,
   FileText,
@@ -39,6 +48,8 @@ import { DocumentStudioModal } from '../Document/DocumentStudioModal'
 import { WorkspaceFilePicker } from '../Workspace/WorkspaceFilePicker'
 import { ModelSelectorPopover } from './ModelSelectorPopover'
 import { ControlModeSelector } from './ControlModeSelector'
+import { AnchoredPopover } from '../ui/AnchoredPopover'
+import { MenuSelect, type MenuOption } from '../ui/MenuSelect'
 import { NumberInput } from '../ui/NumberInput'
 
 interface ComposerProps {
@@ -49,32 +60,6 @@ interface ComposerProps {
 }
 
 const PRESET_SIZES = ['auto', '1024x1024', '1536x1024', '1024x1536'] as const
-
-interface ImageOptionProps {
-  label: string
-  value: string
-  options: { value: string; label: string }[]
-  onChange: (value: string) => void
-}
-
-function ImageOption({ label, options, value, onChange }: ImageOptionProps): React.JSX.Element {
-  return (
-    <label className="ag-toolbar-action relative cursor-pointer" title={label}>
-      <span aria-hidden>{options.find((option) => option.value === value)?.label}</span>
-      <ChevronDown aria-hidden className="size-3 text-ag-muted" />
-      <select
-        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-        aria-label={label}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>{option.label}</option>
-        ))}
-      </select>
-    </label>
-  )
-}
 
 function PromptField(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>): React.JSX.Element {
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -124,6 +109,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const locale = settings.locale
   const isAndroid = window.aritsia.platform === 'android'
 
+  const attachTrigger = useRef<HTMLButtonElement>(null)
   const [attachMenuOpen, setAttachMenuOpen] = useState(false)
   const [wsFilePickerOpen, setWsFilePickerOpen] = useState(false)
   const [hoveredPsdId, setHoveredPsdId] = useState<string | null>(null)
@@ -145,7 +131,6 @@ export const Composer: React.FC<ComposerProps> = ({
     if (!extractingPsdId) setHoveredPsdId(null)
   })
   useAndroidBackHandler(customSizeOpen, () => setCustomSizeOpen(false))
-  useAndroidBackHandler(attachMenuOpen, () => setAttachMenuOpen(false))
   useAndroidBackHandler(wsFilePickerOpen, () => setWsFilePickerOpen(false))
   useAndroidBackHandler(Boolean(gifModalAttachment), () => setGifModalAttachment(null))
   useAndroidBackHandler(Boolean(officeAttachment), () => setOfficeAttachment(null))
@@ -199,7 +184,6 @@ export const Composer: React.FC<ComposerProps> = ({
   }
 
   const handlePickLocalFiles = async () => {
-    setAttachMenuOpen(false)
     const files = await window.aritsia.dialog.pickArtFiles(primaryFolder)
     if (files.length > 0) {
       await importFilePaths(files)
@@ -207,7 +191,6 @@ export const Composer: React.FC<ComposerProps> = ({
   }
 
   const handlePickPhotos = async () => {
-    setAttachMenuOpen(false)
     try {
       const paths = await window.aritsia.dialog.pickImages?.()
       if (paths?.length) await importFilePaths(paths)
@@ -303,17 +286,20 @@ export const Composer: React.FC<ComposerProps> = ({
     setCustomSizeOpen(false)
   }
 
+  const zh = locale === 'zh_CN'
+  const shortQuality = { auto: zh ? '自动' : 'Auto', low: zh ? '低' : 'Low', medium: zh ? '中' : 'Med', high: zh ? '高' : 'High' }
+  const shortBackground = { auto: zh ? '自动' : 'Auto', transparent: zh ? '透明' : 'Clear', opaque: zh ? '不透明' : 'Solid' }
   const qualityOptions = [
-    { value: 'auto', label: t(locale, 'qualityAuto') },
-    { value: 'low', label: t(locale, 'qualityLow') },
-    { value: 'medium', label: t(locale, 'qualityMedium') },
-    { value: 'high', label: t(locale, 'qualityHigh') }
+    { value: 'auto', label: t(locale, 'qualityAuto'), icon: <Sparkles size={15} aria-hidden /> },
+    { value: 'low', label: t(locale, 'qualityLow'), icon: <SignalLow size={15} aria-hidden /> },
+    { value: 'medium', label: t(locale, 'qualityMedium'), icon: <SignalMedium size={15} aria-hidden /> },
+    { value: 'high', label: t(locale, 'qualityHigh'), icon: <SignalHigh size={15} aria-hidden /> }
   ]
 
   const bgOptions = [
-    { value: 'auto', label: t(locale, 'bgAuto') },
-    { value: 'transparent', label: t(locale, 'bgTransparent') },
-    { value: 'opaque', label: t(locale, 'bgOpaque') }
+    { value: 'auto', label: t(locale, 'bgAuto'), icon: <Sparkles size={15} aria-hidden /> },
+    { value: 'transparent', label: t(locale, 'bgTransparent'), icon: <SquareDashed size={15} aria-hidden /> },
+    { value: 'opaque', label: t(locale, 'bgOpaque'), icon: <Square size={15} aria-hidden /> }
   ]
 
   const countOptions = Array.from({ length: 10 }, (_, idx) => {
@@ -324,14 +310,34 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   })
 
-  const sizeOptions: ImageOptionProps['options'] = PRESET_SIZES.map((size) => ({
-    value: size,
-    label: size === 'auto' ? t(locale, 'sizeAuto') : size.replace('x', '×')
-  }))
+  const sizeIcons = [Sparkles, Square, RectangleHorizontal, RectangleVertical]
+  const sizeOptions: MenuOption[] = PRESET_SIZES.map((size, i) => {
+    const Icon = sizeIcons[i]
+    return {
+      value: size,
+      label: size === 'auto' ? t(locale, 'sizeAuto') : size.replace('x', '×'),
+      icon: <Icon size={15} aria-hidden />
+    }
+  })
   if (!sizeOptions.some((size) => size.value === imageSize)) {
-    sizeOptions.push({ value: imageSize, label: imageSize.replace('x', '×') })
+    sizeOptions.push({ value: imageSize, label: imageSize.replace('x', '×'), icon: <Scaling size={15} aria-hidden /> })
   }
-  sizeOptions.push({ value: 'custom', label: t(locale, 'sizeCustom') })
+  sizeOptions.push({ value: 'custom', label: t(locale, 'sizeCustom'), icon: <Scaling size={15} aria-hidden /> })
+
+  const attachActions = [
+    { icon: Upload, label: t(locale, 'attachFile'), run: handlePickLocalFiles },
+    ...(isAndroid && window.aritsia.dialog.pickImages
+      ? [{ icon: ImageIcon, label: locale === 'zh_CN' ? '从相册添加' : 'Add from Photos', run: handlePickPhotos }]
+      : []),
+    { icon: FolderOpen, label: t(locale, 'browseWorkspaceFiles'), run: () => setWsFilePickerOpen(true) },
+    { icon: Workflow, label: locale === 'zh_CN' ? '工作流' : 'Workflows', run: () => setWorkflowModalOpen(true) },
+    ...(!isAndroid
+      ? [{ icon: Layers, label: locale === 'zh_CN' ? '批处理' : 'Batch Art', run: () => setBatchModalOpen(true) }]
+      : []),
+    ...(session
+      ? [{ icon: ImageIcon, label: t(locale, 'referenceOriginalBtn'), run: () => referenceOriginalImages(session.id) }]
+      : [])
+  ]
 
   // Resolve latest version of the active selection / office attachment from composerAttachments
   const liveSelectionAttachment = selectionAttachment
@@ -638,26 +644,46 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
 
             {composerMode === 'image' && (
-              <div className="px-2 flex flex-wrap items-center gap-x-0.5 border-t border-ag-border">
-                <ImageOption
+              <div className="ag-image-controls flex items-center gap-x-0.5 border-t border-ag-border px-2">
+                <MenuSelect
+                  compact
+                  side="top"
                   label={t(locale, 'sizeLabel')}
                   value={imageSize}
                   options={sizeOptions}
                   onChange={(size) => size === 'custom' ? openCustomSizeModal() : setImageOptions({ size })}
                 />
-                <ImageOption
+                <MenuSelect
+                  compact
+                  side="top"
                   label={t(locale, 'qualityLabel')}
+                  compactLabel={
+                    <span className="ag-param-short">
+                      <Gem size={14} aria-hidden />{shortQuality[imageQuality]}
+                    </span>
+                  }
+                  valueClassName="ag-param-name truncate"
                   value={imageQuality}
                   options={qualityOptions}
                   onChange={(quality) => setImageOptions({ quality: quality as ImageGenerationParams['quality'] })}
                 />
-                <ImageOption
+                <MenuSelect
+                  compact
+                  side="top"
                   label={t(locale, 'backgroundLabel')}
+                  compactLabel={
+                    <span className="ag-param-short">
+                      <Blend size={14} aria-hidden />{shortBackground[imageBackground]}
+                    </span>
+                  }
+                  valueClassName="ag-param-name truncate"
                   value={imageBackground}
                   options={bgOptions}
                   onChange={(background) => setImageOptions({ background: background as ImageGenerationParams['background'] })}
                 />
-                <ImageOption
+                <MenuSelect
+                  compact
+                  side="top"
                   label={t(locale, 'countLabel')}
                   value={String(imageCount)}
                   options={countOptions}
@@ -667,9 +693,11 @@ export const Composer: React.FC<ComposerProps> = ({
                   type="button"
                   className="ag-toolbar-action"
                   aria-expanded={showAdvancedImgOpts}
+                  title={locale === 'zh_CN' ? '更多设置' : 'More settings'}
                   onClick={() => setShowAdvancedImgOpts((open) => !open)}
                 >
-                  {locale === 'zh_CN' ? '更多设置' : 'More settings'}
+                  <SlidersHorizontal aria-hidden size={15} />
+                  <span className="ag-advanced-label">{locale === 'zh_CN' ? '更多设置' : 'More settings'}</span>
                   {(imageNegativePrompt || imageSeed !== undefined) && <span className="size-1.5 rounded-full bg-ag-accent" />}
                 </button>
               </div>
@@ -681,6 +709,8 @@ export const Composer: React.FC<ComposerProps> = ({
               <div className="relative shrink-0">
                 <button
                   type="button"
+                  ref={attachTrigger}
+                  aria-haspopup="menu"
                   onClick={() => setAttachMenuOpen((v) => !v)}
                   aria-expanded={attachMenuOpen}
                   className="ag-toolbar-action"
@@ -690,81 +720,36 @@ export const Composer: React.FC<ComposerProps> = ({
                 </button>
 
                 {attachMenuOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40"
-                      onClick={() => setAttachMenuOpen(false)}
-                    />
-                    <div className="absolute bottom-full left-0 mb-2 w-[min(240px,88vw)] max-h-[50dvh] overflow-y-auto bg-ag-elevated border border-ag-borderStrong rounded-xl shadow-panel py-1.5 z-50">
-                      <button
-                        type="button"
-                        onClick={handlePickLocalFiles}
-                        className="w-full px-3 py-2 text-left text-[12.5px] text-ag-text hover:bg-ag-hover flex items-center gap-2"
-                      >
-                        <Upload className="w-3.5 h-3.5 text-ag-secondary" />
-                        <span>{t(locale, 'attachFile')}</span>
-                      </button>
-                      {isAndroid && window.aritsia.dialog.pickImages && (
+                  <AnchoredPopover
+                    anchorRef={attachTrigger}
+                    label={t(locale, 'attachFile')}
+                    role="menu"
+                    side="top"
+                    width={242}
+                    onClose={() => setAttachMenuOpen(false)}
+                    className="ag-menu-frame"
+                  >
+                    <div className="ag-menu-heading">{locale === 'zh_CN' ? '附件与工具' : 'Files & tools'}</div>
+                    <div className="ag-menu-list">
+                      {attachActions.map(({ icon: Icon, label, run }) => (
                         <button
+                          key={label}
                           type="button"
-                          onClick={() => void handlePickPhotos()}
-                          className="w-full min-h-11 px-3 py-2 text-left text-[12.5px] text-ag-text hover:bg-ag-hover flex items-center gap-2"
-                        >
-                          <ImageIcon className="w-3.5 h-3.5 text-ag-secondary" />
-                          <span>{locale === 'zh_CN' ? '从相册添加' : 'Add from Photos'}</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAttachMenuOpen(false)
-                          setWsFilePickerOpen(true)
-                        }}
-                        className="w-full px-3 py-2 text-left text-[12.5px] text-ag-text hover:bg-ag-hover flex items-center gap-2"
-                      >
-                        <FolderOpen className="w-3.5 h-3.5 text-ag-secondary" />
-                        <span>{t(locale, 'browseWorkspaceFiles')}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAttachMenuOpen(false)
-                          setWorkflowModalOpen(true)
-                        }}
-                        className="w-full px-3 py-2 text-left text-[12.5px] text-ag-text hover:bg-ag-hover flex items-center gap-2 border-t border-white/[0.06] mt-1 pt-2"
-                      >
-                        <Workflow className="w-3.5 h-3.5 text-ag-accent" />
-                        <span>{locale === 'zh_CN' ? '工作流' : 'Workflows'}</span>
-                      </button>
-                      {!isAndroid && (
-                        <button
-                          type="button"
+                          role="menuitem"
+                          data-menu-row
+                          className="ag-menu-item"
                           onClick={() => {
                             setAttachMenuOpen(false)
-                            setBatchModalOpen(true)
+                            attachTrigger.current!.focus({ preventScroll: true })
+                            void run()
                           }}
-                          className="w-full px-3 py-2 text-left text-[12.5px] text-ag-text hover:bg-ag-hover flex items-center gap-2"
                         >
-                          <Layers className="w-3.5 h-3.5 text-ag-secondary" />
-                          <span>{locale === 'zh_CN' ? '批处理' : 'Batch Art'}</span>
+                          <Icon size={15} aria-hidden />
+                          {label}
                         </button>
-                      )}
-                      {session && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAttachMenuOpen(false)
-                            referenceOriginalImages(session.id)
-                          }}
-                          className="w-full px-3 py-2 text-left text-[12.5px] text-ag-accent hover:bg-white/[0.06] flex items-center gap-2 border-t border-white/[0.06] mt-1 pt-2"
-                        >
-                          <ImageIcon className="w-3.5 h-3.5" />
-                          <span>{t(locale, 'referenceOriginalBtn')}</span>
-                        </button>
-                      )}
+                      ))}
                     </div>
-                  </>
+                  </AnchoredPopover>
                 )}
               </div>
 

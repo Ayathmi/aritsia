@@ -3,6 +3,7 @@ import { Film, Play, Pause, X, Download, Loader2, Check, Activity, Replace } fro
 import type { AttachmentItem, GifDisassembleResult } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { MenuSelect } from '../ui/MenuSelect'
 
 interface GifFrameModalProps {
   open: boolean
@@ -159,33 +160,38 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/72 backdrop-blur-sm flex items-center justify-center p-5">
-      <div className="w-full max-w-[840px] max-h-[86vh] rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
-        <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2 text-white">
-            <Film className="w-4 h-4 text-ag-secondary" />
-            <h3 className="text-[15.5px] font-medium">{t(locale, 'gifModalTitle')}</h3>
-            <span className="text-[12px] text-ag-muted">· {attachment.name}</span>
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
+      <div className="w-full max-w-[840px] max-h-[86vh] rounded-2xl bg-ag-surface border border-ag-borderStrong shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
+        <div className="px-4 py-3 border-b border-ag-border flex items-center justify-between shrink-0">
+          <div className="flex min-w-0 items-center gap-2 text-ag-text">
+            <Film className="w-4 h-4 shrink-0 text-ag-secondary" />
+            <div className="flex min-w-0 flex-col sm:flex-row sm:items-baseline sm:gap-2">
+              <h3 className="text-[15.5px] font-medium">{t(locale, 'gifModalTitle')}</h3>
+              <span className="min-w-0 truncate text-[12px] text-ag-muted" title={attachment.name}>
+                {attachment.name}
+              </span>
+            </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06]"
+            aria-label={t(locale, 'close')}
+            className="ag-toolbar-action shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-5">
           {loading ? (
             <div className="py-20 flex flex-col items-center gap-3 text-ag-secondary">
               <Loader2 className="w-6 h-6 animate-spin text-ag-accent" />
-              <span className="text-[13px]">Disassembling GIF frames...</span>
+              <span className="text-[13px]">{locale === 'zh_CN' ? '正在拆解 GIF…' : 'Disassembling GIF frames…'}</span>
             </div>
           ) : data ? (
             <div className="space-y-5">
               {/* Animated Preview Bar */}
-              <div className="flex items-center gap-5 p-4 rounded-xl bg-ag-bg border border-ag-border">
-                <div className="w-28 h-28 rounded-xl bg-checkerboard border border-ag-border overflow-hidden flex items-center justify-center shrink-0">
+              <div className="flex flex-wrap items-center gap-3 border-b border-ag-border pb-4 sm:gap-5">
+                <div className="mx-auto w-24 h-24 sm:w-28 sm:h-28 rounded-lg bg-checkerboard border border-ag-border overflow-hidden flex items-center justify-center shrink-0">
                   {data.frames[previewFrame] && (
                     <img
                       src={window.aritsia.toFileUrl(
@@ -196,20 +202,20 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
                     />
                   )}
                 </div>
-                <div className="flex-1 space-y-2">
-                  <div className="text-[13.5px] font-medium text-white">
-                    {data.width}×{data.height} · {data.frameCount} frames
+                <div className="min-w-0 flex-[1_1_220px] space-y-2">
+                  <div className="text-[13.5px] font-medium text-ag-text">
+                    {data.width}×{data.height} · {data.frameCount} {locale === 'zh_CN' ? '帧' : 'frames'}
                   </div>
                   <div className="text-[12px] text-ag-secondary">
-                    Frame #{previewFrame + 1} ({data.frames[previewFrame]?.duration ?? 100} ms)
+                    {locale === 'zh_CN' ? `第 ${previewFrame + 1} 帧` : `Frame #${previewFrame + 1}`} ({data.frames[previewFrame]?.duration ?? 100} ms)
                   </div>
-                  <div className="flex items-center gap-2 pt-1 flex-wrap">
+                  <div className="flex items-center gap-1 flex-wrap">
                     <button
                       onClick={() => setPlaying((p) => !p)}
-                      className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-white flex items-center gap-1.5 transition"
+                      className="ag-toolbar-action"
                     >
                       {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                      <span>{playing ? 'Pause' : 'Play'}</span>
+                      <span>{locale === 'zh_CN' ? (playing ? '暂停' : '播放') : (playing ? 'Pause' : 'Play')}</span>
                     </button>
                     <button
                       onClick={() => {
@@ -217,20 +223,20 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
                         data.frames.forEach((f) => (all[f.index] = true))
                         setSelectedIdx(all)
                       }}
-                      className="px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-[12px] text-ag-secondary hover:text-white transition"
+                      className="ag-toolbar-action"
                     >
-                      Select All
+                      {locale === 'zh_CN' ? '全选' : 'Select All'}
                     </button>
                     <button
                       onClick={() => setSelectedIdx({})}
-                      className="px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-[12px] text-ag-secondary hover:text-white transition"
+                      className="ag-toolbar-action"
                     >
-                      Clear
+                      {locale === 'zh_CN' ? '清除' : 'Clear'}
                     </button>
                     <button
                       onClick={() => void handleCheckContinuity()}
                       disabled={checkingContinuity}
-                      className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[12px] text-ag-secondary hover:text-white flex items-center gap-1 transition"
+                      className="ag-toolbar-action"
                     >
                       {checkingContinuity ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -239,12 +245,13 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
                       )}
                       <span>{locale === 'zh_CN' ? '连续性检测' : 'Continuity'}</span>
                     </button>
-                    <div className="flex items-center gap-1 text-[11.5px] text-ag-muted">
+                    <div className="flex flex-wrap items-center gap-1 text-[11.5px] text-ag-muted">
                       <input
                         type="number"
                         min={1}
                         max={data.frames.length}
                         value={rangeStart}
+                        aria-label={locale === 'zh_CN' ? '起始帧' : 'First frame'}
                         onChange={(e) => setRangeStart(Number(e.target.value) || 1)}
                         className="w-12 px-1.5 py-1 rounded bg-ag-surface border border-ag-border text-white text-center"
                       />
@@ -254,13 +261,14 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
                         min={1}
                         max={data.frames.length}
                         value={rangeEnd}
+                        aria-label={locale === 'zh_CN' ? '结束帧' : 'Last frame'}
                         onChange={(e) => setRangeEnd(Number(e.target.value) || 1)}
                         className="w-12 px-1.5 py-1 rounded bg-ag-surface border border-ag-border text-white text-center"
                       />
                       <button
                         type="button"
                         onClick={handleSelectRange}
-                        className="px-2 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] text-ag-secondary hover:text-white"
+                        className="ag-toolbar-action"
                       >
                         {locale === 'zh_CN' ? '选范围' : 'Range'}
                       </button>
@@ -345,37 +353,41 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
           ) : null}
         </div>
 
-        <div className="px-4 py-2.5 border-t border-white/[0.07] flex items-center justify-between gap-2 flex-wrap shrink-0">
-          <div className="flex items-center gap-2">
-            <select
-              value={outputFormat}
-              onChange={(e) => setOutputFormat(e.target.value as 'gif' | 'webp')}
-              className="px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
-            >
-              <option value="gif">GIF</option>
-              <option value="webp">WebP</option>
-            </select>
+        <div className="px-4 py-2.5 border-t border-ag-border flex items-center justify-between gap-2 flex-wrap shrink-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div className="shrink-0">
+              <MenuSelect
+                compact
+                label={locale === 'zh_CN' ? '导出格式' : 'Export format'}
+                value={outputFormat}
+                onChange={(value) => setOutputFormat(value as 'gif' | 'webp')}
+                options={[
+                  { value: 'gif', label: 'GIF' },
+                  { value: 'webp', label: 'WebP' }
+                ]}
+              />
+            </div>
             <button
               onClick={handleReassemble}
               disabled={chosenFrames.length === 0}
-              className="px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[12.5px] text-ag-text disabled:opacity-40 flex items-center gap-1.5 transition"
+              className="ag-toolbar-action"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>{t(locale, 'gifReassembleBtn')} ({outputFormat.toUpperCase()})</span>
+              <span>{t(locale, 'gifReassembleBtn', { format: outputFormat === 'gif' ? 'GIF' : 'WebP' })}</span>
             </button>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="ml-auto flex flex-wrap justify-end items-center gap-1 sm:gap-2.5">
             <button
               onClick={onClose}
-              className="px-4 py-1.5 rounded-lg text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.06]"
+              className="ag-toolbar-action"
             >
               {t(locale, 'cancel')}
             </button>
             <button
               onClick={handleAttach}
               disabled={chosenFrames.length === 0}
-              className="px-5 py-1.5 rounded-full bg-white text-[#0c0d10] font-medium text-[13px] hover:bg-white/90 disabled:opacity-40 transition"
+              className="ag-primary-button px-2 sm:px-4 py-2 rounded-full font-medium text-[13px] disabled:opacity-40 transition"
             >
               {t(locale, 'gifExtractFrames', { count: chosenFrames.length })}
             </button>

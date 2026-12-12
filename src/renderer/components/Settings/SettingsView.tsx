@@ -75,6 +75,7 @@ import { ToggleSwitch } from '../ui/ToggleSwitch'
 import { RangeSlider } from '../ui/RangeSlider'
 import { VendorIcon } from '../ui/VendorIcon'
 import { NumberInput } from '../ui/NumberInput'
+import { MenuCombo, MenuSelect } from '../ui/MenuSelect'
 import { SecurityAuditPanel } from './SecurityAuditPanel'
 
 type SettingsTab = 'defaults' | 'providers' | 'workflows' | 'mcp' | 'security' | 'storage' | 'editor'
@@ -196,6 +197,96 @@ const PROVIDER_PRESETS: Array<{
     defaultModels: [{ id: 'sd-webui-active-model', enabled: true, kind: 'image' }]
   }
 ]
+
+type ModelKind = 'text' | 'image'
+
+function enabledModelIds(provider: ProviderConfig | null | undefined, kind: ModelKind) {
+  return provider?.models
+    .filter((m) => m.enabled && (m.kind === kind || m.kind === 'both'))
+    .map((m) => m.id) ?? []
+}
+
+function modelOptions(ids: string[], kind: ModelKind) {
+  return ids.map((id) => ({
+    value: id,
+    label: id,
+    icon: <VendorIcon modelId={id} isImage={kind === 'image'} />
+  }))
+}
+
+function providerOptions(providers: ProviderConfig[], locale: Locale, showCounts = false) {
+  return providers.map((p, idx) => {
+    const name = p.name || (locale === 'zh_CN' ? `未命名供应商 ${idx + 1}` : `Provider ${idx + 1}`)
+    return {
+      value: p.id,
+      label: showCounts ? `${name} (${p.models.filter((m) => m.enabled).length}/${p.models.length})` : name
+    }
+  })
+}
+
+function DefaultModelFields({
+  kind, locale, providers, provider, model, onProviderChange, onModelChange
+}: {
+  kind: ModelKind
+  locale: Locale
+  providers: ProviderConfig[]
+  provider: ProviderConfig | null
+  model: string
+  onProviderChange: (id: string) => void
+  onModelChange: (id: string) => void
+}) {
+  const title = t(locale, kind === 'text' ? 'textDefaultSection' : 'imageDefaultSection')
+  const modelLabel = t(locale, kind === 'text' ? 'defaultTextModel' : 'defaultImageModel')
+  const providerLabel = t(locale, 'defaultProviderLabel')
+  const ids = enabledModelIds(provider, kind)
+  if (ids.length && model && !ids.includes(model)) ids.unshift(model)
+
+  return (
+    <section className="space-y-3">
+      <h2 className="text-[14px] font-medium text-ag-text">{title}</h2>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
+        <div className="min-w-0 space-y-1.5">
+          <div className="text-[12px] text-ag-secondary">{providerLabel}</div>
+          <MenuSelect
+            label={`${title} · ${providerLabel}`}
+            value={provider?.id || ''}
+            options={providerOptions(providers, locale)}
+            disabled={!providers.length}
+            placeholder="—"
+            onChange={(id) => {
+              onProviderChange(id)
+              const [first] = enabledModelIds(providers.find((p) => p.id === id), kind)
+              if (first) onModelChange(first)
+            }}
+          />
+        </div>
+        <div className="min-w-0 space-y-1.5">
+          <div className="text-[12px] text-ag-secondary">{modelLabel}</div>
+          {ids.length ? (
+            <MenuSelect
+              label={modelLabel}
+              value={model}
+              searchable={false}
+              options={modelOptions(ids, kind)}
+              onChange={onModelChange}
+            />
+          ) : (
+            <input
+              type="text"
+              aria-label={modelLabel}
+              value={model}
+              onChange={(e) => onModelChange(e.target.value)}
+              placeholder={kind === 'text'
+                ? 'gpt-5 / gpt-4.1 / deepseek-reasoner'
+                : 'gpt-image-1.5 / doubao-seedream-4-0 / wan2.6-image'}
+              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text"
+            />
+          )}
+        </div>
+      </div>
+    </section>
+  )
+}
 
 export const SettingsView: React.FC = () => {
   const settings = useAppStore((s) => s.settings)
@@ -413,12 +504,12 @@ export const SettingsView: React.FC = () => {
     imageEligibleProviders[0] ||
     null
 
-  const enabledTextModelsForDefault = (defaultTextProvider?.models || []).filter(
-    (m) => m.enabled && (m.kind === 'text' || m.kind === 'both')
-  )
-  const enabledImageModelsForDefault = (defaultImageProvider?.models || []).filter(
-    (m) => m.enabled && (m.kind === 'image' || m.kind === 'both')
-  )
+  const modelKindLabel = locale === 'zh_CN' ? '模型类型' : 'Model Type'
+  const modelKinds = [
+    { value: 'text', label: t(locale, 'providerAddModelKindText') },
+    { value: 'image', label: t(locale, 'providerAddModelKindImage') },
+    { value: 'both', label: t(locale, 'providerAddModelKindBoth') }
+  ]
 
   const updateSelectedProvider = (updater: (p: ProviderConfig) => ProviderConfig) => {
     if (!selectedProviderId) return
@@ -448,7 +539,8 @@ export const SettingsView: React.FC = () => {
     if (!defaultImageProviderId) setDefaultImageProviderId(id)
   }
 
-  const handleApplyProviderPreset = (preset: (typeof PROVIDER_PRESETS)[number]) => {
+  const handleApplyProviderPreset = (name: string) => {
+    const preset = PROVIDER_PRESETS.find((p) => p.name === name)!
     updateSelectedProvider((cur) => ({
       ...cur,
       name: preset.name,
@@ -731,36 +823,13 @@ export const SettingsView: React.FC = () => {
     setSaving(true)
     try {
       const allEnabledText = Array.from(
-        new Set(
-          providers
-            .filter((p) => p.enableTextModels !== false)
-            .flatMap((p) =>
-              p.models
-                .filter((m) => m.enabled && (m.kind === 'text' || m.kind === 'both'))
-                .map((m) => m.id)
-            )
-        )
+        new Set(textEligibleProviders.flatMap((p) => enabledModelIds(p, 'text')))
       )
       const allEnabledImg = Array.from(
-        new Set(
-          providers
-            .filter((p) => p.enableImageModels !== false)
-            .flatMap((p) =>
-              p.models
-                .filter((m) => m.enabled && (m.kind === 'image' || m.kind === 'both'))
-                .map((m) => m.id)
-            )
-        )
+        new Set(imageEligibleProviders.flatMap((p) => enabledModelIds(p, 'image')))
       )
-
-      const defTextP =
-        textEligibleProviders.find((p) => p.id === defaultTextProviderId) ||
-        textEligibleProviders[0] ||
-        providers[0]
-      const defImgP =
-        imageEligibleProviders.find((p) => p.id === defaultImageProviderId) ||
-        imageEligibleProviders[0] ||
-        providers[0]
+      const defTextP = defaultTextProvider || providers[0]
+      const defImgP = defaultImageProvider || providers[0]
 
       const normalizedFailoverText = (taskRouting.failoverTextList || []).filter((x) =>
         (x.model || '').trim()
@@ -960,10 +1029,10 @@ export const SettingsView: React.FC = () => {
             <ArrowLeft className="w-4 h-4" />
             <span>{t(locale, 'settingsBack')}</span>
           </button>
-          <span className="text-[15px] font-medium text-white">{t(locale, 'settingsTitle')}</span>
+          <span className="text-[15px] font-medium text-ag-text">{t(locale, 'settingsTitle')}</span>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-3 py-3 divide-y divide-white/[0.06]">
+        <div className="flex-1 overflow-y-auto px-3 py-3 divide-y divide-ag-border">
           {tabs.map((tb) => (
             <button
               key={tb.id}
@@ -972,9 +1041,9 @@ export const SettingsView: React.FC = () => {
                 setTab(tb.id)
                 setMobileDetailOpen(true)
               }}
-              className="w-full py-3.5 px-2 flex items-center justify-between gap-3 text-left active:bg-white/[0.05] transition"
+              className="w-full py-3.5 px-2 flex items-center justify-between gap-3 text-left active:bg-ag-active transition"
             >
-              <div className="flex items-center gap-3 text-white text-[14.5px]">
+              <div className="flex items-center gap-3 text-ag-text text-[14.5px]">
                 <span className="text-ag-secondary">{tb.icon}</span>
                 <span>{tb.label}</span>
               </div>
@@ -999,7 +1068,7 @@ export const SettingsView: React.FC = () => {
             <ArrowLeft className="w-4 h-4" />
             <span>{t(locale, 'settingsTitle')}</span>
           </button>
-          <span className="text-[14.5px] font-medium text-white truncate">
+          <span className="text-[14.5px] font-medium text-ag-text truncate">
             {activeTabMeta.label}
           </span>
         </div>
@@ -1017,7 +1086,7 @@ export const SettingsView: React.FC = () => {
             <ArrowLeft className="w-4 h-4" />
             <span>{t(locale, 'settingsBack')}</span>
           </button>
-          <span className="text-[14px] font-medium text-white ml-1">
+          <span className="text-[14px] font-medium text-ag-text ml-1">
             {t(locale, 'settingsTitle')}
           </span>
         </div>
@@ -1043,137 +1112,32 @@ export const SettingsView: React.FC = () => {
       </aside>
 
       <main key={tab} className="flex-1 min-w-0 min-h-0 bg-ag-bg md:border-l border-ag-border overflow-y-auto">
-          <div className="max-w-[840px] w-full mx-auto px-5 md:px-8 py-5 md:py-8 space-y-8 [overflow-wrap:anywhere]">
-            <h1 className="hidden md:block text-[22px] font-semibold tracking-tight text-ag-text">
-              {activeTabMeta.label}
-            </h1>
+          <div className="max-w-[840px] w-full mx-auto px-4 md:px-8 py-5 md:py-8 space-y-6 md:space-y-8 [overflow-wrap:anywhere]">
+            {!isMobileViewport && (
+              <h1 className="text-[22px] font-semibold tracking-tight text-ag-text">
+                {activeTabMeta.label}
+              </h1>
+            )}
             {tab === 'defaults' && (
               <>
-                <section className="space-y-4">
-                  <h2 className="text-[14px] font-medium text-white">
-                    {t(locale, 'textDefaultSection')}
-                  </h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-[12px] text-ag-secondary mb-1.5">
-                        {t(locale, 'defaultProviderLabel')}
-                      </label>
-                      <select
-                        value={defaultTextProvider?.id || ''}
-                        onChange={(e) => {
-                          const pid = e.target.value
-                          setDefaultTextProviderId(pid)
-                          const p = textEligibleProviders.find((x) => x.id === pid)
-                          const firstText = p?.models.find(
-                            (m) => m.enabled && (m.kind === 'text' || m.kind === 'both')
-                          )
-                          if (firstText) setDefaultTextModel(firstText.id)
-                        }}
-                        className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
-                      >
-                        {textEligibleProviders.length === 0 && <option value="">—</option>}
-                        {textEligibleProviders.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[12px] text-ag-secondary mb-1.5">
-                        {t(locale, 'defaultTextModel')}
-                      </label>
-                      {enabledTextModelsForDefault.length > 0 ? (
-                        <select
-                          value={defaultTextModel}
-                          onChange={(e) => setDefaultTextModel(e.target.value)}
-                          className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
-                        >
-                          {!enabledTextModelsForDefault.some((m) => m.id === defaultTextModel) &&
-                            defaultTextModel && (
-                              <option value={defaultTextModel}>{defaultTextModel}</option>
-                            )}
-                          {enabledTextModelsForDefault.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.id}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          type="text"
-                          value={defaultTextModel}
-                          onChange={(e) => setDefaultTextModel(e.target.value)}
-                          placeholder="gpt-5 / gpt-4.1 / deepseek-reasoner"
-                          className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
-                        />
-                      )}
-                    </div>
-                  </div>
-                </section>
-
-                <section className="space-y-4">
-                  <h2 className="text-[14px] font-medium text-white">
-                    {t(locale, 'imageDefaultSection')}
-                  </h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-[12px] text-ag-secondary mb-1.5">
-                        {t(locale, 'defaultProviderLabel')}
-                      </label>
-                      <select
-                        value={defaultImageProvider?.id || ''}
-                        onChange={(e) => {
-                          const pid = e.target.value
-                          setDefaultImageProviderId(pid)
-                          const p = imageEligibleProviders.find((x) => x.id === pid)
-                          const firstImg = p?.models.find(
-                            (m) => m.enabled && (m.kind === 'image' || m.kind === 'both')
-                          )
-                          if (firstImg) setDefaultImageModel(firstImg.id)
-                        }}
-                        className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
-                      >
-                        {imageEligibleProviders.length === 0 && <option value="">—</option>}
-                        {imageEligibleProviders.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[12px] text-ag-secondary mb-1.5">
-                        {t(locale, 'defaultImageModel')}
-                      </label>
-                      {enabledImageModelsForDefault.length > 0 ? (
-                        <select
-                          value={defaultImageModel}
-                          onChange={(e) => setDefaultImageModel(e.target.value)}
-                          className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
-                        >
-                          {!enabledImageModelsForDefault.some((m) => m.id === defaultImageModel) &&
-                            defaultImageModel && (
-                              <option value={defaultImageModel}>{defaultImageModel}</option>
-                            )}
-                          {enabledImageModelsForDefault.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.id}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          type="text"
-                          value={defaultImageModel}
-                          onChange={(e) => setDefaultImageModel(e.target.value)}
-                          placeholder="gpt-image-1.5 / doubao-seedream-4-0 / wan2.6-image"
-                          className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
-                        />
-                      )}
-                    </div>
-                  </div>
-                </section>
+                <DefaultModelFields
+                  kind="text"
+                  locale={locale}
+                  providers={textEligibleProviders}
+                  provider={defaultTextProvider}
+                  model={defaultTextModel}
+                  onProviderChange={setDefaultTextProviderId}
+                  onModelChange={setDefaultTextModel}
+                />
+                <DefaultModelFields
+                  kind="image"
+                  locale={locale}
+                  providers={imageEligibleProviders}
+                  provider={defaultImageProvider}
+                  model={defaultImageModel}
+                  onProviderChange={setDefaultImageProviderId}
+                  onModelChange={setDefaultImageModel}
+                />
 
                 <section className="space-y-6">
                   {!isAndroid && (
@@ -1232,22 +1196,19 @@ export const SettingsView: React.FC = () => {
                         : taskRouting.failoverImageList || []
                     const eligibleProvs =
                       kind === 'text' ? textEligibleProviders : imageEligibleProviders
+                    const backupLabel = kind === 'text'
+                      ? locale === 'zh_CN' ? '备用文本模型' : 'Backup Text Models'
+                      : locale === 'zh_CN' ? '备用图像模型' : 'Backup Image Models'
+                    const providerChoices = providerOptions(eligibleProvs, locale)
                     return (
                       <div key={kind} className="space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
-                          <label className="text-[12.5px] font-medium text-ag-text">
-                            {kind === 'text'
-                              ? locale === 'zh_CN'
-                                ? '备用文本模型'
-                                : 'Backup Text Models'
-                              : locale === 'zh_CN'
-                                ? '备用图像模型'
-                                : 'Backup Image Models'}
-                          </label>
+                          <h3 className="text-[13px] font-medium text-ag-text">{backupLabel}</h3>
                           <button
                             type="button"
                             onClick={() => addFailoverEntry(kind)}
-                            className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[12px] text-white flex items-center gap-1 transition"
+                            aria-label={`${locale === 'zh_CN' ? '添加' : 'Add '}${backupLabel}`}
+                            className="ag-toolbar-action"
                           >
                             <Plus className="w-3.5 h-3.5" />
                             <span>{locale === 'zh_CN' ? '添加' : 'Add'}</span>
@@ -1255,58 +1216,42 @@ export const SettingsView: React.FC = () => {
                         </div>
 
                         {list.length > 0 && (
-                          <div className="space-y-2">
+                          <div className="divide-y divide-ag-border">
                             {list.map((entry, idx) => {
-                              const rowProv =
-                                eligibleProvs.find((p) => p.id === entry.providerId) ||
-                                providers.find((p) => p.id === entry.providerId)
-                              const suggestedModels = (rowProv?.models || []).filter(
-                                (m) =>
-                                  m.enabled &&
-                                  (m.kind === kind || m.kind === 'both')
-                              )
-                              const datalistId = `failover_${kind}_${idx}`
+                              const rowProv = providers.find((p) => p.id === entry.providerId)
+                              const rowLabel = `${backupLabel} ${idx + 1}`
                               return (
                                 <div
                                   key={`${kind}_${idx}`}
-                                  className="flex items-center gap-2 flex-wrap sm:flex-nowrap"
+                                  className="grid grid-cols-[1rem_minmax(0,1fr)_auto] sm:grid-cols-[1rem_minmax(0,2fr)_minmax(0,3fr)_auto] items-center gap-2 py-2"
                                 >
-                                  <span className="text-[11.5px] text-ag-muted font-mono w-5 text-center shrink-0">
+                                  <span className="text-[12px] text-ag-muted tabular-nums text-center">
                                     {idx + 1}
                                   </span>
-                                  <select
-                                    value={entry.providerId}
-                                    onChange={(e) =>
-                                      updateFailoverEntry(kind, idx, { providerId: e.target.value })
-                                    }
-                                    className="w-full sm:w-[180px] shrink-0 px-2.5 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
-                                  >
-                                    {eligibleProvs.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <input
-                                    type="text"
-                                    list={datalistId}
-                                    value={entry.model}
-                                    onChange={(e) =>
-                                      updateFailoverEntry(kind, idx, { model: e.target.value })
-                                    }
-                                    className="flex-1 min-w-[140px] px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
+                                  <MenuSelect
+                                    label={`${rowLabel} · ${locale === 'zh_CN' ? '供应商' : 'Provider'}`}
+                                    value={entry.providerId ?? ''}
+                                    options={providerChoices}
+                                    disabled={!providerChoices.length}
+                                    placeholder="—"
+                                    onChange={(providerId) => updateFailoverEntry(kind, idx, { providerId })}
                                   />
-                                  <datalist id={datalistId}>
-                                    {suggestedModels.map((m) => (
-                                      <option key={m.id} value={m.id} />
-                                    ))}
-                                  </datalist>
-                                  <div className="flex items-center gap-0.5 shrink-0">
+                                  <div className="col-start-2 col-end-4 row-start-2 sm:col-start-3 sm:row-start-1 min-w-0">
+                                    <MenuCombo
+                                      label={rowLabel}
+                                      placeholder={locale === 'zh_CN' ? '选择或输入模型 ID' : 'Select or enter model ID'}
+                                      value={entry.model ?? ''}
+                                      searchable={false}
+                                      options={modelOptions(enabledModelIds(rowProv, kind), kind)}
+                                      onChange={(model) => updateFailoverEntry(kind, idx, { model })}
+                                    />
+                                  </div>
+                                  <div className="flex items-center gap-0.5">
                                     <button
                                       type="button"
                                       disabled={idx === 0}
                                       onClick={() => moveFailoverEntry(kind, idx, -1)}
-                                      className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06] disabled:opacity-25 transition"
+                                      className="ag-toolbar-action"
                                       title={locale === 'zh_CN' ? '上移顺位' : 'Move up'}
                                     >
                                       <ChevronUp className="w-3.5 h-3.5" />
@@ -1315,7 +1260,7 @@ export const SettingsView: React.FC = () => {
                                       type="button"
                                       disabled={idx === list.length - 1}
                                       onClick={() => moveFailoverEntry(kind, idx, 1)}
-                                      className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06] disabled:opacity-25 transition"
+                                      className="ag-toolbar-action"
                                       title={locale === 'zh_CN' ? '下移顺位' : 'Move down'}
                                     >
                                       <ChevronDown className="w-3.5 h-3.5" />
@@ -1323,7 +1268,7 @@ export const SettingsView: React.FC = () => {
                                     <button
                                       type="button"
                                       onClick={() => removeFailoverEntry(kind, idx)}
-                                      className="p-1.5 rounded-lg text-ag-muted hover:text-red-400 hover:bg-red-500/10 transition"
+                                      className="ag-toolbar-action"
                                       title={t(locale, 'delete')}
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
@@ -1345,45 +1290,40 @@ export const SettingsView: React.FC = () => {
               <>
                 <section className="space-y-4">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <h2 className="text-[14px] font-medium text-white">
-                      {t(locale, 'providersTitle')}
+                    <h2 className="text-[14px] font-medium text-ag-text">
+                      {locale === 'zh_CN' ? '供应商' : 'Providers'}
+                      <span className="ml-2 text-[12px] tabular-nums text-ag-secondary">{providers.length}</span>
                     </h2>
                     <button
                       type="button"
-                      onClick={() => handleAddProvider()}
-                      className="px-3 py-1.5 rounded-lg bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1 transition"
+                      onClick={handleAddProvider}
+                      className="ag-toolbar-action"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>{t(locale, 'addProviderBtn')}</span>
                     </button>
                   </div>
 
-                  {/* Single-select Provider Dropdown List */}
                   <div className="flex items-center gap-2">
-                    <select
-                      value={selectedProviderId}
-                      onChange={(e) => {
-                        setSelectedProviderId(e.target.value)
-                        setExpandedModelId('')
-                        setFetchInfo(null)
-                        setProviderNameMenuOpen(false)
-                      }}
-                      className="flex-1 min-w-0 px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
-                    >
-                      {providers.map((p, idx) => {
-                        const enabledCount = p.models.filter((m) => m.enabled).length
-                        return (
-                          <option key={p.id} value={p.id}>
-                            {(p.name || (locale === 'zh_CN' ? `未命名供应商 ${idx + 1}` : `Provider ${idx + 1}`))} ({enabledCount}/{p.models.length})
-                          </option>
-                        )
-                      })}
-                    </select>
+                    <div className="min-w-0 flex-1">
+                      <MenuSelect
+                        label={locale === 'zh_CN' ? '供应商' : 'Providers'}
+                        value={selectedProviderId}
+                        options={providerOptions(providers, locale, true)}
+                        disabled={!providers.length}
+                        onChange={(id) => {
+                          setSelectedProviderId(id)
+                          setExpandedModelId('')
+                          setFetchInfo(null)
+                          setProviderNameMenuOpen(false)
+                        }}
+                      />
+                    </div>
                     {selectedProvider && providers.length > 1 && (
                       <button
                         type="button"
                         onClick={() => handleDeleteProvider(selectedProvider.id)}
-                        className="px-2.5 py-2 rounded-[10px] bg-white/[0.05] hover:bg-red-500/20 border border-white/[0.08] text-ag-muted hover:text-red-300 transition shrink-0"
+                        className="ag-toolbar-action shrink-0"
                         title={t(locale, 'providerDeleteConfirm')}
                       >
                         <Trash2 className="w-4 h-4" />
@@ -1394,68 +1334,30 @@ export const SettingsView: React.FC = () => {
 
                 {selectedProvider && (
                   <>
-                    {/* Provider Endpoint Config & Text/Image Enablement (Flat, no panel box) */}
                     <section className="space-y-4">
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="relative">
-                          <label className="block text-[12px] text-ag-secondary mb-1.5">
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="text-[12px] text-ag-secondary">
                             {t(locale, 'providerNameLabel')}
-                          </label>
-                          <div className="relative flex items-center">
-                            <input
-                              type="text"
-                              value={selectedProvider.name}
-                              onFocus={() => {
-                                if (!selectedProvider.name.trim()) setProviderNameMenuOpen(true)
-                              }}
-                              onChange={(e) =>
-                                updateSelectedProvider((p) => ({ ...p, name: e.target.value }))
-                              }
-                              placeholder={
-                                locale === 'zh_CN' ? '选择预设或输入自定义名称' : 'Pick preset or enter name'
-                              }
-                              className="w-full pl-3 pr-9 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white placeholder:text-ag-muted"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setProviderNameMenuOpen((v) => !v)}
-                              className="absolute right-1.5 p-1 rounded-md text-ag-muted hover:text-white hover:bg-white/[0.07]"
-                              title={locale === 'zh_CN' ? '选择预设供应商' : 'Select provider preset'}
-                            >
-                              <ChevronDown className="w-4 h-4" />
-                            </button>
                           </div>
-
-                          {providerNameMenuOpen && (
-                            <>
-                              <div
-                                className="fixed inset-0 z-30"
-                                onClick={() => setProviderNameMenuOpen(false)}
-                              />
-                              <div className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-xl bg-[#16171e] border border-white/[0.12] shadow-panel py-1 max-h-[260px] overflow-y-auto animate-ag-fade-up">
-                                {PROVIDER_PRESETS.map((pr) => (
-                                  <button
-                                    key={pr.name}
-                                    type="button"
-                                    onClick={() => handleApplyProviderPreset(pr)}
-                                    className="w-full px-3 py-2 text-left text-[12.5px] text-white hover:bg-white/[0.08] flex items-center justify-between gap-2 transition"
-                                  >
-                                    <span>{pr.name}</span>
-                                    {pr.isLocal && (
-                                      <span className="px-1.5 py-0.5 rounded bg-white/[0.08] text-[10.5px] text-ag-secondary">
-                                        {locale === 'zh_CN' ? '本地' : 'local'}
-                                      </span>
-                                    )}
-                                  </button>
-                                ))}
-                              </div>
-                            </>
-                          )}
+                          <MenuCombo
+                            key={selectedProvider.id}
+                            label={t(locale, 'providerNameLabel')}
+                            value={selectedProvider.name}
+                            open={providerNameMenuOpen}
+                            onOpenChange={setProviderNameMenuOpen}
+                            onChange={(name) => updateSelectedProvider((p) => ({ ...p, name }))}
+                            onSelect={handleApplyProviderPreset}
+                            placeholder={locale === 'zh_CN' ? '选择预设或输入自定义名称' : 'Pick preset or enter name'}
+                            options={PROVIDER_PRESETS.map((preset) => ({
+                              value: preset.name,
+                              label: preset.name,
+                              detail: preset.isLocal ? (locale === 'zh_CN' ? '本地' : 'Local') : undefined
+                            }))}
+                          />
                         </div>
-                        <div>
-                          <label className="block text-[12px] text-ag-secondary mb-1.5">
-                            {t(locale, 'apiKeyLabel')}
-                          </label>
+                        <label className="min-w-0 space-y-1.5">
+                          <span className="block text-[12px] text-ag-secondary">{t(locale, 'apiKeyLabel')}</span>
                           <input
                             type="password"
                             value={selectedProvider.apiKey}
@@ -1464,19 +1366,20 @@ export const SettingsView: React.FC = () => {
                               updateSelectedProvider((p) => ({ ...p, apiKey: e.target.value }))
                             }}
                             placeholder={t(locale, 'apiKeyPlaceholder')}
-                            className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
+                            className="w-full px-3 py-1.5 rounded-lg bg-ag-surface border border-ag-borderStrong text-[13px] text-ag-text"
                           />
-                        </div>
+                        </label>
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-                        <div className="space-y-2.5">
+                        <div className="min-w-0 space-y-2.5">
                           <div className="flex items-center justify-between">
-                            <span className="text-[12.5px] text-white">
+                            <span className="text-[13px] text-ag-text">
                               {t(locale, 'providerEnableTextLabel')}
                             </span>
                             <ToggleSwitch
                               size="sm"
+                              ariaLabel={t(locale, 'providerEnableTextLabel')}
                               checked={selectedProvider.enableTextModels !== false}
                               onChange={(val) =>
                                 updateSelectedProvider((p) => ({ ...p, enableTextModels: val }))
@@ -1484,29 +1387,29 @@ export const SettingsView: React.FC = () => {
                             />
                           </div>
                           {selectedProvider.enableTextModels !== false && (
-                            <select
+                            <MenuSelect
+                              label={locale === 'zh_CN' ? '文本 API 协议' : 'Text API Protocol'}
+                              width={320}
                               value={selectedProvider.textApiType}
-                              onChange={(e) =>
-                                updateSelectedProvider((p) => ({
-                                  ...p,
-                                  textApiType: e.target.value as TextApiType
-                                }))
+                              onChange={(value) =>
+                                updateSelectedProvider((p) => ({ ...p, textApiType: value as TextApiType }))
                               }
-                              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
-                            >
-                              <option value="responses">{t(locale, 'apiTypeResponses')}</option>
-                              <option value="chat_completions">{t(locale, 'apiTypeChat')}</option>
-                            </select>
+                              options={[
+                                { value: 'responses', label: t(locale, 'apiTypeResponses') },
+                                { value: 'chat_completions', label: t(locale, 'apiTypeChat') }
+                              ]}
+                            />
                           )}
                         </div>
 
-                        <div className="space-y-2.5">
+                        <div className="min-w-0 space-y-2.5">
                           <div className="flex items-center justify-between">
-                            <span className="text-[12.5px] text-white">
+                            <span className="text-[13px] text-ag-text">
                               {t(locale, 'providerEnableImageLabel')}
                             </span>
                             <ToggleSwitch
                               size="sm"
+                              ariaLabel={t(locale, 'providerEnableImageLabel')}
                               checked={selectedProvider.enableImageModels !== false}
                               onChange={(val) =>
                                 updateSelectedProvider((p) => ({ ...p, enableImageModels: val }))
@@ -1514,29 +1417,24 @@ export const SettingsView: React.FC = () => {
                             />
                           </div>
                           {selectedProvider.enableImageModels !== false && (
-                            <select
+                            <MenuSelect
+                              label={locale === 'zh_CN' ? '生图 API 协议' : 'Image API Protocol'}
+                              width={320}
                               value={selectedProvider.imageApiType}
-                              onChange={(e) =>
-                                updateSelectedProvider((p) => ({
-                                  ...p,
-                                  imageApiType: e.target.value as ImageApiType
-                                }))
+                              onChange={(value) =>
+                                updateSelectedProvider((p) => ({ ...p, imageApiType: value as ImageApiType }))
                               }
-                              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
-                            >
-                              <option value="images">{t(locale, 'apiTypeImages')}</option>
-                              <option value="responses">{t(locale, 'apiTypeResponsesImage')}</option>
-                              <option value="volcengine">{t(locale, 'apiTypeVolcengine')}</option>
-                              <option value="bailian">{t(locale, 'apiTypeBailian')}</option>
-                              <option value="scnet">{t(locale, 'apiTypeScnet')}</option>
-                              <option value="gemini">{t(locale, 'apiTypeGemini')}</option>
-                              <option value="comfyui">
-                                {locale === 'zh_CN' ? 'ComfyUI (本地)' : 'ComfyUI (local)'}
-                              </option>
-                              <option value="sd_webui">
-                                {locale === 'zh_CN' ? 'SD WebUI (本地)' : 'SD WebUI (local)'}
-                              </option>
-                            </select>
+                              options={[
+                                { value: 'images', label: t(locale, 'apiTypeImages') },
+                                { value: 'responses', label: t(locale, 'apiTypeResponsesImage') },
+                                { value: 'volcengine', label: t(locale, 'apiTypeVolcengine') },
+                                { value: 'bailian', label: t(locale, 'apiTypeBailian') },
+                                { value: 'scnet', label: t(locale, 'apiTypeScnet') },
+                                { value: 'gemini', label: t(locale, 'apiTypeGemini') },
+                                { value: 'comfyui', label: locale === 'zh_CN' ? 'ComfyUI (本地)' : 'ComfyUI (local)' },
+                                { value: 'sd_webui', label: locale === 'zh_CN' ? 'SD WebUI (本地)' : 'SD WebUI (local)' }
+                              ]}
+                            />
                           )}
                         </div>
                       </div>
@@ -1603,15 +1501,15 @@ export const SettingsView: React.FC = () => {
 
                     <section className="space-y-4">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <h3 className="text-[13.5px] font-medium text-white">
+                        <h3 className="text-[14px] font-medium text-ag-text">
                           {t(locale, 'providerModelsHeading')}
                         </h3>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1">
                           <button
                             type="button"
                             disabled={checkingHealth}
                             onClick={() => void handleCheckProviderHealth(selectedProvider)}
-                            className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[12px] text-ag-text flex items-center gap-1.5 disabled:opacity-40 transition"
+                            className="ag-toolbar-action"
                           >
                             <Activity className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-pulse text-ag-accent' : ''}`} />
                             <span>{locale === 'zh_CN' ? '连接健康体检' : 'Health Check'}</span>
@@ -1626,7 +1524,7 @@ export const SettingsView: React.FC = () => {
                                 !validateEndpointBaseUrl(selectedProvider.customBaseUrl || '').isLocalLoopback)
                             }
                             onClick={() => handleFetchProviderModels(selectedProvider)}
-                            className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[12px] text-white flex items-center gap-1.5 disabled:opacity-40 transition"
+                            className="ag-toolbar-action"
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${fetching ? 'animate-spin' : ''}`} />
                             <span>{t(locale, 'providerFetchAllBtn')}</span>
@@ -1646,40 +1544,37 @@ export const SettingsView: React.FC = () => {
                         </div>
                       )}
 
-                      <div className="flex items-center gap-2">
+                      <div className="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2">
                         <input
                           type="text"
+                          aria-label={t(locale, 'providerAddModelPlaceholder')}
                           value={newModelId}
                           onChange={(e) => setNewModelId(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleManualAddModel()
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleManualAddModel()
                           }}
                           placeholder={t(locale, 'providerAddModelPlaceholder')}
-                          className="flex-1 px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted"
+                          className="col-span-2 sm:col-span-1 min-w-0 px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted"
                         />
-                        <select
+                        <MenuSelect
+                          compact
+                          className="justify-self-start"
+                          label={modelKindLabel}
                           value={newModelKind}
-                          onChange={(e) =>
-                            setNewModelKind(e.target.value as ProviderModelEntry['kind'])
-                          }
-                          className="px-2.5 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12px] text-white"
-                        >
-                          <option value="text">{t(locale, 'providerAddModelKindText')}</option>
-                          <option value="image">{t(locale, 'providerAddModelKindImage')}</option>
-                          <option value="both">{t(locale, 'providerAddModelKindBoth')}</option>
-                        </select>
+                          options={modelKinds}
+                          onChange={(value) => setNewModelKind(value as ProviderModelEntry['kind'])}
+                        />
                         <button
                           type="button"
                           onClick={handleManualAddModel}
-                          className="px-3 py-1.5 rounded-[10px] bg-white/[0.08] hover:bg-white/[0.14] text-[12px] text-white flex items-center gap-1 transition"
+                          className="ag-toolbar-action"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           <span>{t(locale, 'modelMgmtAddBtn')}</span>
                         </button>
                       </div>
 
-                      {/* Flat Model Rows + Inline Expandable Context & Reasoning Drawer */}
-                      <div className="divide-y divide-white/[0.06]">
+                      <div className="divide-y divide-ag-border">
                         {selectedProvider.models.length === 0 ? (
                           <div className="py-8 text-center text-[12px] text-ag-muted">
                             {t(locale, 'noModelsFound')}
@@ -1692,77 +1587,53 @@ export const SettingsView: React.FC = () => {
                               ? resolveModelProfile(entry.id, modelProfiles)
                               : null
 
+                            const toggleModel = () => {
+                              setExpandedModelId((cur) => cur === entry.id ? '' : entry.id)
+                            }
                             return (
                               <div key={entry.id} className="py-2">
-                                <div className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:bg-white/[0.03] transition">
-                                  <div
-                                    onClick={() => {
-                                      if (canConfigure) {
-                                        setExpandedModelId((cur) =>
-                                          cur === entry.id ? '' : entry.id
-                                        )
-                                      }
-                                    }}
-                                    className={`flex items-center gap-2.5 min-w-0 flex-1 ${
-                                      canConfigure ? 'cursor-pointer' : ''
-                                    }`}
+                                <div className="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={toggleModel}
+                                    disabled={!canConfigure}
+                                    aria-expanded={canConfigure ? isExpanded : undefined}
+                                    title={entry.id}
+                                    className="col-span-2 sm:col-span-1 flex min-w-0 items-center gap-2.5 text-left disabled:cursor-default"
                                   >
-                                    <VendorIcon
-                                      modelId={entry.id}
-                                      isImage={entry.kind === 'image'}
-                                      className="w-3.5 h-3.5"
-                                    />
+                                    <VendorIcon modelId={entry.id} isImage={entry.kind === 'image'} />
                                     <span
-                                      className={`text-[13px] truncate ${
-                                        entry.enabled ? 'text-white' : 'text-ag-muted line-through'
+                                      className={`text-[13px] sm:truncate ${
+                                        entry.enabled ? 'text-ag-text' : 'text-ag-muted line-through'
                                       }`}
                                     >
                                       {entry.id}
                                     </span>
-                                    <select
-                                      value={entry.kind}
-                                      onClick={(e) => e.stopPropagation()}
-                                      onChange={(e) => {
-                                        const nextKind = e.target
-                                          .value as ProviderModelEntry['kind']
-                                        updateSelectedProvider((p) => ({
-                                          ...p,
-                                          models: p.models.map((m) =>
-                                            m.id === entry.id ? { ...m, kind: nextKind } : m
-                                          )
-                                        }))
-                                        if (nextKind === 'image' && expandedModelId === entry.id) {
-                                          setExpandedModelId('')
-                                        }
-                                      }}
-                                      className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10.5px] text-ag-secondary border border-white/[0.06]"
-                                    >
-                                      <option value="text">
-                                        {t(locale, 'providerAddModelKindText')}
-                                      </option>
-                                      <option value="image">
-                                        {t(locale, 'providerAddModelKindImage')}
-                                      </option>
-                                      <option value="both">
-                                        {t(locale, 'providerAddModelKindBoth')}
-                                      </option>
-                                    </select>
-                                  </div>
-
-                                  <div className="flex items-center gap-2.5 shrink-0">
+                                  </button>
+                                  <MenuSelect
+                                    compact
+                                    className="justify-self-start"
+                                    label={`${entry.id} · ${modelKindLabel}`}
+                                    value={entry.kind}
+                                    options={modelKinds}
+                                    onChange={(value) => {
+                                      const kind = value as ProviderModelEntry['kind']
+                                      updateSelectedProvider((p) => ({
+                                        ...p,
+                                        models: p.models.map((m) =>
+                                          m.id === entry.id ? { ...m, kind } : m
+                                        )
+                                      }))
+                                      if (kind === 'image' && isExpanded) setExpandedModelId('')
+                                    }}
+                                  />
+                                  <div className="flex items-center gap-2">
                                     {canConfigure && (
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          setExpandedModelId((cur) =>
-                                            cur === entry.id ? '' : entry.id
-                                          )
-                                        }
-                                        className={`p-1 rounded-md transition ${
-                                          isExpanded
-                                            ? 'bg-white/[0.14] text-white'
-                                            : 'text-ag-muted hover:text-white hover:bg-white/[0.06]'
-                                        }`}
+                                        onClick={toggleModel}
+                                        aria-expanded={isExpanded}
+                                        className="ag-toolbar-action"
                                         title={t(locale, 'modelMgmtTitle')}
                                       >
                                         <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -1771,6 +1642,7 @@ export const SettingsView: React.FC = () => {
 
                                     <ToggleSwitch
                                       size="sm"
+                                      ariaLabel={entry.id}
                                       checked={entry.enabled}
                                       onChange={(val) =>
                                         updateSelectedProvider((p) => ({
@@ -1791,7 +1663,7 @@ export const SettingsView: React.FC = () => {
                                         }))
                                         if (expandedModelId === entry.id) setExpandedModelId('')
                                       }}
-                                      className="p-1 text-ag-muted hover:text-red-400 transition"
+                                      className="ag-toolbar-action"
                                       title={t(locale, 'delete')}
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
@@ -2358,54 +2230,48 @@ export const SettingsView: React.FC = () => {
                                       className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white font-mono"
                                     />
                                   </div>
-                                  <div>
-                                    <label className="block text-[11.5px] text-ag-secondary mb-1">
+                                  <div className="min-w-0">
+                                    <div className="text-[11.5px] text-ag-secondary mb-1">
                                       {t(locale, 'mcpTerminalLabel')}
-                                    </label>
-                                    <select
+                                    </div>
+                                    <MenuSelect
+                                      compact
+                                      label={t(locale, 'mcpTerminalLabel')}
                                       value={srv.terminalShell || defaultPlatformShell}
-                                      onChange={(e) =>
+                                      options={availableShells.map((sh) => ({ value: sh, label: sh }))}
+                                      onChange={(value) =>
                                         updateMcpById(srv.id, (s) => ({
                                           ...s,
-                                          terminalShell: e.target.value as McpTerminalShell
+                                          terminalShell: value as McpTerminalShell
                                         }))
                                       }
-                                      className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white font-mono"
-                                    >
-                                      {availableShells.map((sh) => (
-                                        <option key={sh} value={sh}>
-                                          {sh}
-                                        </option>
-                                      ))}
-                                    </select>
+                                    />
                                   </div>
                                 </div>
 
-                                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
-                                  <div className="flex items-center gap-2 text-[12px]">
+                                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-ag-border">
+                                  <div className="min-w-0 flex flex-wrap items-center gap-2 text-[12px]">
                                     <span className="text-ag-secondary">
                                       {locale === 'zh_CN' ? '信任等级' : 'Trust Level'}
                                     </span>
-                                    <select
-                                      value={srv.trustLevel || 'restricted'}
-                                      onChange={(e) =>
-                                        updateMcpById(srv.id, (s) => ({
-                                          ...s,
-                                          trustLevel: e.target.value as McpTrustLevel
-                                        }))
-                                      }
-                                      className="px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
-                                    >
-                                      <option value="restricted">
-                                        {locale === 'zh_CN' ? '需要批准' : 'Approval Required'}
-                                      </option>
-                                      <option value="trusted">
-                                        {locale === 'zh_CN' ? '允许运行' : 'Allow Run'}
-                                      </option>
-                                      <option value="untrusted">
-                                        {locale === 'zh_CN' ? '不允许运行' : 'Do Not Allow'}
-                                      </option>
-                                    </select>
+                                    <div className="min-w-0">
+                                      <MenuSelect
+                                        compact
+                                        label={locale === 'zh_CN' ? '信任等级' : 'Trust Level'}
+                                        value={srv.trustLevel || 'restricted'}
+                                        onChange={(value) =>
+                                          updateMcpById(srv.id, (s) => ({
+                                            ...s,
+                                            trustLevel: value as McpTrustLevel
+                                          }))
+                                        }
+                                        options={[
+                                          { value: 'restricted', label: locale === 'zh_CN' ? '需要批准' : 'Approval Required' },
+                                          { value: 'trusted', label: locale === 'zh_CN' ? '允许运行' : 'Allow Run' },
+                                          { value: 'untrusted', label: locale === 'zh_CN' ? '不允许运行' : 'Do Not Allow' }
+                                        ]}
+                                      />
+                                    </div>
                                   </div>
                                   {srv.packageSha256 && (
                                     <span className="text-[10.5px] font-mono text-ag-muted">
@@ -2846,17 +2712,18 @@ export const SettingsView: React.FC = () => {
             {tab === 'editor' && (
               <>
                 <section className="space-y-3">
-                  <label className="block text-[14px] font-medium text-white">
-                    {t(locale, 'languageLabel')}
-                  </label>
-                  <select
-                    value={localeDraft}
-                    onChange={(e) => setLocaleDraft(e.target.value as Locale)}
-                    className="w-full max-w-[260px] px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-white"
-                  >
-                    <option value="zh_CN">简体中文 (zh_CN)</option>
-                    <option value="en_US">English (en_US)</option>
-                  </select>
+                  <h2 className="text-[14px] font-medium text-ag-text">{t(locale, 'languageLabel')}</h2>
+                  <div className="max-w-[260px]">
+                    <MenuSelect
+                      label={t(locale, 'languageLabel')}
+                      value={localeDraft}
+                      onChange={(value) => setLocaleDraft(value as Locale)}
+                      options={[
+                        { value: 'zh_CN', label: '简体中文 (zh_CN)' },
+                        { value: 'en_US', label: 'English (en_US)' }
+                      ]}
+                    />
+                  </div>
                 </section>
 
                 <section className="space-y-4">

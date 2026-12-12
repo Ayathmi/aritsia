@@ -214,7 +214,7 @@ input[type='number'] {
   color: rgb(var(--ag-secondary-rgb));
 }
 
-.ag-toolbar-action:is(:hover:enabled, label:hover) {
+.ag-toolbar-action:hover:enabled {
   background: rgb(var(--ag-hover-rgb));
   color: rgb(var(--ag-text-rgb));
 }
@@ -230,7 +230,6 @@ input[type='number'] {
 }
 
 .ag-switch:focus-visible,
-.ag-toolbar-action:has(select:focus-visible),
 .ag-toolbar-action:focus-visible,
 summary:focus-visible {
   outline: 2px solid rgb(var(--ag-accent-rgb));

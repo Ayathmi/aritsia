@@ -338,6 +338,7 @@ export const App: React.FC = () => {
                 : 'opacity-0 pointer-events-none'
             }`}
             aria-hidden={!mobileSidebarOpen}
+            inert={!mobileSidebarOpen}
           >
             <div
               className="fixed inset-0 bg-black/55 backdrop-blur-[1px]"

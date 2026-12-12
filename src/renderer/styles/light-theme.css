@@ -265,25 +265,7 @@ html.light div.bg-white\/\[0\.1\].text-white {
   color: #1d4ed8 !important;
 }
 
-/* Sidebar primary "+ New Chat" button gets a crisp accent surface */
-html.light .ag-new-chat-btn {
-  background-color: rgba(37, 99, 235, 0.1) !important;
-  border: 1px solid rgba(37, 99, 235, 0.22) !important;
-  color: #1d4ed8 !important;
-  font-weight: 500 !important;
-}
-
-html.light .ag-new-chat-btn:hover {
-  background-color: rgba(37, 99, 235, 0.16) !important;
-  border-color: rgba(37, 99, 235, 0.34) !important;
-}
-
-html.light .ag-new-chat-btn svg {
-  color: #2563eb !important;
-}
-
-/* Unread completion dot & streaming indicator dots become vivid Cobalt Blue */
-html.light .ag-unread-dot,
+/* Streaming indicator dots */
 html.light .bg-white\/75,
 html.light .bg-white\/80 {
   background-color: #2563eb !important;
@@ -486,19 +468,11 @@ html.light .text-orange-400 {
  * ========================================================================== */
 html.light input[type='text'],
 html.light input[type='password'],
-html.light input[type='number'],
-html.light select,
-html.light option {
+html.light input[type='number'] {
   color: #0f172a;
 }
 
-html.light select,
-html.light option {
-  background-color: #ffffff;
-}
-
-html.light input:focus,
-html.light select:focus {
+html.light input:focus {
   border-color: rgba(37, 99, 235, 0.6) !important;
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }

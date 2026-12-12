@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { Shield, PenLine, Sparkles, Zap, Unlock, ChevronDown, Check, AlertTriangle } from 'lucide-react'
+import React, { useRef, useState } from 'react'
+import { AlertTriangle } from 'lucide-react'
 import type { ControlMode } from '@shared/types'
-import { CONTROL_MODE_ORDER } from '@shared/agent-tools'
-import { t, type TranslationKey } from '@shared/i18n'
+import { controlModeOptions, modeIcon } from '../ui/controlModeOptions'
+import { t } from '@shared/i18n'
+import { MenuSelect } from '../ui/MenuSelect'
+import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { useAppStore } from '../../store/useAppStore'
 
 interface ControlModeSelectorProps {
@@ -10,46 +12,16 @@ interface ControlModeSelectorProps {
   onChange: (mode: ControlMode) => void
 }
 
-function renderModeIcon(mode: ControlMode, className = 'w-3.5 h-3.5') {
-  switch (mode) {
-    case 'read_only':
-      return <Shield className={`${className} text-ag-secondary shrink-0`} />
-    case 'fill_prompt':
-      return <PenLine className={`${className} text-ag-text shrink-0`} />
-    case 'auto_generate':
-      return <Sparkles className={`${className} text-ag-accent shrink-0`} />
-    case 'accelerate':
-      return <Zap className={`${className} text-ag-warn shrink-0`} />
-    case 'unrestricted':
-      return <Unlock className={`${className} text-ag-danger shrink-0`} />
-  }
-}
-
 const HIGH_RISK_MODES = new Set<ControlMode>(['auto_generate', 'accelerate', 'unrestricted'])
 
 export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value, onChange }) => {
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
-  const [open, setOpen] = useState(false)
   const [pendingConfirmMode, setPendingConfirmMode] = useState<ControlMode | null>(null)
   const confirmedSessionModesRef = useRef<Set<ControlMode>>(new Set())
-  const containerRef = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const onOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false)
-      }
-    }
-    window.addEventListener('mousedown', onOutside)
-    return () => window.removeEventListener('mousedown', onOutside)
-  }, [open])
-
-  const activeNameKey = `mode_${value}_name` as TranslationKey
+  useAndroidBackHandler(!!pendingConfirmMode, () => setPendingConfirmMode(null))
   const isZh = locale === 'zh_CN'
 
   const handleSelectMode = (mode: ControlMode) => {
-    setOpen(false)
     if (mode === value) return
     // S03: Explicit confirmation gate before escalating to high-risk modes (always confirm for 'unrestricted')
     if (
@@ -63,58 +35,19 @@ export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value,
   }
 
   return (
-    <div ref={containerRef} className="relative shrink-0">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="ag-toolbar-action whitespace-nowrap"
-        aria-expanded={open}
-        title={t(locale, activeNameKey)}
-      >
-        {renderModeIcon(value)}
-        <span className="sr-only min-[360px]:not-sr-only">{t(locale, activeNameKey)}</span>
-        <ChevronDown className="size-3 opacity-65" />
-      </button>
-
-      {open && (
-        <div className="absolute bottom-full right-0 mb-2 w-[min(290px,calc(100vw-80px))] max-h-[55dvh] overflow-y-auto bg-ag-elevated border border-ag-border rounded-xl shadow-panel p-1.5 z-50 animate-ag-fade-up">
-          <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-ag-muted tracking-wide">
-            {t(locale, 'controlModeMenuTitle')}
-          </div>
-          <div className="space-y-0.5">
-            {CONTROL_MODE_ORDER.map((mode) => {
-              const active = mode === value
-              const nameKey = `mode_${mode}_name` as TranslationKey
-              const descKey = `mode_${mode}_desc` as TranslationKey
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => handleSelectMode(mode)}
-                  className={`w-full text-left px-2.5 py-2 rounded-lg flex items-start justify-between gap-2 transition ${
-                    active
-                      ? 'bg-ag-active text-ag-text'
-                      : 'text-ag-secondary hover:bg-ag-hover hover:text-ag-text'
-                  }`}
-                >
-                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                    <div className="mt-0.5">{renderModeIcon(mode, 'w-3.5 h-3.5')}</div>
-                    <div className="min-w-0">
-                      <div className="text-[12.5px] font-medium leading-tight text-white">
-                        {t(locale, nameKey)}
-                      </div>
-                      <div className="text-xs text-ag-secondary mt-1 leading-snug [overflow-wrap:anywhere]">
-                        {t(locale, descKey)}
-                      </div>
-                    </div>
-                  </div>
-                  {active && <Check className="w-3.5 h-3.5 text-white shrink-0 mt-0.5" />}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
+    <div className="shrink-0">
+      <MenuSelect
+        compact
+        side="top"
+        align="end"
+        width={310}
+        label={t(locale, 'controlModeMenuTitle')}
+        value={value}
+        triggerIcon={modeIcon(value)}
+        valueClassName="sr-only min-[360px]:not-sr-only"
+        onChange={(mode) => handleSelectMode(mode as ControlMode)}
+        options={controlModeOptions(locale)}
+      />
 
       {/* S03: Explicit High-Risk Mode Confirmation Modal */}
       {pendingConfirmMode && (
@@ -125,8 +58,8 @@ export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value,
               <div className="min-w-0 space-y-1">
                 <h3 className="text-sm font-semibold text-white">
                   {isZh
-                    ? `确认切换至「${t(locale, `mode_${pendingConfirmMode}_name` as TranslationKey)}」？`
-                    : `Switch to "${t(locale, `mode_${pendingConfirmMode}_name` as TranslationKey)}"?`}
+                    ? `确认切换至「${t(locale, `mode_${pendingConfirmMode}_name`)}」？`
+                    : `Switch to "${t(locale, `mode_${pendingConfirmMode}_name`)}"?`}
                 </h3>
                 <p className="text-xs text-ag-secondary leading-relaxed">
                   {pendingConfirmMode === 'unrestricted'

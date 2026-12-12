@@ -4,11 +4,22 @@ import type { ImageApiType, TextApiType } from '@shared/types'
 import { autoPopulateModelProfiles, getDefaultImageBaseUrl } from '@shared/models'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { MenuSelect } from '../ui/MenuSelect'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
+import { VendorIcon } from '../ui/VendorIcon'
 
 interface SetupWizardProps {
   onBack: () => void
   onComplete: () => void
+}
+
+function modelOptions(models: string[], current: string, isImage: boolean) {
+  const choices = current && !models.includes(current) ? [current, ...models] : models
+  return choices.map((value) => ({
+    value,
+    label: value,
+    icon: <VendorIcon modelId={value} isImage={isImage} />
+  }))
 }
 
 export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) => {
@@ -215,18 +226,19 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                 />
               </div>
 
-              <div>
-                <label className="block text-[11.5px] text-ag-secondary mb-1">
+              <div className="min-w-0">
+                <span className="block text-[11.5px] text-ag-secondary mb-1">
                   {t(locale, 'apiTypeLabel')}
-                </label>
-                <select
+                </span>
+                <MenuSelect
+                  label={`${t(locale, 'textApiSection')} · ${t(locale, 'apiTypeLabel')}`}
                   value={textApiType}
-                  onChange={(e) => setTextApiType(e.target.value as TextApiType)}
-                  className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text focus:outline-none focus:border-ag-accent"
-                >
-                  <option value="responses">{t(locale, 'apiTypeResponses')}</option>
-                  <option value="chat_completions">{t(locale, 'apiTypeChat')}</option>
-                </select>
+                  onChange={(value) => setTextApiType(value as TextApiType)}
+                  options={[
+                    { value: 'responses', label: t(locale, 'apiTypeResponses') },
+                    { value: 'chat_completions', label: t(locale, 'apiTypeChat') }
+                  ]}
+                />
               </div>
             </div>
 
@@ -292,22 +304,23 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                 </div>
               )}
 
-              <div className={useSameApiKey ? 'md:col-span-2' : ''}>
-                <label className="block text-[11.5px] text-ag-secondary mb-1">
+              <div className={`min-w-0 ${useSameApiKey ? 'md:col-span-2' : ''}`}>
+                <span className="block text-[11.5px] text-ag-secondary mb-1">
                   {t(locale, 'apiTypeLabel')}
-                </label>
-                <select
+                </span>
+                <MenuSelect
+                  label={`${t(locale, 'imageApiSection')} · ${t(locale, 'apiTypeLabel')}`}
                   value={imageApiType}
-                  onChange={(e) => setImageApiType(e.target.value as ImageApiType)}
-                  className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text focus:outline-none focus:border-ag-accent"
-                >
-                  <option value="images">{t(locale, 'apiTypeImages')}</option>
-                  <option value="responses">{t(locale, 'apiTypeResponsesImage')}</option>
-                  <option value="volcengine">{t(locale, 'apiTypeVolcengine')}</option>
-                  <option value="bailian">{t(locale, 'apiTypeBailian')}</option>
-                  <option value="scnet">{t(locale, 'apiTypeScnet')}</option>
-                  <option value="gemini">{t(locale, 'apiTypeGemini')}</option>
-                </select>
+                  onChange={(value) => setImageApiType(value as ImageApiType)}
+                  options={[
+                    { value: 'images', label: t(locale, 'apiTypeImages') },
+                    { value: 'responses', label: t(locale, 'apiTypeResponsesImage') },
+                    { value: 'volcengine', label: t(locale, 'apiTypeVolcengine') },
+                    { value: 'bailian', label: t(locale, 'apiTypeBailian') },
+                    { value: 'scnet', label: t(locale, 'apiTypeScnet') },
+                    { value: 'gemini', label: t(locale, 'apiTypeGemini') }
+                  ]}
+                />
               </div>
             </div>
 
@@ -382,28 +395,22 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
             )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11.5px] text-ag-secondary mb-1">
+              <div className="min-w-0">
+                <span className="block text-[11.5px] text-ag-secondary mb-1">
                   {t(locale, 'defaultTextModel')}
-                </label>
+                </span>
                 {textModels.length > 0 ? (
-                  <select
+                  <MenuSelect
+                    searchable={false}
+                    label={t(locale, 'defaultTextModel')}
                     value={defaultTextModel}
-                    onChange={(e) => setDefaultTextModel(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text focus:outline-none focus:border-ag-accent"
-                  >
-                    {!textModels.includes(defaultTextModel) && defaultTextModel && (
-                      <option value={defaultTextModel}>{defaultTextModel}</option>
-                    )}
-                    {textModels.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setDefaultTextModel}
+                    options={modelOptions(textModels, defaultTextModel, false)}
+                  />
                 ) : (
                   <input
                     type="text"
+                    aria-label={t(locale, 'defaultTextModel')}
                     value={defaultTextModel}
                     onChange={(e) => setDefaultTextModel(e.target.value)}
                     placeholder="gpt-5 / gpt-4.1 / gpt-4o"
@@ -412,28 +419,22 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                 )}
               </div>
 
-              <div>
-                <label className="block text-[11.5px] text-ag-secondary mb-1">
+              <div className="min-w-0">
+                <span className="block text-[11.5px] text-ag-secondary mb-1">
                   {t(locale, 'defaultImageModel')}
-                </label>
+                </span>
                 {imageModels.length > 0 ? (
-                  <select
+                  <MenuSelect
+                    searchable={false}
+                    label={t(locale, 'defaultImageModel')}
                     value={defaultImageModel}
-                    onChange={(e) => setDefaultImageModel(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text focus:outline-none focus:border-ag-accent"
-                  >
-                    {!imageModels.includes(defaultImageModel) && defaultImageModel && (
-                      <option value={defaultImageModel}>{defaultImageModel}</option>
-                    )}
-                    {imageModels.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setDefaultImageModel}
+                    options={modelOptions(imageModels, defaultImageModel, true)}
+                  />
                 ) : (
                   <input
                     type="text"
+                    aria-label={t(locale, 'defaultImageModel')}
                     value={defaultImageModel}
                     onChange={(e) => setDefaultImageModel(e.target.value)}
                     placeholder={imageModelPlaceholder}

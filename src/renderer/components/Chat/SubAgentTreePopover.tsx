@@ -1,34 +1,80 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  GitBranch,
-  ChevronDown,
-  ChevronRight,
-  Square,
-  MessageSquare,
-  Check
-} from 'lucide-react'
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Check, ChevronDown, ChevronRight, GitBranch, MessageSquare, Square, X } from 'lucide-react'
 import type { Session, SubAgentSession } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { useAndroidBackHandler } from '../../utils/back-navigation'
+import { AnchoredPopover } from '../ui/AnchoredPopover'
 
 interface SubAgentTreePopoverProps {
   session: Session
   activeSubAgentId: string | null
 }
 
-function statusDotClass(status: SubAgentSession['status']): string {
-  switch (status) {
-    case 'running':
-      return 'bg-sky-400 animate-pulse shadow-[0_0_6px_rgba(56,189,248,0.8)]'
-    case 'completed':
-      return 'bg-emerald-400'
-    case 'stopped':
-      return 'bg-amber-400'
-    case 'error':
-      return 'bg-red-400'
-    default:
-      return 'bg-white/35'
-  }
+const statusLabels = {
+  idle: ['空闲', 'Idle', 'bg-ag-muted'],
+  running: ['运行中', 'Running', 'bg-ag-accent'],
+  completed: ['已完成', 'Completed', 'bg-ag-success'],
+  stopped: ['已停止', 'Stopped', 'bg-ag-warn'],
+  error: ['出错', 'Failed', 'bg-ag-danger']
+} as const
+
+function AndroidAgentDialog({ label, onClose, children }: {
+  label: string
+  onClose: () => void
+  children: React.ReactNode
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  useAndroidBackHandler(true, onClose)
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!
+    const viewport = window.visualViewport!
+    // The keyboard can resize or pan the visual viewport without moving the layout viewport.
+    const fitViewport = () => {
+      dialog.style.left = `${viewport.offsetLeft}px`
+      dialog.style.top = `${viewport.offsetTop}px`
+      dialog.style.width = `${viewport.width}px`
+      dialog.style.height = `${viewport.height}px`
+    }
+    fitViewport()
+    dialog.showModal()
+    viewport.addEventListener('resize', fitViewport)
+    viewport.addEventListener('scroll', fitViewport)
+    return () => {
+      viewport.removeEventListener('resize', fitViewport)
+      viewport.removeEventListener('scroll', fitViewport)
+      dialog.close()
+    }
+  }, [])
+
+  return createPortal(
+    <dialog
+      ref={dialogRef}
+      aria-label={label}
+      data-no-sidebar-swipe="true"
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+      className="fixed inset-auto m-0 max-h-none max-w-none items-center justify-center overflow-hidden border-0 bg-transparent text-ag-text open:flex backdrop:bg-black/50"
+      style={{
+        paddingTop: 'calc(var(--aritsia-inset-top) + 12px)',
+        paddingRight: 'calc(var(--aritsia-inset-right) + 12px)',
+        paddingBottom: 'calc(var(--aritsia-inset-bottom) + 12px)',
+        paddingLeft: 'calc(var(--aritsia-inset-left) + 12px)'
+      }}
+    >
+      <div className="ag-popover ag-menu-frame max-h-[min(100%,32rem)] w-full max-w-[356px] overflow-hidden">
+        {children}
+      </div>
+    </dialog>,
+    document.body
+  )
 }
 
 export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
@@ -38,25 +84,12 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
   const setActiveSubAgent = useAppStore((s) => s.setActiveSubAgent)
   const stopSubAgent = useAppStore((s) => s.stopSubAgent)
-
+  const isAndroid = window.aritsia.platform === 'android'
   const [open, setOpen] = useState(false)
-  // Level 1 is automatically expanded (Root -> direct children). Deeper nodes expand on click.
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({})
-  const containerRef = useRef<HTMLDivElement | null>(null)
-
-  const subAgents = session.subAgents || []
-  const runningCount = subAgents.filter((s) => s.status === 'running').length
-
-  useEffect(() => {
-    if (!open) return
-    const onOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false)
-      }
-    }
-    window.addEventListener('mousedown', onOutside)
-    return () => window.removeEventListener('mousedown', onOutside)
-  }, [open])
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const subAgents = session.subAgents ?? []
+  const title = t(locale, 'subAgentsTreeTitle')
 
   const childrenMap = useMemo(() => {
     const map = new Map<string, SubAgentSession[]>()
@@ -72,189 +105,138 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
     return map
   }, [subAgents, session.id])
 
-  const toggleExpand = (id: string) => {
-    setExpandedNodes((prev) => ({ ...prev, [id]: !prev[id] }))
+  const close = () => setOpen(false)
+  const select = (id: string | null) => {
+    setActiveSubAgent(session.id, id)
+    close()
   }
 
-  const renderSubTree = (parentId: string, depth: number): React.ReactNode => {
-    const list = childrenMap.get(parentId) || []
-    if (list.length === 0) return null
-
-    return list.map((sub) => {
-      const grandChildren = childrenMap.get(sub.id) || []
-      const hasChildren = grandChildren.length > 0
+  const renderSubTree = (parentId: string, depth: number): React.ReactNode =>
+    childrenMap.get(parentId)?.map((sub) => {
       const isExpanded = Boolean(expandedNodes[sub.id])
-      const isSelected = activeSubAgentId === sub.id
-      const canStop = sub.status !== 'stopped'
-
+      const selected = activeSubAgentId === sub.id
+      const [zhStatus, enStatus, dot] = statusLabels[sub.status]
+      const status = locale === 'zh_CN' ? zhStatus : enStatus
+      const mode = t(locale, sub.mode === 'continuable' ? 'subAgentModeContinuable' : 'subAgentModeInstant')
       return (
-        <div key={sub.id}>
+        <React.Fragment key={sub.id}>
           <div
-            style={{ paddingLeft: `${depth * 14 + 6}px` }}
-            className={`group flex items-center gap-1.5 pr-2 py-1.5 rounded-lg transition ${
-              isSelected
-                ? 'bg-white/[0.11] text-white'
-                : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
-            }`}
+            style={{ paddingInlineStart: `min(${depth * 14 + 4}px, 20%)` }}
+            className={`flex items-center rounded-lg ${selected ? 'bg-ag-active' : 'hover:bg-ag-hover'}`}
           >
-            {hasChildren ? (
+            {childrenMap.has(sub.id) ? (
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  toggleExpand(sub.id)
-                }}
-                className="w-4 h-4 rounded hover:bg-white/10 flex items-center justify-center text-ag-muted shrink-0"
+                aria-expanded={isExpanded}
+                aria-label={sub.title}
+                onClick={() => setExpandedNodes((prev) => ({ ...prev, [sub.id]: !prev[sub.id] }))}
+                className="ag-menu-tool size-7 shrink-0 [@media(pointer:coarse)]:size-11"
               >
-                {isExpanded ? (
-                  <ChevronDown className="w-3 h-3" />
-                ) : (
-                  <ChevronRight className="w-3 h-3" />
-                )}
+                {isExpanded ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
               </button>
             ) : (
-              <span className="w-4 h-4 flex items-center justify-center shrink-0">
-                <span className="w-1.5 h-px bg-white/15" />
+              <span className="flex w-7 shrink-0 justify-center [@media(pointer:coarse)]:w-11">
+                <span className="h-px w-2 bg-ag-borderStrong" />
               </span>
             )}
-
             <button
               type="button"
-              onClick={() => {
-                setActiveSubAgent(session.id, sub.id)
-                setOpen(false)
-              }}
-              className="flex-1 min-w-0 flex items-center gap-2 text-left"
+              aria-current={selected}
+              onClick={() => select(sub.id)}
+              className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 pe-2 text-start [overflow-wrap:anywhere] focus-visible:outline-ag-accent focus-visible:-outline-offset-2"
             >
-              <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass(sub.status)}`} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[12px] font-medium truncate">{sub.title}</span>
-                  <span
-                    className={`px-1.5 py-0.2 rounded text-[9.5px] shrink-0 ${
-                      sub.mode === 'continuable'
-                        ? 'bg-sky-500/15 text-sky-300 border border-sky-400/20'
-                        : 'bg-purple-500/15 text-purple-300 border border-purple-400/20'
-                    }`}
-                  >
-                    {sub.mode === 'continuable'
-                      ? t(locale, 'subAgentModeContinuable')
-                      : t(locale, 'subAgentModeInstant')}
-                  </span>
-                </div>
-                {sub.role && (
-                  <div className="text-[10.5px] text-ag-muted truncate">{sub.role}</div>
-                )}
-              </div>
+              <span className={`size-2 shrink-0 rounded-full ${dot}`} />
+              <span className="min-w-0 flex-1">
+                <span className="line-clamp-2 font-medium text-ag-text [@media(pointer:coarse)]:text-sm">{sub.title}</span>
+                <span className="block text-xs leading-snug text-ag-secondary">{mode} · {status}</span>
+                {sub.role && <span className="block truncate text-xs text-ag-muted" title={sub.role}>{sub.role}</span>}
+              </span>
+              {selected && <Check className="size-4 shrink-0 text-ag-accent" />}
             </button>
-
-            <div className="flex items-center gap-1 shrink-0">
-              {isSelected && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
-              {canStop && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    void stopSubAgent(session.id, sub.id)
-                  }}
-                  title={t(locale, 'subAgentStopBtn')}
-                  className="px-1.5 py-0.5 rounded-md bg-red-500/15 hover:bg-red-500/30 border border-red-400/25 text-red-200 text-[10.5px] flex items-center gap-1 transition"
-                >
-                  <Square className="w-2.5 h-2.5 fill-current" />
-                  <span>{t(locale, 'subAgentStopBtn')}</span>
-                </button>
-              )}
-            </div>
+            {sub.status !== 'stopped' && (
+              <button
+                type="button"
+                onClick={() => void stopSubAgent(session.id, sub.id)}
+                title={t(locale, 'subAgentStopBtn')}
+                aria-label={`${t(locale, 'subAgentStopBtn')} ${sub.title}`}
+                className="ag-menu-tool size-8 shrink-0 [@media(pointer:coarse)]:size-11"
+              >
+                <Square className="size-3 fill-current text-ag-danger" />
+              </button>
+            )}
           </div>
-
-          {hasChildren && isExpanded && (
-            <div className="border-l border-white/[0.07] ml-4">
-              {renderSubTree(sub.id, depth + 1)}
-            </div>
-          )}
-        </div>
+          {isExpanded && renderSubTree(sub.id, depth + 1)}
+        </React.Fragment>
       )
     })
-  }
+
+  const content = open && (
+    <>
+      <div className="ag-menu-heading shrink-0">
+        <span>{title} <span className="ms-1 tabular-nums">{subAgents.length}</span></span>
+        {isAndroid && (
+          <button type="button" className="ag-menu-tool size-11" aria-label={t(locale, 'close')} onClick={close}>
+            <X className="size-4" />
+          </button>
+        )}
+      </div>
+      <div className="ag-menu-list space-y-0.5">
+        <button
+          type="button"
+          aria-current={!activeSubAgentId}
+          onClick={() => select(null)}
+          data-selected={!activeSubAgentId || undefined}
+          className="ag-menu-item"
+        >
+          <MessageSquare className="size-4 shrink-0 text-ag-secondary" />
+          <span className="min-w-0 flex-1">
+            <span className="block font-medium text-ag-text">{t(locale, 'subAgentRootLabel')}</span>
+            <span className="block truncate text-xs text-ag-secondary">{session.title}</span>
+          </span>
+          {!activeSubAgentId && <Check className="size-4 shrink-0 text-ag-accent" />}
+        </button>
+        {subAgents.length === 0 ? (
+          <div className="px-3 py-4 text-center text-xs text-ag-muted">{t(locale, 'subAgentNoChildren')}</div>
+        ) : renderSubTree(session.id, 0)}
+      </div>
+    </>
+  )
 
   return (
-    <div ref={containerRef} className="relative shrink-0">
+    <>
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="ag-toolbar-action"
+        className="ag-toolbar-action shrink-0"
+        aria-haspopup="dialog"
         aria-expanded={open}
         aria-pressed={Boolean(activeSubAgentId)}
         title={t(locale, 'subAgentsBtn')}
       >
         <GitBranch className="size-4" />
         <span className="sr-only sm:not-sr-only">{t(locale, 'subAgentsBtn')}</span>
-        {subAgents.length > 0 && (
-          <span className="text-xs tabular-nums">
-            {subAgents.length}
-          </span>
+        {subAgents.length > 0 && <span className="text-xs tabular-nums">{subAgents.length}</span>}
+        {subAgents.some((sub) => sub.status === 'running') && (
+          <span className="size-1.5 animate-pulse rounded-full bg-ag-accent" />
         )}
-        {runningCount > 0 && (
-          <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
-        )}
-        <ChevronDown className="hidden sm:block w-3 h-3 opacity-70" />
+        <ChevronDown className="hidden size-3 opacity-70 sm:block" />
       </button>
-
-      {open && (
-        <>
-          {/* Mobile dimmed backdrop so SubAgent panel sits cleanly centered inside phone viewport */}
-          <div
-            className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[1px] sm:hidden"
-            onClick={() => setOpen(false)}
-          />
-          <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(360px,calc(100vw-24px))] max-h-[75vh] sm:absolute sm:inset-auto sm:top-full sm:left-0 sm:translate-x-0 sm:translate-y-0 sm:mt-1.5 sm:w-[356px] sm:max-h-[420px] overflow-y-auto bg-[#16161b] border border-white/[0.11] rounded-xl shadow-panel p-1.5 z-50 animate-ag-fade-up space-y-1">
-          <div className="px-2.5 pt-1 pb-1.5 flex items-center justify-between border-b border-white/[0.06]">
-            <span className="text-[11px] font-medium text-ag-muted">
-              {t(locale, 'subAgentsTreeTitle')}
-            </span>
-            <span className="text-[10.5px] text-ag-muted tabular-nums">
-              {subAgents.length}
-            </span>
-          </div>
-
-          {/* Root Session Node */}
-          <button
-            type="button"
-            onClick={() => {
-              setActiveSubAgent(session.id, null)
-              setOpen(false)
-            }}
-            className={`w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition ${
-              !activeSubAgentId
-                ? 'bg-white/[0.11] text-white'
-                : 'text-ag-secondary hover:bg-white/[0.06] hover:text-white'
-            }`}
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <MessageSquare className="w-3.5 h-3.5 text-white/80 shrink-0" />
-              <div className="min-w-0">
-                <div className="text-[12px] font-medium truncate">
-                  {t(locale, 'subAgentRootLabel')}
-                </div>
-                <div className="text-[10.5px] text-ag-muted truncate">{session.title}</div>
-              </div>
-            </div>
-            {!activeSubAgentId && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
-          </button>
-
-          {/* Level 1 Direct Children expanded automatically */}
-          {subAgents.length === 0 ? (
-            <div className="px-3 py-4 text-center text-[11.5px] text-ag-muted">
-              {t(locale, 'subAgentNoChildren')}
-            </div>
-          ) : (
-            <div className="border-l border-white/[0.08] ml-3.5 pl-1 space-y-0.5">
-              {renderSubTree(session.id, 0)}
-            </div>
-          )}
-          </div>
-        </>
-      )}
-    </div>
+      {open && (isAndroid ? (
+        <AndroidAgentDialog label={title} onClose={close}>{content}</AndroidAgentDialog>
+      ) : (
+        <AnchoredPopover
+          anchorRef={triggerRef}
+          onClose={close}
+          label={title}
+          width={356}
+          maxHeight={420}
+          side="bottom"
+          className="ag-menu-frame overflow-hidden"
+        >
+          {content}
+        </AnchoredPopover>
+      ))}
+    </>
   )
 }
