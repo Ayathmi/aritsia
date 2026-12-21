@@ -279,7 +279,7 @@ export const ImageAnnotateModal: React.FC<ImageAnnotateModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[1040px] max-h-[90vh] rounded-2xl bg-[#111216] border border-white/[0.11] shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
+      <div className="w-full max-w-[1040px] max-h-[90vh] rounded-2xl ag-dialog-surface border border-white/[0.11] shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
         <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2 text-white">
             <MapPin className="w-4 h-4 text-rose-400" />
@@ -319,7 +319,7 @@ export const ImageAnnotateModal: React.FC<ImageAnnotateModalProps> = ({
         </div>
 
         <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
-          <div className="flex-1 bg-[#09090b] p-4 flex items-center justify-center overflow-auto">
+          <div className="flex-1 ag-preview-surface p-4 flex items-center justify-center overflow-auto">
             <canvas
               ref={canvasRef}
               onPointerDown={handlePointerDown}
@@ -330,7 +330,7 @@ export const ImageAnnotateModal: React.FC<ImageAnnotateModalProps> = ({
             />
           </div>
 
-          <div className="w-full md:w-[300px] border-t md:border-t-0 md:border-l border-white/[0.07] bg-[#0e0e12] p-3.5 flex flex-col min-h-0">
+          <div className="w-full md:w-[300px] border-t md:border-t-0 md:border-l border-white/[0.07] ag-dialog-surface p-3.5 flex flex-col min-h-0">
             <div className="text-[12px] font-medium text-white mb-2">
               {locale === 'zh_CN'
                 ? `批注列表 (${markers.length}) — 在左侧拖拽画圈`

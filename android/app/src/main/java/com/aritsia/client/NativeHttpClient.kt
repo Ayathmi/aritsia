@@ -196,6 +196,16 @@ class NativeHttpClient {
                                 ?: runCatching { JSONObject(joined).optString("type") }.getOrDefault("")
                             return kind in RESPONSE_TERMINAL_EVENTS
                         }
+                        if (textProtocol == "gemini") {
+                            val chunk = runCatching { JSONObject(joined) }.getOrNull() ?: return false
+                            if (!chunk.isNull("error") || chunk.optJSONObject("promptFeedback")?.has("blockReason") == true) return true
+                            val candidate = chunk.optJSONArray("candidates")?.optJSONObject(0)
+                            // Keep reading optional signatures and usage after the last visible delta.
+                            if (candidate?.optString("finishReason").orEmpty().isNotEmpty()) {
+                                body.source().timeout().deadline(2, TimeUnit.SECONDS)
+                            }
+                            return false
+                        }
                         if (textProtocol == "chat_completions" &&
                             (chatFinished || joined.contains("\"finish_reason\"") || joined.contains("\"error\""))) {
                             val chunk = runCatching { JSONObject(joined) }.getOrNull() ?: return false

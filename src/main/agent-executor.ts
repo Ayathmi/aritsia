@@ -1,3 +1,4 @@
+import { adobeHost, hostNames, inspectHostScript, installedPanels, pluginScript } from './adobe-extensions'
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
@@ -288,7 +289,10 @@ function summarizeArgs(name: string, args: Record<string, unknown>): string {
   if (name === 'list_workspace_files') {
     return args.query ? `filter: ${String(args.query)}` : '*'
   }
-  if (name === 'adobe_run_jsx' || name === 'adobe_screenshot') {
+  if (name === 'adobe_invoke_plugin') {
+    return [args.app, args.action, args.name].filter(Boolean).join(' · ')
+  }
+  if (name === 'adobe_run_jsx' || name === 'adobe_screenshot' || name === 'adobe_inspect_host') {
     return String(args.app || 'photoshop')
   }
   if (name === 'adobe_place_image') {
@@ -402,6 +406,8 @@ export async function executeSafeAgentTool(
       ? isZh
         ? `[Adobe JSX 安全确认 · 风险等级: ${jsxCheck.riskLevel.toUpperCase()}]`
         : `[Adobe JSX Approval · Risk: ${jsxCheck.riskLevel.toUpperCase()}]`
+      : toolName === 'adobe_invoke_plugin'
+        ? isZh ? `[确认执行 Adobe 插件操作 · ${argsSummary}]` : `[Approve Adobe plugin action · ${argsSummary}]`
       : ctx.taintedByUntrustedData
         ? isZh
           ? `[安全确认 · 该调用来源于外部文档/MCP上下文]`
@@ -461,7 +467,7 @@ export async function executeSafeAgentTool(
     const approved = !reply.skipped && reply.answer === approveOpt
     ctx.auditLog?.append(
       {
-        category: toolName === 'adobe_run_jsx' ? 'jsx_exec' : 'tool_call',
+        category: toolName === 'adobe_run_jsx' || toolName === 'adobe_invoke_plugin' ? 'jsx_exec' : 'tool_call',
         action: toolName,
         summary: approved ? `User approved ${toolName}` : `User denied ${toolName}`,
         outcome: approved ? 'confirmed' : 'blocked',
@@ -976,24 +982,32 @@ export async function executeSafeAgentTool(
           }
         }
       }
-    } else if (toolName === 'adobe_run_jsx') {
-      const appTarget = args.app === 'illustrator' ? 'illustrator' : 'photoshop'
-      const script = String(args.script || '').trim()
+    } else if (toolName === 'adobe_inspect_host') {
+      const host = adobeHost(args.app)
+      const info = await runAdobeJsx(host, inspectHostScript(host, String(args.filter || '')))
+      if (!info.ok) throw new Error(info.error)
+      output = {
+        ok: true, exitCode: 0, summary: hostNames[host],
+        payload: { app: host, host: info.data, panels: installedPanels(host) }
+      }
+    } else if (toolName === 'adobe_run_jsx' || toolName === 'adobe_invoke_plugin') {
+      const appTarget = adobeHost(args.app)
+      const script = toolName === 'adobe_invoke_plugin' ? pluginScript(appTarget, args) : String(args.script || '').trim()
       if (!script) throw new Error('script is required')
 
       // S09: Auto-backup active Adobe document & record SHA-256 hash before custom JSX runs
       const scriptHash = crypto.createHash('sha256').update(script, 'utf-8').digest('hex').slice(0, 16)
       const backupDir = path.join(ctx.storage.getCacheDir(), 'adobe_backups')
-      const [verInfo, backupInfo] = await Promise.all([
-        detectAdobeVersion(appTarget).catch(() => ({ ok: false, version: undefined })),
-        backupActiveAdobeDocument(appTarget, backupDir).catch(() => ({ ok: false, backupPath: undefined }))
-      ])
+      const verInfo = await detectAdobeVersion(appTarget)
+      if (!verInfo.ok) throw new Error(verInfo.error)
+      const backupInfo = await backupActiveAdobeDocument(appTarget, backupDir)
+      if (!backupInfo.ok) throw new Error(backupInfo.error)
 
       const res = await runAdobeJsx(appTarget, script)
       ctx.auditLog?.append(
         {
           category: 'jsx_exec',
-          action: `adobe_run_jsx:${appTarget}`,
+          action: `${toolName}:${appTarget}`,
           target: backupInfo.backupPath || appTarget,
           summary: `JSX sha256=${scriptHash} (${res.ok ? 'ok' : 'failed'})`,
           outcome: res.ok ? 'allowed' : 'error',
@@ -1011,16 +1025,15 @@ export async function executeSafeAgentTool(
           hostVersion: verInfo.version,
           scriptSha256: scriptHash,
           backupPath: backupInfo.backupPath,
-          undoHint:
-            appTarget === 'photoshop'
-              ? 'Use Edit -> Undo (Ctrl+Z / Cmd+Z) or History panel in Photoshop to revert.'
-              : 'Use Edit -> Undo (Ctrl+Z / Cmd+Z) in Illustrator to revert.',
+          backupScope: !backupInfo.backupPath ? 'No document backed up'
+            : appTarget === 'photoshop' ? 'Active document' : 'Last saved file only',
+          undoHint: `Use Edit → Undo in ${hostNames[appTarget]} for undoable edits.`,
           data: res.data,
           error: res.error
         }
       }
     } else if (toolName === 'adobe_screenshot') {
-      const appTarget = args.app === 'illustrator' ? 'illustrator' : 'photoshop'
+      const appTarget = adobeHost(args.app)
       const maxDim =
         typeof args.max_dimension === 'number' && Number.isFinite(args.max_dimension)
           ? Math.round(args.max_dimension)
@@ -1082,7 +1095,7 @@ export async function executeSafeAgentTool(
         payload: { ok: res.ok, data: res.data, error: res.error }
       }
     } else if (toolName === 'adobe_place_image') {
-      const appTarget = args.app === 'illustrator' ? 'illustrator' : 'photoshop'
+      const appTarget = adobeHost(args.app)
       const requestedPath = String(args.image_path || '').trim()
       if (!requestedPath) throw new Error('image_path is required')
       const candidatePath = path.isAbsolute(requestedPath)

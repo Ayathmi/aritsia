@@ -176,14 +176,23 @@ export function simulateWorkflowGraph(
  * Compile a WorkflowTemplate (either node graph or linear steps) into clear, executable prompt instructions.
  */
 export function compileWorkflowToPrompt(tpl: WorkflowTemplate): string {
-  const nodes = tpl.nodes && tpl.nodes.length > 0 ? tpl.nodes : null
-  if (!nodes) {
+  if (!tpl.nodes?.length) {
     const stepsText = (tpl.steps || [])
       .map((s, idx) => `${idx + 1}. [${s.role}] ${s.title}: ${s.promptTemplate}`)
       .join('\n')
     return `[Workflow: ${tpl.name}]\n${tpl.systemPrompt}\n\nSteps:\n${stepsText}`
   }
 
+  // Different subgraphs and pasted copies can contain identically named nodes.
+  const titles = new Set<string>()
+  const nodes = tpl.nodes.map((node) => {
+    const name = node.title || node.type
+    let title = name
+    let i = 1
+    while (titles.has(title)) title = name + ' #' + ++i
+    titles.add(title)
+    return title === node.title ? node : { ...node, title }
+  })
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const lines: string[] = [`[Workflow: ${tpl.name}]`]
   if (tpl.systemPrompt?.trim()) lines.push(tpl.systemPrompt.trim())
@@ -199,7 +208,7 @@ export function compileWorkflowToPrompt(tpl: WorkflowTemplate): string {
         `- [STEP "${n.title}"${n.role ? ` (${n.role})` : ''}]: ${n.promptTemplate || ''} -> Next: ${next}`
       )
     } else if (n.type === 'logic') {
-      const condDesc = (n.conditions || [])
+      const conditions = (n.conditions || [])
         .map((c) =>
           c.kind === 'output_success'
             ? 'output_success'
@@ -207,11 +216,11 @@ export function compileWorkflowToPrompt(tpl: WorkflowTemplate): string {
               ? 'has_image'
               : `image_count >= ${c.minImageCount ?? 1}`
         )
-        .join(` ${n.gate || 'AND'} `)
+      const condDesc = n.gate === 'NOT' ? 'NOT (' + conditions.join(' AND ') + ')' : conditions.join(' ' + (n.gate || 'AND') + ' ')
       const tTitle = n.trueTargetId ? byId.get(n.trueTargetId)?.title || n.trueTargetId : 'END'
       const fTitle = n.falseTargetId ? byId.get(n.falseTargetId)?.title || n.falseTargetId : 'END'
       lines.push(
-        `- [LOGIC ${n.gate || 'AND'} "${n.title}"]: IF (${condDesc || 'true'}) THEN -> "${tTitle}" ELSE -> "${fTitle}"`
+        `- [LOGIC ${n.gate || 'AND'} "${n.title}"]: IF (${conditions.length ? condDesc : n.gate === 'NOT' ? 'true' : 'false'}) THEN -> "${tTitle}" ELSE -> "${fTitle}"`
       )
     } else if (n.type === 'loop') {
       const bodyTitle = n.loopBodyTargetId
@@ -233,175 +242,3 @@ export function compileWorkflowToPrompt(tpl: WorkflowTemplate): string {
 
   return lines.join('\n')
 }
-
-export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
-  {
-    id: 'wf_char_concept',
-    name: '角色立绘闭环精修',
-    description: '先拆解结构与构图要点，启动加速模式目标追踪，自动生图并校验输出图像后进入精修循环。',
-    category: 'Character',
-    controlMode: 'accelerate',
-    systemPrompt:
-      'Analyze silhouette, proportions, lighting, and costume materials, then iterate image generation until visual criteria are met.',
-    steps: [
-      {
-        id: 'step_1',
-        title: '视觉结构与配色分析',
-        role: 'Art Director',
-        promptTemplate: '请先分析当前附件的剪影、结构比例、材质层次与光影方向，列出 3 条优化目标。'
-      },
-      {
-        id: 'step_2',
-        title: '生成概念精修图',
-        role: 'Concept Artist',
-        promptTemplate: '根据优化目标生成高清角色立绘，保持原始配色与辨识度。'
-      }
-    ],
-    nodes: [
-      { id: 'n_start', type: 'start', title: '开始', x: 40, y: 120, nextNodeId: 'n_step1' },
-      {
-        id: 'n_step1',
-        type: 'step',
-        title: '视觉结构与配色分析',
-        role: 'Art Director',
-        promptTemplate: '请先分析当前附件的剪影、结构比例、材质层次与光影方向，列出 3 条优化目标。',
-        x: 220,
-        y: 120,
-        nextNodeId: 'n_step2'
-      },
-      {
-        id: 'n_step2',
-        type: 'step',
-        title: '生成概念精修图',
-        role: 'Concept Artist',
-        promptTemplate: '根据优化目标生成高清角色立绘，保持原始配色与辨识度。',
-        x: 470,
-        y: 120,
-        nextNodeId: 'n_logic'
-      },
-      {
-        id: 'n_logic',
-        type: 'logic',
-        title: '校验出图结果',
-        gate: 'AND',
-        conditions: [
-          { id: 'c1', kind: 'output_success' },
-          { id: 'c2', kind: 'has_image' }
-        ],
-        trueTargetId: 'n_end',
-        falseTargetId: 'n_loop',
-        x: 720,
-        y: 120
-      },
-      {
-        id: 'n_loop',
-        type: 'loop',
-        title: '自动重试循环',
-        maxIterations: 2,
-        loopBodyTargetId: 'n_step2',
-        loopExitTargetId: 'n_end',
-        x: 720,
-        y: 280
-      },
-      { id: 'n_end', type: 'end', title: '完成交付', x: 980, y: 120 }
-    ],
-    createdAt: 0,
-    updatedAt: 0
-  },
-  {
-    id: 'wf_ui_icons',
-    name: '游戏道具 / UI 图标规范产线',
-    description: '保持统一视角、材质质感与透明背景要求，校验出图数量后交付标准化游戏图标。',
-    category: 'UI / Props',
-    controlMode: 'auto_generate',
-    systemPrompt:
-      'Maintain uniform lighting, crisp silhouette, transparent PNG background, and consistent material rendering across every icon.',
-    steps: [
-      {
-        id: 'step_1',
-        title: '定义视觉规范并生成图标',
-        role: 'UI Artist',
-        promptTemplate: '统一图标光源（左上 45° 主光 + 右下冷色反光），按规范生成透明背景 PNG 图标。'
-      }
-    ],
-    nodes: [
-      { id: 'n_start', type: 'start', title: '开始', x: 40, y: 120, nextNodeId: 'n_step1' },
-      {
-        id: 'n_step1',
-        type: 'step',
-        title: '生成透明底图标资产',
-        role: 'UI Artist',
-        promptTemplate: '统一图标光源（左上 45° 主光 + 右下冷色反光），按规范生成透明背景 PNG 图标。',
-        x: 240,
-        y: 120,
-        nextNodeId: 'n_logic'
-      },
-      {
-        id: 'n_logic',
-        type: 'logic',
-        title: '数量达标检查',
-        gate: 'AND',
-        conditions: [
-          { id: 'c1', kind: 'output_success' },
-          { id: 'c2', kind: 'image_count_enough', minImageCount: 2 }
-        ],
-        trueTargetId: 'n_end',
-        falseTargetId: 'n_step1',
-        x: 520,
-        y: 120
-      },
-      { id: 'n_end', type: 'end', title: '结束', x: 780, y: 120 }
-    ],
-    createdAt: 0,
-    updatedAt: 0
-  },
-  {
-    id: 'wf_doc_to_art',
-    name: '策划文档 → 美术提示词拆解',
-    description: '读取附件策划案，提取关键设定并自动将完整生图提示词填入输入框等待确认。',
-    category: 'Document',
-    controlMode: 'fill_prompt',
-    systemPrompt:
-      'Extract character, environment, color, and mood requirements strictly from the attached design document with citations, then fill the image prompt.',
-    steps: [
-      {
-        id: 'step_1',
-        title: '解析策划文档关键设定',
-        role: 'Lead Designer',
-        promptTemplate: '请读取已附加文档的核心美术设定（人物/场景/配色/氛围），附带出处索引。'
-      },
-      {
-        id: 'step_2',
-        title: '填入首张概念图提示词',
-        role: 'Prompt Engineer',
-        promptTemplate: '将首张核心美术概念的完整提示词填入生图框等待人工审阅。'
-      }
-    ],
-    nodes: [
-      { id: 'n_start', type: 'start', title: '开始', x: 40, y: 120, nextNodeId: 'n_step1' },
-      {
-        id: 'n_step1',
-        type: 'step',
-        title: '解析策划文档',
-        role: 'Lead Designer',
-        promptTemplate: '请读取已附加文档的核心美术设定（人物/场景/配色/氛围），附带出处索引。',
-        x: 230,
-        y: 120,
-        nextNodeId: 'n_step2'
-      },
-      {
-        id: 'n_step2',
-        type: 'step',
-        title: '填入生图提示词',
-        role: 'Prompt Engineer',
-        promptTemplate: '将首张核心美术概念的完整提示词填入生图框等待人工审阅。',
-        x: 490,
-        y: 120,
-        nextNodeId: 'n_end'
-      },
-      { id: 'n_end', type: 'end', title: '结束', x: 740, y: 120 }
-    ],
-    createdAt: 0,
-    updatedAt: 0
-  }
-]

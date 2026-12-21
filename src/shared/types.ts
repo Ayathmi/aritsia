@@ -157,7 +157,7 @@ export type TraceEvent =
       detail?: string
     }
 
-export type TextApiType = 'responses' | 'chat_completions'
+export type TextApiType = 'responses' | 'chat_completions' | 'gemini'
 export type ImageApiType =
   | 'images'
   | 'responses'
@@ -297,6 +297,7 @@ export interface WorkflowNode {
   title: string
   x: number
   y: number
+  parentId?: string
   /** For 'step': role label & per-step injected prompt */
   role?: string
   promptTemplate?: string
@@ -311,6 +312,11 @@ export interface WorkflowNode {
   loopExitTargetId?: string
   /** For 'jump' or linear 'start'/'step': next target node */
   nextNodeId?: string
+}
+
+/** A subgraph encapsulates nodes by parentId. Control flow always links the executable nodes. */
+export interface WorkflowSubgraph extends Pick<WorkflowNode, 'id' | 'title' | 'x' | 'y' | 'parentId'> {
+  type: 'subgraph'
 }
 
 export interface WorkflowEdge {
@@ -336,6 +342,7 @@ export interface WorkflowTemplate {
   }>
   /** Item 7: Visual node graph supporting linear steps, logic gates, count loops, and jumps */
   nodes?: WorkflowNode[]
+  subgraphs?: WorkflowSubgraph[]
   edges?: WorkflowEdge[]
   createdAt: number
   updatedAt: number

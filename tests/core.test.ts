@@ -820,16 +820,24 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
     await expect(askPromise).resolves.toEqual({ answer: 'Cyberpunk watercolor', skipped: false })
   })
 
-  it('matches exact zh_CN copy strings mandated by modify_5.md', () => {
+  it('uses the current settings, protocol and control mode labels', () => {
     expect(t('zh_CN', 'mode_accelerate_desc')).toBe('让Aritsia生图到满意为止')
-    expect(t('zh_CN', 'settingsTabApi')).toBe('默认模型')
+    expect(t('zh_CN', 'mode_read_only_desc')).toBe('Aritsia将只与您对话')
+    expect(t('zh_CN', 'mode_unrestricted_desc')).toBe('Aritsia将可以操作外部数据')
+    expect(t('zh_CN', 'settingsTabApi')).toBe('常规')
     expect(t('zh_CN', 'settingsTabModels')).toBe('供应商与模型管理')
-    expect(t('zh_CN', 'settingsTabMcp')).toBe('MCP工具')
+    expect(t('zh_CN', 'settingsTabMcp')).toBe('扩展')
+    expect(t('zh_CN', 'settingsTabSecurity')).toBe('安全')
+    for (const locale of ['zh_CN', 'en_US'] as const) {
+      expect(t(locale, 'apiTypeGemini')).toBe('Google generateContent')
+      expect(t(locale, 'apiTypeResponses')).toBe('OpenAI Responses API')
+      expect(t(locale, 'apiTypeImages')).toBe('OpenAI Images API')
+    }
     expect(t('zh_CN', 'storageLocationWarning')).toBe(
       '警告：修改存储位置需要迁移目录数据，需要消耗一定时间并可能引起重启。'
     )
     expect(t('zh_CN', 'contextOccupancyLabel')).toBe('上下文占用')
-    expect(t('zh_CN', 'adobeToolsDesc')).toBe('开启后，可以操作Illustrator和Photoshop。')
+    expect(t('zh_CN', 'adobeToolsDesc')).toBe('开启后，可以操作 Photoshop、Illustrator、After Effects 和 Premiere Pro。')
     expect(t('zh_CN', 'mcpPwshPreviewLabel')).toBe('启动命令预览')
     expect(t('zh_CN', 'pythonStatusReady')).toBe('Python已就绪')
   })

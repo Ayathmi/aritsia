@@ -12,7 +12,7 @@ It lets artists pair any text/vision reasoning provider with any image generatio
 
 | Capability | Windows (x64) | macOS (ARM64) | Linux (x64) | Android (10+) |
 |---|:---:|:---:|:---:|:---:|
-| Multi-Provider Text & Vision Streaming (`Responses` / `Chat Completions`) | ✅ | ✅ | ✅ | ✅ |
+| Multi-Provider Text & Vision Streaming (`Responses` / `Chat Completions` / `Google generateContent`) | ✅ | ✅ | ✅ | ✅ |
 | Multi-Provider Image Gen (`OpenAI`, `Gemini / Nano Banana`, `Volcengine`, `Bailian`, `SCNet`) | ✅ | ✅ | ✅ | ✅ |
 | 100% Offline Local Backends (`Ollama`, `ComfyUI`, `SD WebUI / Forge`) | ✅ | ✅ | ✅ | ✅ (LAN/Loopback) |
 | Offline Python Engine (`PSD/PSB` Layer Extract, `ICC` sRGB Normalize, `GIF/WebP` Frames) | ✅ | ✅ | ✅ | ✅ (Chaquopy) |
@@ -25,7 +25,7 @@ It lets artists pair any text/vision reasoning provider with any image generatio
 | Office & PDF Preview, Range Citations and Agent Edits on Workspace Copies | ✅ | ✅ | ✅ | ✅ |
 | Hierarchical SubAgents, Trajectory Trace & Redacted Trace Export (`JSON`/`HTML`) | ✅ | ✅ | ✅ | ✅ |
 | External MCP Servers (`.mcpb` Pre-Import Inspection, Trust Levels) | ✅ | ✅ | ✅ | — |
-| Photoshop / Illustrator Automation | ✅ | ✅ | — | — |
+| Photoshop, Illustrator, After Effects and [Premiere Pro](adobe/README.md) automation | ✅ | ✅ | — | — |
 | OS Keystore Encryption & Tamper-Evident Audit Log | ✅ (DPAPI) | ✅ (Keychain) | ✅ (libsecret) | ✅ (Android Keystore) |
 
 ---

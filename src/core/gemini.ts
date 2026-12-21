@@ -1,0 +1,123 @@
+import { extractGeminiBlockReason, sizeToGeminiImageConfig, stripGeminiModelPrefix } from '@shared/image-response'
+import { redactSensitiveText } from '@shared/security'
+import type { ImageGenerationParams, ModelProfile } from '@shared/types'
+
+type Data = Record<string, unknown>
+
+export function geminiEndpoint(baseUrl: string, model: string, stream = false): string {
+  const id = stripGeminiModelPrefix(model)
+  if (!id) throw new Error('Select a Gemini model.')
+  const method = stream ? 'streamGenerateContent?alt=sse' : 'generateContent'
+  return `${baseUrl}/models/${encodeURIComponent(id)}:${method}`
+}
+
+export function geminiHeaders(baseUrl: string, apiKey: string): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }
+  // Custom gateways may additionally authenticate the caller with a Bearer token.
+  if (new URL(baseUrl).hostname !== 'generativelanguage.googleapis.com') {
+    headers.Authorization = 'Bearer ' + apiKey
+  }
+  return headers
+}
+
+// Gemini 2.5 uses token budgets. Later families expose named thinking levels.
+function thinkingConfig(model: string, effort: string) {
+  const id = model.toLowerCase()
+  const level = effort.toLowerCase()
+  const disabled = level === 'off' || level === 'none'
+  if (id.includes('gemini-2.5')) {
+    const budgets: Record<string, number> = { minimal: 512, low: 1024, medium: 4096, high: 8192, xhigh: 16384 }
+    const thinkingBudget = disabled ? (id.includes('-pro') ? 128 : 0) : budgets[level]
+    return { thinkingBudget, includeThoughts: !disabled }
+  }
+  if (/gemini-(?:3|4|helium)/.test(id)) {
+    let name = disabled ? 'minimal' : level
+    if (name === 'minimal' && !/gemini-(?:3(?:\.\d+)?-flash|helium)/.test(id)) name = 'low'
+    if (name === 'minimal' && id.includes('3.8-flash')) name = 'low'
+    if (name === 'medium' && id.includes('gemini-3-pro')) name = 'high'
+    if (name === 'xhigh' && !/gemini-(?:4-neon|4-hydrogen|helium)/.test(id)) name = 'high'
+    return { ...(name && { thinkingLevel: name.toUpperCase() }), includeThoughts: !disabled }
+  }
+}
+
+export function geminiTextBody(model: string, prompt: string, system?: string, maxOutputTokens = 2048) {
+  return {
+    ...(system && { systemInstruction: { parts: [{ text: system }] } }),
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: { maxOutputTokens, thinkingConfig: thinkingConfig(model, 'off') }
+  }
+}
+
+export function readGeminiText(json: Data): string {
+  const { parts, error } = geminiChunk(json)
+  if (error) throw new Error(error)
+  return parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join('')
+}
+
+export function geminiChunk(json: Data) {
+  const candidate = Array.isArray(json.candidates) ? json.candidates[0] : undefined
+  const parts: Data[] = candidate?.content?.parts ?? []
+  const block = extractGeminiBlockReason(json)
+  const error = (json.error as Data | undefined)?.message || block ||
+    (candidate?.finishReason === 'MAX_TOKENS' ? 'Gemini reached the output token limit.' : '')
+  return { parts, finished: Boolean(candidate?.finishReason), error: redactSensitiveText(String(error)) }
+}
+
+function messageParts(content: unknown): Data[] {
+  if (typeof content === 'string') return [{ text: content }]
+  return (content as Data[]).map((part) => {
+    if (part.type === 'text') return { text: part.text }
+    const url = (part.image_url as { url: string }).url
+    const comma = url.indexOf(',')
+    return { inlineData: { mimeType: url.slice(5, url.indexOf(';')), data: url.slice(comma + 1) } }
+  })
+}
+
+export function prepareGeminiTurn(
+  messages: Data[], tools: Data[], profile: ModelProfile, effort: string
+) {
+  const system: Data[] = []
+  const contents: Array<{ role: 'user' | 'model'; parts: Data[] }> = []
+  for (const message of messages) {
+    const parts = messageParts(message.content)
+    if (message.role === 'system') {
+      system.push(...parts)
+      continue
+    }
+    const role = message.role === 'assistant' ? 'model' : 'user'
+    const previous = contents.at(-1)
+    if (previous?.role === role) previous.parts.push(...parts)
+    else contents.push({ role, parts })
+  }
+  // parametersJsonSchema keeps nested Office and MCP schemas intact.
+  const functionDeclarations = tools.map((tool) => {
+    const fn = tool.function as Data
+    return { name: fn.name, description: fn.description, parametersJsonSchema: fn.parameters }
+  })
+  return {
+    initialInput: contents,
+    tools: functionDeclarations.length ? [{ functionDeclarations }] : [],
+    requestFields: {
+      systemInstruction: { parts: system },
+      generationConfig: {
+        ...(profile.maxOutputTokens > 0 && { maxOutputTokens: profile.maxOutputTokens }),
+        ...(profile.supportsReasoning && { thinkingConfig: thinkingConfig(profile.modelId, effort) })
+      }
+    }
+  }
+}
+
+export function geminiImageBody(params: ImageGenerationParams, images: Data[]) {
+  const imageConfig = sizeToGeminiImageConfig(params.size, params.quality, params.model)
+  const prompt = [params.prompt.trim(), params.negativePrompt?.trim() && 'Avoid: ' + params.negativePrompt.trim()]
+    .filter(Boolean).join('\n\n')
+  const parts = prompt ? [{ text: prompt }, ...images] : images
+  return {
+    contents: [{ role: 'user', parts }],
+    generationConfig: {
+      responseModalities: ['TEXT', 'IMAGE'],
+      ...(Object.keys(imageConfig).length && { imageConfig }),
+      ...(params.seed !== undefined && { seed: params.seed })
+    }
+  }
+}

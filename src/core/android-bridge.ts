@@ -2,6 +2,8 @@
  * Complete Android implementation of `window.aritsia` (AritsiaBridge).
  * Installed automatically in `src/renderer/main.tsx` when running inside the Android WebView shell.
  */
+import { generateChatTitle } from './chat-title'
+import { workspaceInstructions } from '@shared/agent-instructions'
 import type { AritsiaBridge } from '../shared/bridge-types'
 import { AndroidAuditStore } from './android-audit'
 import { AndroidSecretStore } from './android-secrets'
@@ -75,6 +77,7 @@ import {
   ensureNativeCallbacksRegistered,
   invokeNative,
   onNativeEvent,
+  type NativeHttpResponse,
   type NativeEnvInfo
 } from './native-protocol'
 import {
@@ -1775,6 +1778,21 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
     },
 
     openai: {
+      generateTitle: async (input) => {
+        const settings = await loadSettings()
+        const endpoint = resolveEffectiveTextConfig(settings, input.providerId)
+        const provider = settings.providers.find((p) => p.id === (input.providerId || settings.defaultTextProviderId))
+        return auditRequest(() => generateChatTitle(endpoint, input, async ({ url, headers, body }) => {
+          const response = await invokeNative<NativeHttpResponse>('http.request', {
+            requestId: crypto.randomUUID(), method: 'POST', url, headers, body, timeoutMs: 30000
+          })
+          if (!response.ok) throw new Error(`Title request failed (HTTP ${response.status})`)
+          return JSON.parse(response.text)
+        }), endpoint.baseUrl, {
+          kind: 'text', providerName: provider?.name || 'Default', model: input.model,
+          attachmentKinds: [], estimatedBytes: estimateTextBytes(input.prompt.slice(0, 2400))
+        })
+      },
       fetchModels: (config, fallback) => {
         const endpoint = config.useCustomBaseUrl ? config.customBaseUrl : fallback || 'https://api.openai.com'
         return auditRequest(() => fetchModelsNative(config, fallback), endpoint, {
@@ -1970,6 +1988,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
           }
 
           const outcome = await runTextStreamNativeWithRetry({
+            systemPromptOverride: workspaceInstructions(workspace),
             requestId: payload.requestId,
             sessionId: payload.sessionId,
             agentId: activeAgentId,

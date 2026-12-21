@@ -185,6 +185,7 @@ export const aritsiaApi: AritsiaBridge = {
   },
 
   openai: {
+    generateTitle: (input) => ipcRenderer.invoke('openai:generateTitle', input),
     fetchModels: (
       config: ApiEndpointConfig & { imageApiType?: string },
       fallbackBaseUrl?: string

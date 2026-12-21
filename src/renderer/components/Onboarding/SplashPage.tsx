@@ -83,6 +83,7 @@ export const SplashPage: React.FC<SplashPageProps> = ({ onNext }) => {
     }
     ovCtx.restore()
 
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
     let animId = 0
     const startTime = performance.now()
 
@@ -283,29 +284,30 @@ export const SplashPage: React.FC<SplashPageProps> = ({ onNext }) => {
       drawWhiteFluorescentWave(wave1, 1.0)
 
       ctx.restore()
-      animId = requestAnimationFrame(render)
+      if (!motion.matches) animId = requestAnimationFrame(render)
     }
 
-    animId = requestAnimationFrame(render)
-    return () => cancelAnimationFrame(animId)
+    const redraw = () => {
+      cancelAnimationFrame(animId)
+      animId = requestAnimationFrame(render)
+    }
+    redraw()
+    motion.addEventListener('change', redraw)
+    return () => {
+      motion.removeEventListener('change', redraw)
+      cancelAnimationFrame(animId)
+    }
   }, [])
 
   return (
-    <div className="flex-1 flex flex-col items-center justify-center relative overflow-hidden bg-[#09090b] select-none px-4">
-      {/* Positioned slightly above vertical center */}
-      <div className="flex flex-col items-center -mt-8 sm:-mt-12 z-10 animate-ag-fade-up w-full max-w-[720px]">
-        <canvas ref={canvasRef} className="mb-4 w-full max-w-[720px] aspect-[720/320] h-auto" />
-
-        <h1 className="text-[22px] sm:text-[28px] font-medium tracking-[0.02em] text-white/95 text-center mb-2">
-          {t(locale, 'splashSubtitle')}
-        </h1>
-        <p className="text-[11.5px] sm:text-[12.5px] tracking-[0.14em] uppercase text-ag-muted mb-8 sm:mb-10 text-center">
-          {locale === 'zh_CN' ? 'Art there, Boost here' : '加速此刻的重要灵感'}
-        </p>
-
+    <div className="flex-1 flex flex-col items-center overflow-y-auto bg-ag-bg select-none px-5 py-6">
+      <div className="my-auto flex flex-col items-center w-full max-w-[720px] text-center">
+        <canvas ref={canvasRef} aria-hidden className="w-full max-h-[38dvh] object-contain aspect-[720/320]" />
+        <h1 className="text-[36px] sm:text-[46px] font-medium tracking-tight text-ag-text">Aritsia</h1>
+        <p className="mt-2 text-[16px] sm:text-[18px] text-ag-secondary">{t(locale, 'splashSubtitle')}</p>
         <button
           onClick={onNext}
-          className="px-8 py-2.5 rounded-full bg-white text-[#09090b] font-medium text-[14px] tracking-wide hover:bg-white/90 transition-all duration-200 shadow-[0_0_28px_rgba(255,255,255,0.2)] hover:shadow-[0_0_38px_rgba(255,255,255,0.34)] active:scale-[0.98]"
+          className="ag-primary-button mt-8 min-h-11 rounded-full px-8 py-2.5 font-medium text-sm transition-colors"
         >
           {t(locale, 'splashAction')}
         </button>

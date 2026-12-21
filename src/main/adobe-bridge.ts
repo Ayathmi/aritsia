@@ -1,12 +1,14 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { execFile } from 'child_process'
+import { execFile, spawn } from 'child_process'
+import { setTimeout as delay } from 'node:timers/promises'
+import { frameScript, hostNames, insertImageScript, type AdobeAppTarget } from './adobe-extensions'
 import { promisify } from 'util'
 
 const execFileAsync = promisify(execFile)
 
-export type AdobeAppTarget = 'photoshop' | 'illustrator'
+export type { AdobeAppTarget } from './adobe-extensions'
 
 /**
  * ES3-compatible JSON serializer injected into ExtendScript (.jsx) because
@@ -44,7 +46,7 @@ function escapeForJsxString(s: string): string {
 }
 
 function findMacAdobeAppName(app: AdobeAppTarget): string {
-  const prefix = app === 'photoshop' ? 'Adobe Photoshop' : 'Adobe Illustrator'
+  const prefix = hostNames[app]
   try {
     const dirs = fs.readdirSync('/Applications')
     const matchDir = dirs
@@ -54,7 +56,7 @@ function findMacAdobeAppName(app: AdobeAppTarget): string {
     if (matchDir) {
       const innerApps = fs
         .readdirSync(path.join('/Applications', matchDir))
-        .filter((f) => f.endsWith('.app'))
+        .filter((f) => f.startsWith(prefix) && f.endsWith('.app'))
       if (innerApps.length > 0) {
         return innerApps[0].replace(/\.app$/i, '')
       }
@@ -64,6 +66,37 @@ function findMacAdobeAppName(app: AdobeAppTarget): string {
     // fallback generic name
   }
   return prefix
+}
+
+function afterEffectsBinary() {
+  if (process.env.ARITSIA_AFTERFX) return process.env.ARITSIA_AFTERFX
+  const adobe = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Adobe')
+  const exe = fs.readdirSync(adobe).filter((name) => name.startsWith('Adobe After Effects'))
+    .sort().reverse().map((name) => path.join(adobe, name, 'Support Files', 'AfterFX.exe'))
+    .find((file) => fs.existsSync(file))
+  if (!exe) throw new Error('Install After Effects or set ARITSIA_AFTERFX to the AfterFX executable.')
+  return exe
+}
+
+async function runAfterEffects(jsx: string, result: string, timeout: number) {
+  const deadline = Date.now() + timeout
+  let launchError: Error | undefined
+  if (process.platform === 'win32') {
+    const child = spawn(afterEffectsBinary(), ['-r', jsx], { windowsHide: true, stdio: 'ignore' })
+    child.on('error', (error) => { launchError = error })
+    child.unref()
+  } else {
+    const app = findMacAdobeAppName('after_effects')
+    await execFileAsync('osascript', ['-e',
+      `on run argv\nset scriptFile to POSIX file (item 1 of argv) as alias\ntell application "${app}" to DoScriptFile scriptFile\nend run`,
+      jsx], { timeout })
+  }
+  // AfterFX may keep its process alive, or forward the job to another instance.
+  while (!fs.existsSync(result)) {
+    if (launchError) throw launchError
+    if (Date.now() >= deadline) throw new Error('After Effects did not return a result. Check Allow Scripts to Write Files and Access Network.')
+    await delay(100)
+  }
 }
 
 export async function runAdobeJsx(
@@ -77,10 +110,11 @@ export async function runAdobeJsx(
   const jsxPath = path.join(tmpDir, `run_${app}_${stamp}.jsx`)
   const outPath = path.join(tmpDir, `out_${app}_${stamp}.json`)
 
+  const output = app === 'after_effects' ? outPath + '.partial' : outPath
   const wrappedScript = `
 ${ES3_JSON_HELPER}
 (function() {
-  var __outFile = new File("${escapeForJsxString(outPath.replace(/\\/g, '/'))}");
+  var __outFile = new File("${escapeForJsxString(output.replace(/\\/g, '/'))}");
   __outFile.encoding = "UTF-8";
   var __payload = { ok: true, data: null };
   try {
@@ -93,12 +127,21 @@ ${ES3_JSON_HELPER}
   __outFile.open("w");
   __outFile.write(__aritsiaJsonStringify(__payload));
   __outFile.close();
+  ${app === 'after_effects' ? '__outFile.rename(' + JSON.stringify(path.basename(outPath)) + ');' : ''}
 })();
 `
   fs.writeFileSync(jsxPath, wrappedScript, 'utf8')
 
   try {
-    if (process.platform === 'win32') {
+    if (process.platform !== 'win32' && process.platform !== 'darwin') {
+      throw new Error('Adobe automation requires Windows or macOS.')
+    }
+    if (app === 'premiere_pro') {
+      const { executePremiereScript } = await import('./premiere-host')
+      await executePremiereScript(jsxPath, timeoutMs)
+    } else if (app === 'after_effects') {
+      await runAfterEffects(jsxPath, outPath, timeoutMs)
+    } else if (process.platform === 'win32') {
       const progId = app === 'photoshop' ? 'Photoshop.Application' : 'Illustrator.Application'
       const escapedJsx = jsxPath.replace(/'/g, "''")
       const psScript = `
@@ -115,19 +158,17 @@ $null = $app.DoJavaScriptFile('${escapedJsx}')
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
         { timeout: timeoutMs, windowsHide: true }
       )
-    } else if (process.platform === 'darwin') {
+    } else {
       const macApp = findMacAdobeAppName(app)
       const escapedJsx = jsxPath.replace(/"/g, '\\"')
       const appleScript = `tell application "${macApp}" to do javascript file (POSIX file "${escapedJsx}")`
       await execFileAsync('osascript', ['-e', appleScript], { timeout: timeoutMs })
-    } else {
-      throw new Error('Adobe Photoshop / Illustrator JSX automation is supported on Windows and macOS.')
     }
 
     if (!fs.existsSync(outPath)) {
-      return { ok: true, data: { note: 'Script executed with no output payload.' } }
+      throw new Error('The host returned no script result.')
     }
-    const raw = fs.readFileSync(outPath, 'utf8')
+    const raw = fs.readFileSync(outPath, 'utf8').replace(/^\uFEFF/, '')
     const parsed = JSON.parse(raw) as { ok?: boolean; data?: unknown; error?: string }
     if (parsed.ok === false) {
       return { ok: false, data: null, error: parsed.error || 'ExtendScript error' }
@@ -138,7 +179,7 @@ $null = $app.DoJavaScriptFile('${escapedJsx}')
     return {
       ok: false,
       data: null,
-      error: `Failed to execute JSX in Adobe ${app === 'photoshop' ? 'Photoshop' : 'Illustrator'}: ${msg}`
+      error: `Failed to execute JSX in ${hostNames[app]}: ${msg}`
     }
   } finally {
     try {
@@ -148,6 +189,7 @@ $null = $app.DoJavaScriptFile('${escapedJsx}')
     }
     try {
       if (fs.existsSync(outPath)) fs.unlinkSync(outPath)
+      if (output !== outPath && fs.existsSync(output)) fs.unlinkSync(output)
     } catch {
       // ignore
     }
@@ -162,7 +204,11 @@ export async function detectAdobeVersion(
 ): Promise<{ ok: boolean; version?: string; activeDocument?: string; error?: string }> {
   const res = await runAdobeJsx(
     app,
-    `result = { version: String(app.version || ""), activeDocument: app.documents.length > 0 ? String(app.activeDocument.name || "") : "" };`,
+    app === 'after_effects'
+      ? 'result = {version:String(app.version),activeDocument:app.project && app.project.file ? app.project.file.name : ""};'
+      : app === 'premiere_pro'
+      ? 'result = {version:String(app.version),activeDocument:app.project ? String(app.project.name || "") : ""};'
+      : `result = { version: String(app.version || ""), activeDocument: app.documents.length > 0 ? String(app.activeDocument.name || "") : "" };`,
     15_000
   )
   if (!res.ok) return { ok: false, error: res.error }
@@ -172,7 +218,7 @@ export async function detectAdobeVersion(
 
 /**
  * S09: Automatically save a non-destructive backup copy of the active Adobe document
- * before executing custom user/agent JSX so edits can always be recovered.
+ * before custom JSX. Only Photoshop can save a copy of unsaved changes.
  */
 export async function backupActiveAdobeDocument(
   app: AdobeAppTarget,
@@ -180,13 +226,25 @@ export async function backupActiveAdobeDocument(
 ): Promise<{ ok: boolean; backupPath?: string; docName?: string; error?: string }> {
   fs.mkdirSync(backupDir, { recursive: true })
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const ext = app === 'photoshop' ? 'psd' : 'ai'
-  const backupPath = path.join(backupDir, `adobe_${app}_backup_${stamp}.${ext}`)
+  if (app !== 'photoshop') {
+    // Calling saveAs on a live Illustrator document would redirect all later edits to the backup.
+    const paths = {
+      after_effects: 'result = app.project && app.project.file ? app.project.file.fsName : "";',
+      premiere_pro: 'result = app.project && app.project.path ? app.project.path : "";',
+      illustrator: 'result = ""; if (app.documents.length && app.activeDocument.path && app.activeDocument.fullName.exists) result = app.activeDocument.fullName.fsName;'
+    }
+    const active = await runAdobeJsx(app, paths[app])
+    if (!active.ok) return { ok: false, error: active.error }
+    if (!active.data) return { ok: true }
+    const source = String(active.data)
+    const backupPath = path.join(backupDir, `adobe_${app}_${stamp}${path.extname(source)}`)
+    await fs.promises.copyFile(source, backupPath)
+    return { ok: true, backupPath, docName: path.basename(source) }
+  }
+  const backupPath = path.join(backupDir, `adobe_${app}_backup_${stamp}.psd`)
   const jsxTarget = escapeForJsxString(backupPath.replace(/\\/g, '/'))
 
-  const script =
-    app === 'photoshop'
-      ? `
+  const script = `
 if (app.documents.length === 0) {
   result = { skipped: true };
 } else {
@@ -195,17 +253,6 @@ if (app.documents.length === 0) {
   opts.layers = true;
   opts.alphaChannels = true;
   doc.saveAs(new File("${jsxTarget}"), opts, true, Extension.LOWERCASE);
-  result = { skipped: false, docName: String(doc.name || "") };
-}
-`
-      : `
-if (app.documents.length === 0) {
-  result = { skipped: true };
-} else {
-  var doc = app.activeDocument;
-  var opts = new IllustratorSaveOptions();
-  var dup = doc;
-  dup.saveAs(new File("${jsxTarget}"), opts);
   result = { skipped: false, docName: String(doc.name || "") };
 }
 `
@@ -225,8 +272,9 @@ export async function adobeScreenshot(
   const outPng = path.join(outputDir, `adobe_${app}_${Date.now()}.png`)
   const jsxPng = escapeForJsxString(outPng.replace(/\\/g, '/'))
 
-  const script =
-    app === 'photoshop'
+  const script = app === 'after_effects' || app === 'premiere_pro'
+    ? frameScript(app, outPng)
+    : app === 'photoshop'
       ? `
 if (app.documents.length === 0) throw new Error("No active Photoshop document is open.");
 var doc = app.activeDocument;
@@ -529,6 +577,9 @@ export async function adobePlaceImage(
 ) {
   if (!fs.existsSync(imagePath)) {
     return { ok: false, data: null, error: `Image file not found: ${imagePath}` }
+  }
+  if (app === 'after_effects' || app === 'premiere_pro') {
+    return runAdobeJsx(app, insertImageScript(app, imagePath, layerName || path.parse(imagePath).name, fitCanvas), 45000)
   }
   const jsxFile = escapeForJsxString(imagePath.replace(/\\/g, '/'))
   const safeName = escapeForJsxString(layerName || path.basename(imagePath, path.extname(imagePath)))

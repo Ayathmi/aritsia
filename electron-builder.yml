@@ -23,6 +23,13 @@ win:
   extraResources:
     - from: resources/python-runtime.zip
       to: python-runtime.zip
+    - from: adobe
+      to: adobe
+      filter:
+        - "README.md"
+        - "package.mjs"
+        - "Aritsia.zxp"
+        - "premiere-cep/**/*"
 nsis:
   oneClick: false
   perMachine: false
@@ -51,6 +58,13 @@ mac:
       to: .
       filter:
         - "python-runtime-mac.tar.gz"
+    - from: adobe
+      to: adobe
+      filter:
+        - "README.md"
+        - "package.mjs"
+        - "Aritsia.zxp"
+        - "premiere-cep/**/*"
 dmg:
   title: Aritsia ${version}
   contents:

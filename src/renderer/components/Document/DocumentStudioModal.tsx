@@ -901,7 +901,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
-      <div className="relative flex flex-col w-full max-w-6xl h-[92dvh] max-h-[880px] rounded-2xl bg-[#111216] border border-white/10 shadow-2xl overflow-hidden">
+      <div className="relative flex flex-col w-full max-w-6xl h-[92dvh] max-h-[880px] rounded-2xl ag-dialog-surface border border-white/10 shadow-2xl overflow-hidden">
         {/* Strict 3-Zone Header (Left: Badge, Center: Filename, Right: Close) */}
         <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 sm:gap-3 px-3 sm:px-5 py-3 border-b border-white/[0.08] shrink-0">
           <div className="flex items-center gap-1.5 shrink-0">
@@ -1108,12 +1108,12 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
               {/* Main Document Viewport */}
               <div
                 ref={scrollAreaRef}
-                className="relative flex-1 min-h-0 overflow-auto p-3 sm:p-5 bg-[#09090c]"
+                className="relative flex-1 min-h-0 overflow-auto p-3 sm:p-5 ag-preview-surface"
               >
                 {/* Loading / Capturing Overlay */}
                 {(rendering || capturing) && (
                   <div className="sticky top-0 left-0 right-0 z-20 flex items-center justify-center py-6">
-                    <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-[#16171d]/95 border border-white/10 shadow-xl text-xs text-white/85">
+                    <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl ag-progress-surface border border-white/10 shadow-xl text-xs text-white/85">
                       <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
                       <span>
                         {capturing
@@ -1240,7 +1240,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
 
               {/* F08: PowerPoint Speaker Notes Bar when viewing a slide with notes */}
               {activeSlideNotes && (
-                <div className="px-4 py-2 border-t border-white/[0.08] bg-amber-500/[0.06] text-xs text-amber-200/90 flex items-start gap-2 shrink-0 max-h-[92px] overflow-y-auto">
+                <div className="px-4 py-2 border-t border-white/[0.08] bg-amber-500/[0.06] dark:bg-ag-hover text-xs text-amber-200/90 flex items-start gap-2 shrink-0 max-h-[92px] overflow-y-auto">
                   <StickyNote className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
                   <div>
                     <span className="font-medium mr-1.5">
@@ -1253,7 +1253,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
 
               {/* Bottom Univer-Style Sheet / Slide Navigation Bar */}
               {engineMode === 'excel_univer' && excelSheets.length > 1 && viewMode === 'paginated' && (
-                <div className="flex items-center gap-1.5 px-3 sm:px-5 py-2 border-t border-white/[0.08] bg-[#14151b] overflow-x-auto shrink-0">
+                <div className="flex items-center gap-1.5 px-3 sm:px-5 py-2 border-t border-white/[0.08] ag-dialog-surface overflow-x-auto shrink-0">
                   {excelSheets.map((sh, idx) => (
                     <button
                       key={`${sh.name}_${idx}`}
@@ -1261,7 +1261,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                       onClick={() => setPageIdx(idx)}
                       className={`px-3 py-1 rounded-md text-xs whitespace-nowrap transition ${
                         idx === safePageIdx
-                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35 font-medium'
+                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35 dark:bg-ag-active dark:text-ag-accent dark:border-ag-borderStrong font-medium'
                           : 'bg-white/[0.04] text-white/60 hover:text-white hover:bg-white/[0.08]'
                       }`}
                     >

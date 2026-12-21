@@ -25,7 +25,6 @@ import {
   exportDocumentStructured
 } from '@shared/document-extract'
 import {
-  BUILTIN_WORKFLOW_TEMPLATES,
   compileWorkflowToPrompt,
   evaluateWorkflowLogicGate,
   simulateWorkflowGraph
@@ -35,7 +34,7 @@ import { TaskQueueManager, executeWithFailover } from '../src/main/task-queue'
 import { pruneHistoryForPrompt } from '../src/core/pure-engine'
 import { StagingManager } from '../src/main/staging-manager'
 import { CacheManager } from '../src/main/cache-manager'
-import type { McpServerConfig, OfficeDocInfo, TimelineItem } from '@shared/types'
+import type { McpServerConfig, OfficeDocInfo, TimelineItem, WorkflowNode } from '@shared/types'
 
 describe('Security & Privacy Defenses (S01–S16)', () => {
   it('S10: neutralizes XSS payloads, raw HTML tags, and javascript:/data: URLs in Markdown', () => {
@@ -437,44 +436,45 @@ describe('Core Functional Enhancements (F08, F09, F10, F14, F15, F18)', () => {
     ).toBe(false)
 
     // Simulate a graph with loop (maxIterations=2) + logic gate + jump
-    const trace = simulateWorkflowGraph(
-      [
-        { id: 'start', type: 'start', title: 'Start', x: 0, y: 0, nextNodeId: 'step1' },
-        { id: 'step1', type: 'step', title: 'Gen', promptTemplate: 'draw hero', x: 100, y: 0, nextNodeId: 'loop1' },
-        {
-          id: 'loop1',
-          type: 'loop',
-          title: 'Loop 2x',
-          maxIterations: 2,
-          loopBodyTargetId: 'step1',
-          loopExitTargetId: 'logic1',
-          x: 200,
-          y: 0
-        },
-        {
-          id: 'logic1',
-          type: 'logic',
-          title: 'Check',
-          gate: 'AND',
-          conditions: [
-            { id: 'c1', kind: 'output_success' },
-            { id: 'c2', kind: 'image_count_enough', minImageCount: 2 }
-          ],
-          trueTargetId: 'end',
-          falseTargetId: 'jump1',
-          x: 300,
-          y: 0
-        },
-        { id: 'jump1', type: 'jump', title: 'Retry Jump', nextNodeId: 'end', x: 300, y: 120 },
-        { id: 'end', type: 'end', title: 'End', x: 400, y: 0 }
-      ],
-      { outputSuccess: true, hasImage: true, imageCount: 2 }
-    )
+    const graph: WorkflowNode[] = [
+      { id: 'start', type: 'start', title: 'Start', x: 0, y: 0, nextNodeId: 'step1' },
+      { id: 'step1', type: 'step', title: 'Gen', promptTemplate: 'draw hero', x: 100, y: 0, nextNodeId: 'loop1' },
+      {
+        id: 'loop1',
+        type: 'loop',
+        title: 'Loop 2x',
+        maxIterations: 2,
+        loopBodyTargetId: 'step1',
+        loopExitTargetId: 'logic1',
+        x: 200,
+        y: 0
+      },
+      {
+        id: 'logic1',
+        type: 'logic',
+        title: 'Check',
+        gate: 'AND',
+        conditions: [
+          { id: 'c1', kind: 'output_success' },
+          { id: 'c2', kind: 'image_count_enough', minImageCount: 2 }
+        ],
+        trueTargetId: 'end',
+        falseTargetId: 'jump1',
+        x: 300,
+        y: 0
+      },
+      { id: 'jump1', type: 'jump', title: 'Retry Jump', nextNodeId: 'end', x: 300, y: 120 },
+      { id: 'end', type: 'end', title: 'End', x: 400, y: 0 }
+    ]
+    const trace = simulateWorkflowGraph(graph, { outputSuccess: true, hasImage: true, imageCount: 2 })
     expect(trace.filter((s) => s.nodeId === 'step1').length).toBe(3) // 1 initial + 2 loop iterations
     expect(trace[trace.length - 1]?.nodeId).toBe('end')
 
-    const compiled = compileWorkflowToPrompt(BUILTIN_WORKFLOW_TEMPLATES[0])
-    expect(compiled).toContain(BUILTIN_WORKFLOW_TEMPLATES[0].name)
+    const compiled = compileWorkflowToPrompt({
+      id: 'test', name: 'Trace graph', category: '', description: '', controlMode: 'read_only',
+      systemPrompt: '', nodes: graph, steps: [], createdAt: 0, updatedAt: 0
+    })
+    expect(compiled).toContain('Trace graph')
     expect(compiled).toContain('AND')
   })
 })

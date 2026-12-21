@@ -3,6 +3,7 @@
  * Contains zero Node.js or Electron imports.
  */
 import type {
+  ApiEndpointConfig,
   AppSettings,
   AskQuestionState,
   CompactionStrategy,
@@ -19,13 +20,14 @@ import type {
 } from '@shared/types'
 import {
   getDefaultImageBaseUrl,
+  getDefaultTextBaseUrl,
   isImageModelId,
   isOfficeDocFile,
   normalizeBaseUrl
 } from '@shared/models'
 import { extname } from './path-utils'
 import { formatOfficeToolHistory, isOfficeToolHistory } from './office-tools'
-import { wrapUntrustedContent } from '@shared/security'
+import { validateEndpointBaseUrl, wrapUntrustedContent } from '@shared/security'
 
 // --- Auto Retry ---
 export const AUTO_RETRY_DELAYS_MS = [0, 1000, 5000, 10000, 30000] as const
@@ -459,52 +461,26 @@ export function normalizeProvidersOnSettings(settings: AppSettings): AppSettings
   return settings
 }
 
+function endpointCredentials(source: ApiEndpointConfig, defaultUrl: string) {
+  const baseUrl = normalizeBaseUrl(source.useCustomBaseUrl, source.customBaseUrl, defaultUrl)
+  // A selected endpoint owns its credentials. Never borrow a different provider's key or URL.
+  const apiKey = source.apiKey.trim() || (validateEndpointBaseUrl(baseUrl).isLocalLoopback ? 'local' : '')
+  return { baseUrl, apiKey }
+}
+
 export function resolveEffectiveTextConfig(settings: AppSettings, providerId?: string) {
-  const targetId = providerId || settings.defaultTextProviderId
-  const provider = targetId
-    ? (settings.providers || []).find((p) => p.id === targetId)
-    : (settings.providers || [])[0]
-  if (provider && provider.apiKey.trim()) {
-    return {
-      apiKey: provider.apiKey.trim(),
-      apiType: provider.textApiType,
-      baseUrl: normalizeBaseUrl(provider.useCustomBaseUrl, provider.customBaseUrl)
-    }
-  }
-  return {
-    apiKey: settings.textApi.apiKey.trim(),
-    apiType: settings.textApi.apiType,
-    baseUrl: normalizeBaseUrl(settings.textApi.useCustomBaseUrl, settings.textApi.customBaseUrl)
-  }
+  const id = providerId || settings.defaultTextProviderId
+  const provider = settings.providers?.find((p) => id ? p.id === id : p.enableTextModels !== false)
+  const apiType = provider?.textApiType ?? settings.textApi.apiType
+  return { apiType, ...endpointCredentials(provider ?? settings.textApi, getDefaultTextBaseUrl(apiType)) }
 }
 
 export function resolveEffectiveImageConfig(settings: AppSettings, providerId?: string) {
-  const targetId = providerId || settings.defaultImageProviderId
-  const provider = targetId ? (settings.providers || []).find((p) => p.id === targetId) : undefined
-  if (provider && provider.apiKey.trim()) {
-    const defaultProviderUrl = getDefaultImageBaseUrl(provider.imageApiType)
-    return {
-      apiKey: provider.apiKey.trim(),
-      apiType: provider.imageApiType,
-      baseUrl: normalizeBaseUrl(provider.useCustomBaseUrl, provider.customBaseUrl, defaultProviderUrl)
-    }
-  }
-  const defaultProviderUrl = getDefaultImageBaseUrl(settings.imageApi.apiType)
-  const apiKey = settings.useSameApiKey
-    ? settings.textApi.apiKey.trim()
-    : settings.imageApi.apiKey.trim()
-  const useCustomBaseUrl = settings.useSameApiKey
-    ? settings.textApi.useCustomBaseUrl
-    : settings.imageApi.useCustomBaseUrl
-  const customBaseUrl = settings.useSameApiKey
-    ? settings.textApi.customBaseUrl
-    : settings.imageApi.customBaseUrl
-
-  return {
-    apiKey,
-    apiType: settings.imageApi.apiType,
-    baseUrl: normalizeBaseUrl(useCustomBaseUrl, customBaseUrl, defaultProviderUrl)
-  }
+  const id = providerId || settings.defaultImageProviderId
+  const provider = settings.providers?.find((p) => id ? p.id === id : p.enableImageModels !== false)
+  const apiType = provider?.imageApiType ?? settings.imageApi.apiType
+  const source = provider ?? (settings.useSameApiKey ? settings.textApi : settings.imageApi)
+  return { apiType, ...endpointCredentials(source, getDefaultImageBaseUrl(apiType)) }
 }
 
 // --- SubAgent Hierarchy Rules ---

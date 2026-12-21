@@ -565,7 +565,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
             </div>
 
             {mode === 'overwrite' && confirmOverwrite && (
-              <div className="p-3 rounded-lg bg-amber-500/15 border border-amber-500/35 text-[12px] text-amber-200">
+              <div className="p-3 rounded-lg bg-amber-500/15 dark:bg-ag-hover border border-amber-500/35 text-[12px] text-amber-200">
                 {t(locale, 'mergeOverwriteConfirm')}
               </div>
             )}
@@ -573,13 +573,13 @@ export const MergeModal: React.FC<MergeModalProps> = ({
         )}
 
         {error && (
-          <div className="mb-4 px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/25 text-[12.5px] text-red-300">
+          <div className="mb-4 px-3 py-2 rounded-lg bg-red-500/10 dark:bg-ag-hover border border-red-500/25 text-[12.5px] text-red-300">
             {error}
           </div>
         )}
 
         {donePath && (
-          <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-2 text-[12px] text-emerald-300">
+          <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 dark:bg-ag-hover border border-emerald-500/25 flex items-center justify-between gap-2 text-[12px] text-emerald-300">
             <div className="flex items-center gap-2 min-w-0">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span className="truncate">{donePath}</span>

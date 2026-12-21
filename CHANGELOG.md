@@ -2,6 +2,15 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.17
+
+- Refresh the desktop and mobile workbench with neutral gray dark surfaces and blue accents. Move mode, model, reasoning, and image controls outside the message field.
+- Keep one new chat draft and separate unsent prompts for each conversation and subagent. Use the selected text model to title new text conversations.
+- Refine the text agent's instructions for game art and document work. Add native Gemini streaming, tool calls, and thinking signatures, and improve image generation and model discovery.
+- Fix provider edits being overwritten by settings updates or delayed model lists. Reorganize settings into General, Providers & Models, Extensions, Security, and Storage.
+- Replace built-in workflow examples with a blank editor. Add nested subgraphs, keyboard shortcuts, and undo and redo. Return to workflow management when closing the editor.
+- Extend Adobe automation to After Effects and Premiere Pro, including installed scripts and effects. Premiere Pro requires the [Aritsia CEP panel](adobe/README.md).
+
 ## v1.0.16
 
 - Match image settings, permissions, workspaces, and other dropdowns to the model picker. Keep model lists free of search fields and retain provider grouping and sorting.

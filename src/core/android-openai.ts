@@ -2,6 +2,7 @@
  * Platform-agnostic OpenAI / Multi-Provider Text & Image client for Android WebView,
  * routed through Kotlin OkHttp 4 (zero WebView CORS issues, native SSE streaming & multipart uploads).
  */
+import { textInstructions } from '@shared/agent-instructions'
 import type {
   ApiEndpointConfig,
   AppSettings,
@@ -31,11 +32,8 @@ import {
 import {
   extractGeminiBlockReason,
   extractRawImageCandidates,
-  isGeminiApiUrlOrKey,
   parseBase64ImageData,
   parseImageSseEvent,
-  sizeToGeminiImageConfig,
-  stripGeminiModelPrefix,
   supportsGptImageStreaming
 } from '@shared/image-response'
 import {
@@ -51,14 +49,13 @@ import {
 import { basename, guessImageMimeType, joinPath } from './path-utils'
 import { buildOfficeWorkingCopyContext } from './office-tools'
 import { buildGeneratedImageContext, getReferenceImageMimeType } from './generated-image-tools'
-import { runTextTurn, TextRequestError, type TextFrameDisposition, type TextProtocol, type TextSseEvent } from './text-turn'
+import { prepareMessageTurn, runTextTurn, TextRequestError, type TextFrameDisposition, type TextProtocol, type TextSseEvent } from './text-turn'
+import { geminiEndpoint, geminiHeaders, geminiImageBody } from './gemini'
+import { listRemoteModels } from './model-discovery'
 import { validateEndpointBaseUrl } from '@shared/security'
 import { runContextCompaction } from './compaction'
 import { invokeNative, onNativeEvent, type NativeHttpResponse, type NativeSsePayload } from './native-protocol'
 
-const ART_SYSTEM_PROMPT = `You are Aritsia, a professional game art AI co-pilot embedded in a mobile & tablet art studio client.
-Help artists analyze PSD layers, sketches, color palettes, lighting, anatomy, silhouette, materials, and game-ready compositions.
-When drafting prompts for image generation models (such as GPT-Image, Doubao Seedream, Bailian Wan, or SCNet models), provide clear, detailed, well-structured visual prompts (subject, pose, framing, lighting, palette, rendering style, clean edges/transparency when requested) so the artist or automated tools can execute them directly.`
 
 function parseHttpErrorText(status: number, text: string): string {
   if (!text) return `HTTP ${status}`
@@ -144,49 +141,18 @@ export async function fetchModelsNative(
   fallbackBaseUrl: string = OFFICIAL_OPENAI_BASE_URL
 ): Promise<{ all: string[]; textModels: string[]; imageModels: string[] }> {
   const baseUrl = normalizeBaseUrl(config.useCustomBaseUrl, config.customBaseUrl, fallbackBaseUrl)
+  const endpoint = validateEndpointBaseUrl(baseUrl)
+  if (!endpoint.ok) throw new Error(endpoint.error || 'Invalid API endpoint URL')
   const key = config.apiKey.trim()
-  if (!key) throw new Error('API key is empty')
+  if (!key && !endpoint.isLocalLoopback) throw new Error('API key is empty')
 
-  const isGemini = isGeminiApiUrlOrKey(baseUrl, key)
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (isGemini) {
-    headers['x-goog-api-key'] = key
-  } else {
-    headers.Authorization = `Bearer ${key}`
-  }
-
-  const res = await invokeNative<NativeHttpResponse>('http.request', {
-    requestId: `models_${Date.now()}`,
-    url: `${baseUrl}/models`,
-    method: 'GET',
-    headers
-  })
-
-  if (!res.ok) {
-    throw new Error(parseHttpErrorText(res.status, res.text || res.error || ''))
-  }
-
-  const json = JSON.parse(res.text || '{}') as {
-    data?: Array<{ id?: string; model?: string } | string>
-    models?: Array<{ id?: string; name?: string } | string>
-  }
-  const rawList = Array.isArray(json.data)
-    ? json.data
-    : Array.isArray(json.models)
-      ? json.models
-      : Array.isArray(json)
-        ? (json as unknown[])
-        : []
-  const all = rawList
-    .map((m) => {
-      if (typeof m === 'string') return stripGeminiModelPrefix(m)
-      if (m && typeof m === 'object') {
-        const obj = m as Record<string, unknown>
-        return stripGeminiModelPrefix(String(obj.id || obj.model || obj.name || ''))
-      }
-      return ''
+  const all = await listRemoteModels(baseUrl, key, fallbackBaseUrl, async (url, headers) => {
+    const res = await invokeNative<NativeHttpResponse>('http.request', {
+      requestId: crypto.randomUUID(), url, method: 'GET', headers
     })
-    .filter(Boolean)
+    if (!res.ok) throw new Error(parseHttpErrorText(res.status, res.text || res.error || ''))
+    return JSON.parse(res.text || '{}')
+  })
 
   return {
     all,
@@ -326,7 +292,7 @@ export async function runTextStreamNativeWithRetry(
   if (!endpoint.ok) throw new Error(endpoint.error || 'Invalid Text API Base URL')
   if (!cfg.apiKey && !endpoint.isLocalLoopback) throw new Error('Text API key is not configured')
   if (cfg.apiType === 'responses') return executeResponsesNative(params, cfg.baseUrl, cfg.apiKey)
-  return executeChatCompletionsNative(params, cfg.baseUrl, cfg.apiKey)
+  return executeMessageStreamNative(params, cfg.baseUrl, cfg.apiKey, cfg.apiType)
 }
 
 async function fetchTextStreamNative(
@@ -340,7 +306,9 @@ async function fetchTextStreamNative(
 ): Promise<string | undefined> {
   const response = await streamSseViaNative({
     requestId, url, textProtocol: protocol,
-    headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+    headers: protocol === 'gemini'
+      ? geminiHeaders(url, apiKey)
+      : { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   }, signal, consume)
   if (!response.ok) throw new TextRequestError(response.status, parseHttpErrorText(response.status, response.errorText || ''))
@@ -353,7 +321,7 @@ async function executeResponsesNative(
   apiKey: string
 ): Promise<NativeStreamTextOutcome> {
   const mode: ControlMode = params.controlMode || 'read_only'
-  const basePrompt = params.systemPromptOverride || ART_SYSTEM_PROMPT
+  const basePrompt = textInstructions(params.systemPromptOverride)
   const systemText = `${basePrompt}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
 
   const inputMessages: Array<Record<string, unknown>> = [
@@ -447,13 +415,14 @@ async function executeResponsesNative(
   })
 }
 
-async function executeChatCompletionsNative(
+async function executeMessageStreamNative(
   params: NativeStreamTextParams,
   baseUrl: string,
-  apiKey: string
+  apiKey: string,
+  protocol: 'chat_completions' | 'gemini'
 ): Promise<NativeStreamTextOutcome> {
   const mode: ControlMode = params.controlMode || 'read_only'
-  const basePrompt = params.systemPromptOverride || ART_SYSTEM_PROMPT
+  const basePrompt = textInstructions(params.systemPromptOverride)
   const systemText = `${basePrompt}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
 
   const messages: Array<Record<string, unknown>> = [{ role: 'system', content: systemText }]
@@ -516,21 +485,15 @@ async function executeChatCompletionsNative(
     allowSubAgents: params.allowSubAgents ?? true
   })
 
-  const requestFields: Record<string, unknown> = { stream_options: { include_usage: true } }
-  if (profile.maxOutputTokens > 0) requestFields.max_completion_tokens = profile.maxOutputTokens
-  if (profile.supportsReasoning && effectiveEffort && effectiveEffort !== 'off') {
-    requestFields.reasoning_effort = effectiveEffort
-  }
+  const { url, ...request } = prepareMessageTurn(protocol, baseUrl, messages, tools, profile, effectiveEffort)
   return runTextTurn({
     ...params,
-    protocol: 'chat_completions',
-    initialInput: messages,
-    requestFields,
-    tools,
+    ...request,
+    protocol,
     fallbackInputTokens: estimateTimelineTokens(prunedHistory),
     maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
     request: (body, requestId, consume) =>
-      fetchTextStreamNative(baseUrl + '/chat/completions', apiKey, 'chat_completions', params.signal, body, requestId, consume)
+      fetchTextStreamNative(url, apiKey, protocol, params.signal, body, requestId, consume)
   })
 }
 
@@ -582,6 +545,8 @@ export async function runImageGenerationNativeWithRetry(
   req: NativeGenerateImagesParams
 ): Promise<GeneratedImageItem[]> {
   const cfg = resolveEffectiveImageConfig(req.settings, req.providerId)
+  const endpoint = validateEndpointBaseUrl(cfg.baseUrl)
+  if (!endpoint.ok) throw new Error(endpoint.error || 'Invalid Image API Base URL')
   if (!cfg.apiKey) throw new Error('Image API key is not configured')
 
   req.emit({
@@ -1122,14 +1087,9 @@ async function executeGeminiImageNative(
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
   const { params, generatedDir } = req
-  const cleanModel = stripGeminiModelPrefix(params.model) || 'gemini-2.5-flash-image'
-  const endpoint = `${baseUrl}/models/${encodeURIComponent(cleanModel)}:generateContent`
-  const targetCount = Math.max(1, Math.min(10, params.n || 1))
-
+  const endpoint = geminiEndpoint(baseUrl, params.model)
+  const targetCount = Math.max(1, Math.min(10, params.n))
   const parts: Array<Record<string, unknown>> = []
-  if (params.prompt.trim()) {
-    parts.push({ text: params.prompt })
-  }
 
   for (const att of params.attachments || []) {
     if (isLocalOnlyAttachment(att)) continue
@@ -1148,64 +1108,18 @@ async function executeGeminiImageNative(
     }
   }
 
-  const imgCfg = sizeToGeminiImageConfig(params.size, params.quality, cleanModel)
-  const isOfficialGoogle = baseUrl.toLowerCase().includes('generativelanguage.googleapis.com')
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'x-goog-api-key': apiKey
-  }
-  if (!isOfficialGoogle) {
-    headers.Authorization = `Bearer ${apiKey}`
-  }
-
+  const headers = geminiHeaders(baseUrl, apiKey)
+  const body = JSON.stringify(geminiImageBody(params, parts))
   const out: GeneratedImageItem[] = []
-  let guard = 0
-  while (out.length < targetCount && guard < targetCount) {
-    guard++
-    const buildBody = (includeImageSize: boolean) => {
-      const generationConfig: Record<string, unknown> = {
-        responseModalities: ['TEXT', 'IMAGE']
-      }
-      const nextImgCfg: Record<string, string> = {}
-      if (imgCfg.aspectRatio) nextImgCfg.aspectRatio = imgCfg.aspectRatio
-      if (includeImageSize && imgCfg.imageSize) nextImgCfg.imageSize = imgCfg.imageSize
-      if (Object.keys(nextImgCfg).length > 0) {
-        generationConfig.imageConfig = nextImgCfg
-      }
-      return JSON.stringify({
-        contents: [{ role: 'user', parts }],
-        generationConfig
-      })
-    }
-
-    let res = await invokeNative<NativeHttpResponse>('http.request', {
-      requestId: `${req.requestId}_g${guard}`,
-      url: endpoint,
-      method: 'POST',
-      headers,
-      body: buildBody(Boolean(imgCfg.imageSize))
+  while (out.length < targetCount) {
+    if (req.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    const res = await invokeNative<NativeHttpResponse>('http.request', {
+      requestId: req.requestId, url: endpoint, method: 'POST', headers, body
     })
-
-    if (!res.ok && res.status === 400 && imgCfg.imageSize) {
-      res = await invokeNative<NativeHttpResponse>('http.request', {
-        requestId: `${req.requestId}_g${guard}_fb`,
-        url: endpoint,
-        method: 'POST',
-        headers,
-        body: buildBody(false)
-      })
-    }
-
-    if (!res.ok) {
-      throw new Error(parseHttpErrorText(res.status, res.text || res.error || ''))
-    }
-
+    if (req.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    if (!res.ok) throw new Error(parseHttpErrorText(res.status, res.text || res.error || ''))
     const json = JSON.parse(res.text || '{}') as Record<string, unknown>
-    const batch = await extractImagesFromResponseNative(
-      json,
-      generatedDir,
-      `${req.requestId}_g${guard}`
-    )
+    const batch = await extractImagesFromResponseNative(json, generatedDir, req.requestId)
     if (batch.length === 0) {
       const blocked = extractGeminiBlockReason(json)
       throw new Error(blocked || 'Google Gemini / Nano Banana returned no image data')

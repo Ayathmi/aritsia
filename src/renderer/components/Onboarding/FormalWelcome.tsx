@@ -10,15 +10,8 @@ export const FormalWelcome: React.FC<FormalWelcomeProps> = ({ onEnter }) => {
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
 
   return (
-    <div className="flex-1 flex flex-col items-center justify-center relative overflow-hidden bg-[#09090b] select-none">
-      <div
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            'radial-gradient(circle 420px at 50% 45%, rgba(255,255,255,0.045) 0%, transparent 72%)'
-        }}
-      />
-
+    <div className="flex-1 flex flex-col items-center justify-center relative overflow-hidden bg-ag-bg select-none">
+      <div className="pointer-events-none absolute inset-0 dark:hidden bg-[radial-gradient(circle_at_center,rgb(var(--ag-accent-rgb)/0.1),transparent_65%)]" />
       <div className="z-10 flex flex-col items-center animate-ag-fade-up -mt-8 px-4 text-center">
         <div className="mb-6 text-ag-accent">
           <svg width="30" height="30" viewBox="0 0 32 32" fill="none">
@@ -38,14 +31,14 @@ export const FormalWelcome: React.FC<FormalWelcomeProps> = ({ onEnter }) => {
           </svg>
         </div>
 
-        <h1 className="text-[26px] sm:text-[34px] font-medium tracking-tight text-white mb-12">
+        <h1 className="text-[26px] sm:text-[34px] font-medium tracking-tight text-ag-text mb-10">
           {t(locale, 'formalWelcomeTitle')}
         </h1>
 
         {/* Abstract icon/glyph ONLY, no text prompt */}
         <button
           onClick={onEnter}
-          aria-label="Enter Aritsia"
+          aria-label={locale === 'zh_CN' ? '进入 Aritsia' : 'Enter Aritsia'}
           className="ag-primary-button group w-14 h-14 rounded-full flex items-center justify-center transition-all shadow-glow active:scale-95"
         >
           <svg

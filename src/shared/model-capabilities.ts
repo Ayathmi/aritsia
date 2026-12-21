@@ -110,7 +110,7 @@ export function downgradeUnsupportedImageParams(
     )
   }
 
-  if (next.n > 4) {
+  if (next.n > 4 && !/gemini|nano-banana/.test(lower)) {
     next.n = 4
     notices.push('Image count clamped to 4 per request.')
   }

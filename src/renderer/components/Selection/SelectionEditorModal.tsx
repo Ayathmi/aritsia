@@ -102,7 +102,7 @@ const VerticalBrushSlider: React.FC<{
       <div className="w-2.5 h-full rounded-full bg-white/[0.12] overflow-hidden relative">
         <div
           style={{ height: `${pct}%` }}
-          className="absolute bottom-0 left-0 right-0 rounded-full bg-sky-400/85 transition-[height] duration-75"
+          className="absolute bottom-0 left-0 right-0 rounded-full bg-sky-400/85 dark:bg-ag-accent transition-[height] duration-75"
         />
       </div>
       {/* Thumb indicator */}
@@ -1398,7 +1398,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                       ? 'bg-rose-500/20 text-ag-danger'
                       : m.id === 'intersect'
                         ? 'bg-amber-400/20 text-ag-warn'
-                        : 'bg-sky-500/20 text-ag-accent'
+                        : 'bg-sky-500/20 dark:bg-ag-active text-ag-accent'
                     : 'text-ag-muted'
                 }`}
                 aria-label={m.label}
@@ -1443,7 +1443,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                   triggerFloatingTip(tb.label)
                 }}
                 className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
-                  active ? 'text-ag-accent bg-sky-500/12' : 'text-ag-secondary'
+                  active ? 'text-ag-accent bg-sky-500/12 dark:bg-ag-active' : 'text-ag-secondary'
                 }`}
               >
                 {tb.icon}
@@ -1459,7 +1459,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               triggerFloatingTip(next === 'outpaint' ? (locale === 'zh_CN' ? '画布扩图' : 'Outpaint') : (locale === 'zh_CN' ? '选区蒙版' : 'Selection'))
             }}
             className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
-              editorMode === 'outpaint' ? 'text-ag-accent bg-sky-500/12' : 'text-ag-secondary'
+              editorMode === 'outpaint' ? 'text-ag-accent bg-sky-500/12 dark:bg-ag-active' : 'text-ag-secondary'
             }`}
           >
             <Maximize2 className="w-4 h-4" />
@@ -1477,7 +1477,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             type="button"
             onClick={() => setMobileSheetOpen((v) => !v)}
             className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
-              mobileSheetOpen ? 'text-ag-accent bg-sky-500/12' : 'text-ag-secondary'
+              mobileSheetOpen ? 'text-ag-accent bg-sky-500/12 dark:bg-ag-active' : 'text-ag-secondary'
             }`}
           >
             <SlidersHorizontal className="w-4 h-4" />
@@ -1648,7 +1648,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 onClick={() => setEditorMode('outpaint')}
                 className={`py-1.5 rounded-lg text-[12px] flex items-center justify-center gap-1 transition ${
                   editorMode === 'outpaint'
-                    ? 'bg-ag-accent/25 text-ag-accent font-medium'
+                    ? 'bg-ag-accent/25 dark:bg-ag-active text-ag-accent font-medium'
                     : 'text-ag-muted hover:text-ag-text'
                 }`}
               >

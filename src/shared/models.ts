@@ -1,4 +1,4 @@
-import type { ImageApiType, ModelProfile, ReasoningEffortLevel } from './types'
+import type { ImageApiType, ModelProfile, ReasoningEffortLevel, TextApiType } from './types'
 
 /**
  * Multi-provider image model recognition & filtering:
@@ -65,6 +65,7 @@ export function isReasoningModel(modelId: string): boolean {
   const lower = (modelId || '').toLowerCase()
   return (
     /(?:^|[/-])o[134](?:$|[.-])/.test(lower) ||
+    (/gemini-(?:2\.5|3|4|helium)/.test(lower) && !isImageModelId(lower)) ||
     lower.includes('gpt-5') ||
     lower.includes('reasoning') ||
     lower.includes('codex') ||
@@ -428,6 +429,10 @@ export const OFFICIAL_OLLAMA_BASE_URL = 'http://127.0.0.1:11434/v1'
 export const OFFICIAL_COMFYUI_BASE_URL = 'http://127.0.0.1:8188'
 export const OFFICIAL_SD_WEBUI_BASE_URL = 'http://127.0.0.1:7860'
 
+export function getDefaultTextBaseUrl(apiType: TextApiType): string {
+  return apiType === 'gemini' ? OFFICIAL_GEMINI_BASE_URL : OFFICIAL_OPENAI_BASE_URL
+}
+
 export function getDefaultImageBaseUrl(apiType: ImageApiType): string {
   switch (apiType) {
     case 'volcengine':
@@ -457,7 +462,12 @@ export function normalizeBaseUrl(
   if (!useCustom || !customBaseUrl.trim()) {
     return fallbackUrl.replace(/\/+$/, '')
   }
-  return customBaseUrl.trim().replace(/\/+$/, '')
+  const url = customBaseUrl.trim().replace(/\/+$/, '')
+  // A provider can share Google's OpenAI-compatible URL with a native Gemini image endpoint.
+  if (fallbackUrl === OFFICIAL_GEMINI_BASE_URL && url === OFFICIAL_GEMINI_BASE_URL + '/openai') {
+    return OFFICIAL_GEMINI_BASE_URL
+  }
+  return url
 }
 
 export const SUPPORTED_IMAGE_EXTENSIONS = [

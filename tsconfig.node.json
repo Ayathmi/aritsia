@@ -24,6 +24,7 @@
     "src/shared/**/*",
     "src/core/**/*",
     "src/renderer/store/useAppStore.ts",
+    "src/renderer/store/composer-drafts.ts",
     "src/renderer/utils/android-layout.ts",
     "src/renderer/utils/back-navigation.ts",
     "src/renderer/utils/menu-placement.ts",

@@ -1,7 +1,8 @@
-import React, { useState } from 'react'
+import React, { useLayoutEffect, useRef, useState } from 'react'
 import { RefreshCw, CheckCircle2, AlertCircle, Globe, ArrowLeft } from 'lucide-react'
 import type { ImageApiType, TextApiType } from '@shared/types'
-import { autoPopulateModelProfiles, getDefaultImageBaseUrl } from '@shared/models'
+import { autoPopulateModelProfiles, getDefaultImageBaseUrl, getDefaultTextBaseUrl } from '@shared/models'
+import { protocolOptions } from '../Settings/protocolOptions'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { MenuSelect } from '../ui/MenuSelect'
@@ -27,13 +28,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
   const updateSettings = useAppStore((s) => s.updateSettings)
   const locale = settings.locale
 
-  const [useSameApiKey, setUseSameApiKey] = useState(settings.useSameApiKey)
+  const [shareCredentials, setShareCredentials] = useState(settings.useSameApiKey)
   const [textKey, setTextKey] = useState(settings.textApi.apiKey)
   const [textApiType, setTextApiType] = useState<TextApiType>(settings.textApi.apiType)
   const [textUseCustomUrl, setTextUseCustomUrl] = useState(settings.textApi.useCustomBaseUrl)
   const [textCustomUrl, setTextCustomUrl] = useState(settings.textApi.customBaseUrl)
 
-  const [imageKey, setImageKey] = useState(settings.imageApi.apiKey)
+  const [imageKey, setImageKey] = useState(settings.useSameApiKey ? '' : settings.imageApi.apiKey)
   const [imageApiType, setImageApiType] = useState<ImageApiType>(settings.imageApi.apiType)
   const [imageUseCustomUrl, setImageUseCustomUrl] = useState(settings.imageApi.useCustomBaseUrl)
   const [imageCustomUrl, setImageCustomUrl] = useState(settings.imageApi.customBaseUrl)
@@ -47,15 +48,28 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
   const [fetchMsg, setFetchMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const [validationErr, setValidationErr] = useState<string | null>(null)
 
+  const textDefaultUrl = getDefaultTextBaseUrl(textApiType)
+  const imageDefaultUrl = getDefaultImageBaseUrl(imageApiType)
+  const canShareKey = textDefaultUrl === imageDefaultUrl || (textUseCustomUrl && !!textCustomUrl.trim())
+  const useSameApiKey = shareCredentials && canShareKey
   const effectiveImageKey = useSameApiKey ? textKey : imageKey
   const effectiveImageUseCustomUrl = useSameApiKey ? textUseCustomUrl : imageUseCustomUrl
   const effectiveImageCustomUrl = useSameApiKey ? textCustomUrl : imageCustomUrl
 
-  const handleToggleSameKey = (checked: boolean) => {
-    setUseSameApiKey(checked)
-    if (checked) {
-      setImageUseCustomUrl(textUseCustomUrl)
-      setImageCustomUrl(textCustomUrl)
+  const connectionVersion = useRef(0)
+  useLayoutEffect(() => {
+    connectionVersion.current++
+    setFetching(false)
+    setFetchMsg(null)
+  }, [textKey, textUseCustomUrl, textCustomUrl, textApiType, useSameApiKey,
+    effectiveImageKey, effectiveImageUseCustomUrl, effectiveImageCustomUrl, imageApiType])
+
+  const handleTextProtocol = (next: TextApiType) => {
+    setTextApiType(next)
+    // Keep a shared official key on its provider when moving between Google and OpenAI.
+    if (useSameApiKey && !textUseCustomUrl) {
+      if (next === 'gemini') setImageApiType('gemini')
+      else if (imageApiType === 'gemini') setImageApiType('images')
     }
   }
 
@@ -65,28 +79,26 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
       setValidationErr(t(locale, 'wizardNeedKeys'))
       return
     }
+    const version = connectionVersion.current
     setFetching(true)
     setFetchMsg(null)
     try {
       let fetchedText: string[] = []
       let fetchedImage: string[] = []
 
+      const sharedCatalog = useSameApiKey && textDefaultUrl === imageDefaultUrl
       if (textKey.trim()) {
         const resText = await window.aritsia.openai.fetchModels({
           apiKey: textKey.trim(),
           useCustomBaseUrl: textUseCustomUrl,
           customBaseUrl: textCustomUrl
-        })
+        }, textDefaultUrl)
+        if (version !== connectionVersion.current) return
         fetchedText = resText.textModels
-        if (useSameApiKey && (imageApiType === 'images' || imageApiType === 'responses')) {
-          fetchedImage = resText.imageModels
-        }
+        if (sharedCatalog) fetchedImage = resText.imageModels
       }
 
-      const needSeparateImageFetch =
-        effectiveImageKey.trim() &&
-        (!useSameApiKey || (imageApiType !== 'images' && imageApiType !== 'responses'))
-
+      const needSeparateImageFetch = effectiveImageKey.trim() && !sharedCatalog
       if (needSeparateImageFetch) {
         try {
           const resImg = await window.aritsia.openai.fetchModels(
@@ -95,7 +107,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
               useCustomBaseUrl: effectiveImageUseCustomUrl,
               customBaseUrl: effectiveImageCustomUrl
             },
-            getDefaultImageBaseUrl(imageApiType)
+            imageDefaultUrl
           )
           fetchedImage = resImg.imageModels.length > 0 ? resImg.imageModels : resImg.all
         } catch {
@@ -103,6 +115,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
         }
       }
 
+      if (version !== connectionVersion.current) return
       setTextModels(fetchedText)
       setImageModels(fetchedImage)
       if (!defaultTextModel && fetchedText.length > 0) {
@@ -131,6 +144,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
         })
       })
     } catch (err) {
+      if (version !== connectionVersion.current) return
       setFetchMsg({
         kind: 'err',
         text: t(locale, 'fetchModelsError', {
@@ -138,7 +152,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
         })
       })
     } finally {
-      setFetching(false)
+      if (version === connectionVersion.current) setFetching(false)
     }
   }
 
@@ -185,141 +199,118 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
     }
   }
 
-  const imageDefaultUrl = getDefaultImageBaseUrl(imageApiType)
-  const imageModelPlaceholder =
-    imageApiType === 'volcengine'
-      ? 'doubao-seedream-4-0-250828'
-      : imageApiType === 'bailian'
-        ? 'wan2.6-image / wanx2.1-t2i-turbo'
-        : imageApiType === 'scnet'
-          ? 'Qwen-Image / FLUX.1-dev'
-          : imageApiType === 'gemini'
-            ? 'gemini-2.5-flash-image / gemini-3-pro-image-preview'
-            : 'gpt-image-1 / gpt-image-1.5'
+  const modelHint = locale === 'zh_CN' ? '输入模型 ID' : 'Enter a model ID'
 
   return (
-    <div className="flex-1 w-full overflow-y-auto bg-ag-bg flex flex-col">
-      <div className="w-full max-w-[840px] m-auto px-4 sm:px-8 py-5 animate-ag-fade-up">
+    <div className="ag-settings flex-1 w-full overflow-y-auto bg-ag-bg flex flex-col">
+      <div className="w-full max-w-[760px] m-auto px-5 sm:px-8 py-7 sm:py-10">
         <div className="mb-4">
-          <h2 className="text-[22px] font-medium text-white tracking-tight">
+          <h2 className="text-[24px] sm:text-[28px] font-medium text-ag-text tracking-tight">
             {t(locale, 'wizardTitle')}
           </h2>
         </div>
 
         <div className="divide-y divide-ag-border">
           <div className="py-5 space-y-3">
-            <div className="text-sm font-medium text-ag-text">
+            <div className="text-[16px] font-medium text-ag-text">
               {t(locale, 'textApiSection')}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11.5px] text-ag-secondary mb-1">
+                <label className="block text-[12.5px] text-ag-secondary mb-1.5">
                   {t(locale, 'apiKeyLabel')}
                 </label>
                 <input
                   type="password"
                   value={textKey}
                   onChange={(e) => setTextKey(e.target.value)}
-                  placeholder={t(locale, 'apiKeyPlaceholder')}
+                  aria-label={t(locale, 'apiKeyLabel')}
                   className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
                 />
               </div>
 
               <div className="min-w-0">
-                <span className="block text-[11.5px] text-ag-secondary mb-1">
+                <span className="block text-[12.5px] text-ag-secondary mb-1.5">
                   {t(locale, 'apiTypeLabel')}
                 </span>
                 <MenuSelect
                   label={`${t(locale, 'textApiSection')} · ${t(locale, 'apiTypeLabel')}`}
                   value={textApiType}
-                  onChange={(value) => setTextApiType(value as TextApiType)}
-                  options={[
-                    { value: 'responses', label: t(locale, 'apiTypeResponses') },
-                    { value: 'chat_completions', label: t(locale, 'apiTypeChat') }
-                  ]}
+                  onChange={(value) => handleTextProtocol(value as TextApiType)}
+                  options={protocolOptions(locale, 'text')}
                 />
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2 text-[12px] text-ag-secondary shrink-0">
                 <Globe className="w-3.5 h-3.5 opacity-70" />
                 <span>{t(locale, 'customBaseUrlToggle')}</span>
                 <ToggleSwitch
-                  size="sm"
+                  ariaLabel={t(locale, 'customBaseUrlToggle')}
                   checked={textUseCustomUrl}
                   onChange={setTextUseCustomUrl}
                 />
               </div>
-              {textUseCustomUrl ? (
+              {textUseCustomUrl && (
                 <input
                   type="text"
                   value={textCustomUrl}
                   onChange={(e) => setTextCustomUrl(e.target.value)}
-                  placeholder={t(locale, 'customBaseUrlPlaceholder')}
-                  className="flex-1 min-w-0 px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
+                  aria-label={t(locale, 'customBaseUrlToggle')}
+                  className="flex-1 min-w-[160px] px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
                 />
-              ) : (
-                <span className="text-[11.5px] text-ag-muted truncate">
-                  {t(locale, 'officialEndpointHint')}
-                </span>
               )}
             </div>
           </div>
 
           <div className="py-5 space-y-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
-              <span className="text-sm font-medium text-ag-text">
+              <span className="text-[16px] font-medium text-ag-text">
                 {t(locale, 'imageApiSection')}
               </span>
-              <div
-                onClick={() => handleToggleSameKey(!useSameApiKey)}
-                className="flex items-center gap-2.5 cursor-pointer select-none"
-              >
+              {canShareKey ? (
+                <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                  <span className="text-[12px] text-ag-secondary">{t(locale, 'useTextApiKey')}</span>
+                  <ToggleSwitch
+                    ariaLabel={t(locale, 'useTextApiKey')}
+                    checked={useSameApiKey}
+                    onChange={setShareCredentials}
+                  />
+                </label>
+              ) : (
                 <span className="text-[12px] text-ag-secondary">
-                  {t(locale, 'useTextApiKey')}
+                  {locale === 'zh_CN' ? '不同供应商请分别填写 API 密钥' : 'Use a separate API key for each provider'}
                 </span>
-                <ToggleSwitch
-                  size="sm"
-                  checked={useSameApiKey}
-                  onChange={handleToggleSameKey}
-                />
-              </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {!useSameApiKey && (
                 <div>
-                  <label className="block text-[11.5px] text-ag-secondary mb-1">
+                  <label className="block text-[12.5px] text-ag-secondary mb-1.5">
                     {t(locale, 'apiKeyLabel')}
                   </label>
                   <input
                     type="password"
                     value={imageKey}
                     onChange={(e) => setImageKey(e.target.value)}
-                    placeholder={t(locale, 'apiKeyPlaceholder')}
+                    aria-label={t(locale, 'apiKeyLabel')}
                     className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
                   />
                 </div>
               )}
 
               <div className={`min-w-0 ${useSameApiKey ? 'md:col-span-2' : ''}`}>
-                <span className="block text-[11.5px] text-ag-secondary mb-1">
+                <span className="block text-[12.5px] text-ag-secondary mb-1.5">
                   {t(locale, 'apiTypeLabel')}
                 </span>
                 <MenuSelect
                   label={`${t(locale, 'imageApiSection')} · ${t(locale, 'apiTypeLabel')}`}
                   value={imageApiType}
                   onChange={(value) => setImageApiType(value as ImageApiType)}
-                  options={[
-                    { value: 'images', label: t(locale, 'apiTypeImages') },
-                    { value: 'responses', label: t(locale, 'apiTypeResponsesImage') },
-                    { value: 'volcengine', label: t(locale, 'apiTypeVolcengine') },
-                    { value: 'bailian', label: t(locale, 'apiTypeBailian') },
-                    { value: 'scnet', label: t(locale, 'apiTypeScnet') },
-                    { value: 'gemini', label: t(locale, 'apiTypeGemini') }
-                  ]}
+                  options={protocolOptions(locale, 'image')}
                 />
               </div>
             </div>
@@ -327,36 +318,27 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
             {useSameApiKey ? (
               <div className="flex items-center gap-2 text-[11.5px] text-ag-muted">
                 <Globe className="w-3.5 h-3.5 opacity-60 shrink-0" />
-                <span className="truncate">
-                  {t(locale, 'useTextApiKeySyncedHint')} ·{' '}
-                  {textUseCustomUrl && textCustomUrl.trim()
-                    ? textCustomUrl.trim()
-                    : imageDefaultUrl}
-                </span>
+                <span>{t(locale, 'useTextApiKeySyncedHint')}</span>
               </div>
             ) : (
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <div className="flex items-center gap-2 text-[12px] text-ag-secondary shrink-0">
                   <Globe className="w-3.5 h-3.5 opacity-70" />
                   <span>{t(locale, 'customBaseUrlToggle')}</span>
                   <ToggleSwitch
-                    size="sm"
+                    ariaLabel={t(locale, 'customBaseUrlToggle')}
                     checked={imageUseCustomUrl}
                     onChange={setImageUseCustomUrl}
                   />
                 </div>
-                {imageUseCustomUrl ? (
+                {imageUseCustomUrl && (
                   <input
                     type="text"
                     value={imageCustomUrl}
                     onChange={(e) => setImageCustomUrl(e.target.value)}
-                    placeholder={imageDefaultUrl}
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
+                    aria-label={t(locale, 'customBaseUrlToggle')}
+                    className="flex-1 min-w-[160px] px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
                   />
-                ) : (
-                  <span className="text-[11.5px] text-ag-muted truncate">
-                    {t(locale, 'providerEndpointHint', { url: imageDefaultUrl })}
-                  </span>
                 )}
               </div>
             )}
@@ -364,7 +346,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
 
           <div className="py-5 space-y-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
-              <span className="text-[12.5px] font-medium text-white">
+              <span className="text-[12.5px] font-medium text-ag-text">
                 {t(locale, 'defaultModelsSection')}
               </span>
               <button
@@ -396,7 +378,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="min-w-0">
-                <span className="block text-[11.5px] text-ag-secondary mb-1">
+                <span className="block text-[12.5px] text-ag-secondary mb-1.5">
                   {t(locale, 'defaultTextModel')}
                 </span>
                 {textModels.length > 0 ? (
@@ -413,14 +395,14 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                     aria-label={t(locale, 'defaultTextModel')}
                     value={defaultTextModel}
                     onChange={(e) => setDefaultTextModel(e.target.value)}
-                    placeholder="gpt-5 / gpt-4.1 / gpt-4o"
+                    placeholder={modelHint}
                     className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
                   />
                 )}
               </div>
 
               <div className="min-w-0">
-                <span className="block text-[11.5px] text-ag-secondary mb-1">
+                <span className="block text-[12.5px] text-ag-secondary mb-1.5">
                   {t(locale, 'defaultImageModel')}
                 </span>
                 {imageModels.length > 0 ? (
@@ -437,7 +419,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                     aria-label={t(locale, 'defaultImageModel')}
                     value={defaultImageModel}
                     onChange={(e) => setDefaultImageModel(e.target.value)}
-                    placeholder={imageModelPlaceholder}
+                    placeholder={modelHint}
                     className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
                   />
                 )}
@@ -453,7 +435,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
           </div>
         )}
 
-        <div className="mt-4 flex items-center justify-between pt-3 border-t border-ag-border">
+        <div className="mt-1 flex flex-wrap gap-2 items-center justify-between pt-4 border-t border-ag-border">
           <button
             onClick={onBack}
             className="ag-toolbar-action"
@@ -464,7 +446,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
 
           <button
             onClick={handleSubmit}
-            className="ag-primary-button px-6 py-2 rounded-lg font-medium text-[13px]"
+            className="ag-primary-button min-h-11 px-6 py-2 rounded-full font-medium text-sm"
           >
             {t(locale, 'wizardComplete')}
           </button>

@@ -1,7 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
-  Sparkles,
   Server,
   HardDrive,
   Sliders,
@@ -63,10 +62,11 @@ import {
   OFFICIAL_VOLCENGINE_BASE_URL,
   resolveModelProfile
 } from '@shared/models'
+import { openGraph } from '@shared/workflow-graph'
 import { validateEndpointBaseUrl } from '@shared/security'
 import { buildShellPreviewCommand, getDefaultMcpShell } from '@shared/mcp-utils'
 import { ADOBE_READ_TOOLS, ADOBE_WRITE_TOOLS, OFFICE_READ_TOOLS, OFFICE_WRITE_TOOLS } from '@shared/agent-tools'
-import { BUILTIN_WORKFLOW_TEMPLATES } from '@shared/workflow-engine'
+import { protocolOptions } from './protocolOptions'
 import { t, type TranslationKey } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
@@ -77,8 +77,10 @@ import { VendorIcon } from '../ui/VendorIcon'
 import { NumberInput } from '../ui/NumberInput'
 import { MenuCombo, MenuSelect } from '../ui/MenuSelect'
 import { SecurityAuditPanel } from './SecurityAuditPanel'
+import { GeneralAgentSettings } from './GeneralAgentSettings'
+import './settings.css'
 
-type SettingsTab = 'defaults' | 'providers' | 'workflows' | 'mcp' | 'security' | 'storage' | 'editor'
+type SettingsTab = 'general' | 'providers' | 'extensions' | 'security' | 'storage'
 
 function BuiltInTools({
   title, description, icon: Icon, tools, enabled, onChange, locale
@@ -92,7 +94,7 @@ function BuiltInTools({
   locale: Locale
 }) {
   return (
-    <div className="flex items-start justify-between gap-4 py-4">
+    <div className="ag-builtin-tools flex items-start justify-between gap-4 py-4">
       <div className="min-w-0">
         <h2 className="flex items-center gap-2 text-sm font-medium text-ag-text">
           <Icon className="size-4 shrink-0 text-ag-secondary" aria-hidden="true" />
@@ -135,11 +137,12 @@ const PROVIDER_PRESETS: Array<{
   },
   {
     name: 'Gemini',
-    textApiType: 'chat_completions',
+    textApiType: 'gemini',
     imageApiType: 'gemini',
-    useCustomBaseUrl: true,
+    useCustomBaseUrl: false,
     customBaseUrl: OFFICIAL_GEMINI_BASE_URL,
     defaultModels: [
+      { id: 'gemini-2.5-flash', enabled: true, kind: 'text' },
       { id: 'gemini-2.5-flash-image', enabled: true, kind: 'image' },
       { id: 'gemini-3-pro-image-preview', enabled: true, kind: 'image' },
       { id: 'gemini-3.1-flash-image-preview', enabled: true, kind: 'image' }
@@ -276,9 +279,7 @@ function DefaultModelFields({
               aria-label={modelLabel}
               value={model}
               onChange={(e) => onModelChange(e.target.value)}
-              placeholder={kind === 'text'
-                ? 'gpt-5 / gpt-4.1 / deepseek-reasoner'
-                : 'gpt-image-1.5 / doubao-seedream-4-0 / wan2.6-image'}
+              placeholder={locale === 'zh_CN' ? '输入模型 ID' : 'Enter a model ID'}
               className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text"
             />
           )}
@@ -289,7 +290,7 @@ function DefaultModelFields({
 }
 
 export const SettingsView: React.FC = () => {
-  const settings = useAppStore((s) => s.settings)
+  const settings = useAppStore((s) => s.settings)!
   const pythonStatus = useAppStore((s) => s.pythonStatus)
   const closeSettingsView = useAppStore((s) => s.closeSettingsView)
   const openWorkflowEditor = useAppStore((s) => s.openWorkflowEditor)
@@ -299,12 +300,22 @@ export const SettingsView: React.FC = () => {
   const showToast = useAppStore((s) => s.showToast)
   const isAndroidPhone = useAndroidPhoneLayout()
 
-  const [tab, setTab] = useState<SettingsTab>('defaults')
+  const returningToWorkflow = useAppStore((s) => s.workflowReturnPending)
+  const consumeWorkflowReturn = useAppStore((s) => s.consumeWorkflowReturn)
+  const workflowSection = useRef<HTMLElement>(null)
+  const workflowImport = useRef<HTMLInputElement>(null)
+  const [tab, setTab] = useState<SettingsTab>(returningToWorkflow ? 'extensions' : 'general')
 
   const [isMobileViewport, setIsMobileViewport] = useState(
     () => typeof window !== 'undefined' && window.innerWidth < 768
   )
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false)
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(returningToWorkflow)
+  useLayoutEffect(() => {
+    if (!returningToWorkflow) return
+    workflowSection.current?.scrollIntoView({ block: 'start' })
+    workflowSection.current?.focus({ preventScroll: true })
+    consumeWorkflowReturn()
+  }, [returningToWorkflow, consumeWorkflowReturn])
 
   const [providerNameMenuOpen, setProviderNameMenuOpen] = useState(false)
 
@@ -320,28 +331,44 @@ export const SettingsView: React.FC = () => {
     }
   } | null>(null)
 
-  // Multi-provider & Default Models state
-  const [providers, setProviders] = useState<ProviderConfig[]>([])
-  const [selectedProviderId, setSelectedProviderId] = useState<string>('')
-  const [defaultTextProviderId, setDefaultTextProviderId] = useState<string>('')
-  const [defaultTextModel, setDefaultTextModel] = useState<string>('')
-  const [defaultImageProviderId, setDefaultImageProviderId] = useState<string>('')
-  const [defaultImageModel, setDefaultImageModel] = useState<string>('')
+  // Only local edits overlay saved providers. Other settings writes return a fresh snapshot.
+  const [providerEdits, setProviderEdits] = useState(new Map<string, ProviderConfig | null>())
+  const providers = useMemo(() => {
+    const byId = new Map(settings.providers.map((provider) => [provider.id, provider]))
+    providerEdits.forEach((value, id) => {
+      if (value) byId.set(id, value)
+      else byId.delete(id)
+    })
+    return [...byId.values()]
+  }, [providerEdits, settings.providers])
+  const [chosenProviderId, setSelectedProviderId] = useState('')
+  const selectedProvider = providers.find((p) => p.id === chosenProviderId) ?? providers[0]
+  const selectedProviderId = selectedProvider?.id ?? ''
+  const [defaultTextProviderId, setDefaultTextProviderId] = useState(settings.defaultTextProviderId)
+  const [defaultTextModel, setDefaultTextModel] = useState(settings.defaultTextModel)
+  const [defaultImageProviderId, setDefaultImageProviderId] = useState(settings.defaultImageProviderId)
+  const [defaultImageModel, setDefaultImageModel] = useState(settings.defaultImageModel)
 
   const [newModelId, setNewModelId] = useState<string>('')
   const [newModelKind, setNewModelKind] = useState<ProviderModelEntry['kind']>('text')
-  const [modelProfiles, setModelProfiles] = useState<Record<string, ModelProfile>>({})
+  const [profileEdits, setProfileEdits] = useState<Record<string, ModelProfile>>({})
+  const modelProfiles = useMemo(() => ({ ...settings.modelProfiles, ...profileEdits }), [settings.modelProfiles, profileEdits])
   const [expandedModelId, setExpandedModelId] = useState<string>('')
 
   // Auto-merge PSD & Context Compaction
-  const [autoMergePsdInAutoMode, setAutoMergePsdInAutoMode] = useState(true)
-  const [autoCompactionEnabled, setAutoCompactionEnabled] = useState(true)
-  const [compactionThresholdPercent, setCompactionThresholdPercent] = useState(90)
+  const [autoMergePsdInAutoMode, setAutoMergePsdInAutoMode] = useState(settings.autoMergePsdInAutoMode ?? true)
+  const [autoCompactionEnabled, setAutoCompactionEnabled] = useState(settings.autoCompactionEnabled ?? true)
+  const [compactionThresholdPercent, setCompactionThresholdPercent] = useState(settings.compactionThresholdPercent ?? 90)
 
   // MCP & Adobe Tools
-  const [enableAdobeTools, setEnableAdobeTools] = useState(true)
-  const [enableOfficeTools, setEnableOfficeTools] = useState(false)
-  const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([])
+  const [enableAdobeTools, setEnableAdobeTools] = useState(settings.enableAdobeTools)
+  const [enableOfficeTools, setEnableOfficeTools] = useState(settings.enableOfficeTools === true)
+  const [mcpServers, setMcpServers] = useState<McpServerConfig[]>(() =>
+    settings.mcpServers.map((srv) => ({
+      ...srv,
+      env: srv.env?.length ? srv.env : [{ id: `env_init_${srv.id}`, key: '', value: '' }]
+    }))
+  )
   const [expandedMcpId, setExpandedMcpId] = useState<string>('')
   const [mcpStates, setMcpStates] = useState<Record<string, McpServerRuntimeState>>({})
   const [availableShells, setAvailableShells] = useState<McpTerminalShell[]>([
@@ -352,17 +379,25 @@ export const SettingsView: React.FC = () => {
   const [copiedCmdId, setCopiedCmdId] = useState<string | null>(null)
 
   // Appearance, Tray & Notifications
-  const [localeDraft, setLocaleDraft] = useState<Locale>('zh_CN')
-  const [stabEnabled, setStabEnabled] = useState(true)
-  const [stabStrength, setStabStrength] = useState(55)
-  const [applyStylesDefault, setApplyStylesDefault] = useState(true)
-  const [minimizeToTray, setMinimizeToTray] = useState(true)
-  const [enableSystemNotifications, setEnableSystemNotifications] = useState(true)
+  const [localeDraft, setLocaleDraft] = useState<Locale>()
+  const locale = localeDraft ?? settings.locale
+  const [stabEnabled, setStabEnabled] = useState(settings.stabilizer.enabled)
+  const [stabStrength, setStabStrength] = useState(settings.stabilizer.strength)
+  const [applyStylesDefault, setApplyStylesDefault] = useState(settings.applyPsdStylesByDefault)
+  const [minimizeToTray, setMinimizeToTray] = useState(settings.minimizeToTray ?? true)
+  const [enableSystemNotifications, setEnableSystemNotifications] = useState(settings.enableSystemNotifications ?? true)
 
   const [fetching, setFetching] = useState(false)
   const [fetchInfo, setFetchInfo] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const [checkingHealth, setCheckingHealth] = useState(false)
-  const [taskRouting, setTaskRouting] = useState<TaskRoutingConfig>({})
+  const [taskRouting, setTaskRouting] = useState<TaskRoutingConfig>(() => {
+    const routing = settings.taskRouting || {}
+    return {
+      ...routing,
+      failoverTextList: routing.failoverTextList ?? (routing.failoverText?.model ? [routing.failoverText] : []),
+      failoverImageList: routing.failoverImageList ?? (routing.failoverImage?.model ? [routing.failoverImage] : [])
+    }
+  })
   const [pendingMcpbInspect, setPendingMcpbInspect] = useState<{
     filePath: string
     info: {
@@ -382,67 +417,7 @@ export const SettingsView: React.FC = () => {
   const [migrateMsg, setMigrateMsg] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const credentialsEdited = useRef(new Set<string>())
-  const backAndSaveRef = useRef<() => Promise<void>>(async () => {})
-
   useEffect(() => {
-    if (!settings) return
-    const clonedProviders = structuredClone(settings.providers || []).map((p) => ({
-      ...p,
-      enableTextModels: p.enableTextModels !== false,
-      enableImageModels: p.enableImageModels !== false
-    }))
-    setProviders(clonedProviders)
-    setSelectedProviderId((prev) =>
-      prev && clonedProviders.some((p) => p.id === prev) ? prev : clonedProviders[0]?.id || ''
-    )
-    setDefaultTextProviderId(settings.defaultTextProviderId || clonedProviders[0]?.id || '')
-    setDefaultImageProviderId(settings.defaultImageProviderId || clonedProviders[0]?.id || '')
-    setDefaultTextModel(settings.defaultTextModel || '')
-    setDefaultImageModel(settings.defaultImageModel || '')
-    setModelProfiles(structuredClone(settings.modelProfiles || {}))
-    setAutoMergePsdInAutoMode(settings.autoMergePsdInAutoMode ?? true)
-    setAutoCompactionEnabled(settings.autoCompactionEnabled ?? true)
-    setCompactionThresholdPercent(settings.compactionThresholdPercent ?? 90)
-    setEnableAdobeTools(settings.enableAdobeTools ?? true)
-    setEnableOfficeTools(settings.enableOfficeTools === true)
-
-    setMcpServers(
-      structuredClone(settings.mcpServers || []).map((srv) => ({
-        ...srv,
-        env:
-          srv.env && srv.env.length > 0
-            ? srv.env
-            : [{ id: `env_init_${srv.id}`, key: '', value: '' }]
-      }))
-    )
-    setLocaleDraft(settings.locale)
-    setStabEnabled(settings.stabilizer.enabled)
-    setStabStrength(settings.stabilizer.strength)
-    setApplyStylesDefault(settings.applyPsdStylesByDefault)
-    setMinimizeToTray(settings.minimizeToTray ?? true)
-    setEnableSystemNotifications(settings.enableSystemNotifications ?? true)
-
-    const rawRouting = structuredClone(settings.taskRouting || {})
-    const normTextList =
-      rawRouting.failoverTextList && rawRouting.failoverTextList.length > 0
-        ? rawRouting.failoverTextList
-        : rawRouting.failoverText?.model
-          ? [rawRouting.failoverText]
-          : []
-    const normImgList =
-      rawRouting.failoverImageList && rawRouting.failoverImageList.length > 0
-        ? rawRouting.failoverImageList
-        : rawRouting.failoverImage?.model
-          ? [rawRouting.failoverImage]
-          : []
-    setTaskRouting({
-      ...rawRouting,
-      failoverTextList: normTextList,
-      failoverImageList: normImgList
-    })
-    setFetchInfo(null)
-    setMigrateMsg(null)
-
     void window.aritsia.cache
       ?.getStats()
       .then((c) => {
@@ -465,7 +440,7 @@ export const SettingsView: React.FC = () => {
         if (Array.isArray(shells) && shells.length > 0) setAvailableShells(shells)
       })
       .catch(() => {})
-  }, [settings])
+  }, [])
 
   useEffect(() => {
     const onResize = () => setIsMobileViewport(window.innerWidth < 768)
@@ -474,19 +449,11 @@ export const SettingsView: React.FC = () => {
   }, [])
 
   useAndroidBackHandler(true, () => {
-    if (pendingMcpbInspect) {
-      setPendingMcpbInspect(null)
-      return
-    }
-    if (isMobileViewport && mobileDetailOpen) {
-      setMobileDetailOpen(false)
-      return
-    }
-    void backAndSaveRef.current()
+    if (pendingMcpbInspect) setPendingMcpbInspect(null)
+    else if (isMobileViewport && mobileDetailOpen) void leaveDetail()
+    else void saveAndClose()
   })
 
-  if (!settings) return null
-  const locale = localeDraft || settings.locale
   const isAndroid = window.aritsia.platform === 'android'
   const pathSep = window.aritsia.platform === 'win32' ? '\\' : '/'
   const defaultPlatformShell = getDefaultMcpShell(window.aritsia.platform)
@@ -494,7 +461,6 @@ export const SettingsView: React.FC = () => {
   const textEligibleProviders = providers.filter((p) => p.enableTextModels !== false)
   const imageEligibleProviders = providers.filter((p) => p.enableImageModels !== false)
 
-  const selectedProvider = providers.find((p) => p.id === selectedProviderId) || null
   const defaultTextProvider =
     textEligibleProviders.find((p) => p.id === defaultTextProviderId) ||
     textEligibleProviders[0] ||
@@ -511,9 +477,24 @@ export const SettingsView: React.FC = () => {
     { value: 'both', label: t(locale, 'providerAddModelKindBoth') }
   ]
 
+  // A new connection invalidates outstanding health and discovery responses.
+  const connectionVersion = useRef(0)
+  useLayoutEffect(() => {
+    connectionVersion.current++
+    setFetching(false)
+    setCheckingHealth(false)
+    setFetchInfo(null)
+  }, [selectedProviderId, selectedProvider?.apiKey, selectedProvider?.useCustomBaseUrl,
+    selectedProvider?.customBaseUrl, selectedProvider?.textApiType, selectedProvider?.imageApiType])
+
   const updateSelectedProvider = (updater: (p: ProviderConfig) => ProviderConfig) => {
-    if (!selectedProviderId) return
-    setProviders((prev) => prev.map((p) => (p.id === selectedProviderId ? updater(p) : p)))
+    // A model list can arrive after a save cleared the draft. Merge into the new saved entry.
+    const saved = useAppStore.getState().settings?.providers.find((p) => p.id === selectedProviderId)
+    setProviderEdits((prev) => {
+      const current = prev.has(selectedProviderId) ? prev.get(selectedProviderId) : saved
+      if (!current) return prev
+      return new Map(prev).set(selectedProviderId, updater(current))
+    })
   }
 
   const handleAddProvider = () => {
@@ -530,7 +511,7 @@ export const SettingsView: React.FC = () => {
       enableImageModels: true,
       models: []
     }
-    setProviders((prev) => [...prev, next])
+    setProviderEdits((prev) => new Map(prev).set(id, next))
     setSelectedProviderId(id)
     setExpandedModelId('')
     setFetchInfo(null)
@@ -549,13 +530,8 @@ export const SettingsView: React.FC = () => {
       customBaseUrl: preset.customBaseUrl,
       textApiType: preset.textApiType,
       imageApiType: preset.imageApiType,
-      enableTextModels:
-        preset.imageApiType === 'gemini' ||
-        preset.imageApiType === 'comfyui' ||
-        preset.imageApiType === 'sd_webui'
-          ? false
-          : true,
-      enableImageModels: preset.name === 'Ollama' ? false : true,
+      enableTextModels: preset.imageApiType !== 'comfyui' && preset.imageApiType !== 'sd_webui',
+      enableImageModels: preset.name !== 'Ollama',
       models:
         cur.models.length === 0 && preset.defaultModels
           ? structuredClone(preset.defaultModels)
@@ -565,23 +541,33 @@ export const SettingsView: React.FC = () => {
   }
 
   const handleDeleteProvider = (id: string) => {
-    setProviders((prev) => {
-      const next = prev.filter((p) => p.id !== id)
-      if (selectedProviderId === id) setSelectedProviderId(next[0]?.id || '')
-      if (defaultTextProviderId === id) setDefaultTextProviderId(next[0]?.id || '')
-      if (defaultImageProviderId === id) setDefaultImageProviderId(next[0]?.id || '')
+    setProviderEdits((prev) => new Map(prev).set(id, null))
+    credentialsEdited.current.delete(id)
+    setSelectedProviderId('')
+    setFetchInfo(null)
+    setExpandedModelId('')
+  }
+
+  function includeDetectedProfiles(ids: string[]) {
+    setProfileEdits((edits) => {
+      const current = { ...settings.modelProfiles, ...edits }
+      const detected = autoPopulateModelProfiles(ids, current)
+      const next = { ...edits }
+      for (const id of ids) {
+        if (current[id] !== detected[id]) next[id] = detected[id]
+      }
       return next
     })
   }
 
+  const providerBaseUrl = (prov: ProviderConfig) =>
+    prov.textApiType === 'gemini' ? OFFICIAL_GEMINI_BASE_URL : getDefaultImageBaseUrl(prov.imageApiType)
+
   const handleFetchProviderModels = async (prov: ProviderConfig) => {
+    const version = connectionVersion.current
     setFetching(true)
     setFetchInfo(null)
     try {
-      const fallbackUrl =
-        prov.imageApiType !== 'images' && prov.imageApiType !== 'responses'
-          ? getDefaultImageBaseUrl(prov.imageApiType)
-          : OFFICIAL_OPENAI_BASE_URL
       const res = await window.aritsia.openai.fetchModels(
         {
           apiKey: prov.apiKey.trim(),
@@ -589,8 +575,9 @@ export const SettingsView: React.FC = () => {
           customBaseUrl: prov.customBaseUrl.trim(),
           imageApiType: prov.imageApiType
         },
-        fallbackUrl
+        providerBaseUrl(prov)
       )
+      if (version !== connectionVersion.current) return
       const allIds = Array.from(new Set(res.all)).sort((a, b) => a.localeCompare(b))
       updateSelectedProvider((cur) => {
         const existingMap = new Map(cur.models.map((m) => [m.id, m]))
@@ -606,7 +593,7 @@ export const SettingsView: React.FC = () => {
         return { ...cur, models: Array.from(existingMap.values()) }
       })
       // Best-effort auto-fill 2024+ known text model context lengths (leaves unknown models blank)
-      setModelProfiles((prev) => autoPopulateModelProfiles(allIds, prev))
+      includeDetectedProfiles(allIds)
       const imgCount = allIds.filter((id) => isImageModelId(id)).length
       setFetchInfo({
         kind: 'ok',
@@ -616,6 +603,7 @@ export const SettingsView: React.FC = () => {
         })
       })
     } catch (err) {
+      if (version !== connectionVersion.current) return
       setFetchInfo({
         kind: 'err',
         text: t(locale, 'fetchModelsError', {
@@ -623,7 +611,7 @@ export const SettingsView: React.FC = () => {
         })
       })
     } finally {
-      setFetching(false)
+      if (version === connectionVersion.current) setFetching(false)
     }
   }
 
@@ -638,7 +626,7 @@ export const SettingsView: React.FC = () => {
       }
     })
     if (newModelKind !== 'image') {
-      setModelProfiles((prev) => autoPopulateModelProfiles([id], prev))
+      includeDetectedProfiles([id])
     }
     setNewModelId('')
   }
@@ -647,9 +635,9 @@ export const SettingsView: React.FC = () => {
     modelId: string,
     updater: (prev: ModelProfile) => ModelProfile
   ) => {
-    setModelProfiles((prev) => ({
+    setProfileEdits((prev) => ({
       ...prev,
-      [modelId]: updater(resolveModelProfile(modelId, prev))
+      [modelId]: updater(resolveModelProfile(modelId, { ...settings.modelProfiles, ...prev }))
     }))
   }
 
@@ -657,9 +645,7 @@ export const SettingsView: React.FC = () => {
   const handleSaveModelProfile = async (modelId: string) => {
     const resolved = resolveModelProfile(modelId, modelProfiles)
     const nextProfiles = { ...modelProfiles, [modelId]: resolved }
-    setModelProfiles(nextProfiles)
-    await updateSettings({ modelProfiles: nextProfiles })
-    showToast(t(locale, 'savedToast'))
+    if (await saveDraft(nextProfiles)) showToast(t(locale, 'savedToast'))
   }
 
   // --- MCP helpers ---
@@ -683,13 +669,10 @@ export const SettingsView: React.FC = () => {
 
   const handleCheckProviderHealth = async (prov: ProviderConfig) => {
     if (!window.aritsia.openai.checkProviderHealth) return
+    const version = connectionVersion.current
     setCheckingHealth(true)
     setFetchInfo(null)
     try {
-      const fallbackUrl =
-        prov.imageApiType !== 'images' && prov.imageApiType !== 'responses'
-          ? getDefaultImageBaseUrl(prov.imageApiType)
-          : OFFICIAL_OPENAI_BASE_URL
       const res = await window.aritsia.openai.checkProviderHealth(
         {
           apiKey: prov.apiKey.trim(),
@@ -697,8 +680,9 @@ export const SettingsView: React.FC = () => {
           customBaseUrl: prov.customBaseUrl.trim(),
           imageApiType: prov.imageApiType
         },
-        fallbackUrl
+        providerBaseUrl(prov)
       )
+      if (version !== connectionVersion.current) return
 
       const statusCode = res.httpStatus ?? (res.ok ? 200 : 0)
       const latency = res.latencyMs ?? 0
@@ -712,6 +696,7 @@ export const SettingsView: React.FC = () => {
         text: formatted
       })
     } catch (err) {
+      if (version !== connectionVersion.current) return
       const errMsg = err instanceof Error ? err.message : String(err)
       setFetchInfo({
         kind: 'err',
@@ -721,7 +706,7 @@ export const SettingsView: React.FC = () => {
             : `Test failed! Return code 0, latency 0 ms: ${errMsg}`
       })
     } finally {
-      setCheckingHealth(false)
+      if (version === connectionVersion.current) setCheckingHealth(false)
     }
   }
 
@@ -817,9 +802,8 @@ export const SettingsView: React.FC = () => {
     }
   }
 
-  // Auto-save when clicking top-left Back button (no separate Save Settings button in top bar)
-  const handleBackAndAutoSave = async () => {
-    if (saving) return
+  const saveDraft = async (profiles = modelProfiles) => {
+    if (saving) return false
     setSaving(true)
     try {
       const allEnabledText = Array.from(
@@ -846,7 +830,7 @@ export const SettingsView: React.FC = () => {
       }
 
       await updateSettings({
-        locale: localeDraft,
+        locale,
         providers: providers.map((p, idx) => ({
           ...p,
           name: p.name.trim() || `Provider ${idx + 1}`
@@ -857,7 +841,7 @@ export const SettingsView: React.FC = () => {
         defaultImageModel: defaultImageModel.trim(),
         cachedTextModels: allEnabledText,
         cachedImageModels: allEnabledImg,
-        modelProfiles,
+        modelProfiles: profiles,
         autoMergePsdInAutoMode,
         autoCompactionEnabled,
         compactionThresholdPercent: Math.max(30, Math.min(99, compactionThresholdPercent || 90)),
@@ -871,15 +855,33 @@ export const SettingsView: React.FC = () => {
         taskRouting: nextTaskRouting
       }, { verifySecrets: providers.some((provider) =>
         credentialsEdited.current.has(provider.id) && provider.apiKey.trim().length > 0) })
+      setProviderEdits((current) => current === providerEdits ? new Map() : current)
+      setProfileEdits((current) => current === profileEdits ? {} : current)
       credentialsEdited.current.clear()
-      closeSettingsView()
+      return true
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err))
+      return false
     } finally {
       setSaving(false)
     }
   }
-  backAndSaveRef.current = handleBackAndAutoSave
+
+  const saveAndClose = async () => {
+    if (await saveDraft()) closeSettingsView()
+  }
+
+  const leaveDetail = async (next?: SettingsTab) => {
+    if (tab === next) return
+    const providerDirty = providerEdits.size || Object.keys(profileEdits).length
+    if (tab === 'providers' && providerDirty && !(await saveDraft())) return
+    if (next) setTab(next)
+    else setMobileDetailOpen(false)
+  }
+
+  const editWorkflow = async (id: string | null) => {
+    if (await saveDraft()) openWorkflowEditor(id)
+  }
 
   const handleClearCache = async (includeBackups: boolean) => {
     const res = await window.aritsia.cache?.clear(includeBackups)
@@ -896,10 +898,6 @@ export const SettingsView: React.FC = () => {
 
   // Workflows tab helpers (Item #6)
   const customWorkflows = settings.workflowTemplates || []
-  const allWorkflows: WorkflowTemplate[] = [
-    ...customWorkflows,
-    ...BUILTIN_WORKFLOW_TEMPLATES.filter((b) => !customWorkflows.some((c) => c.id === b.id))
-  ]
 
   const handleDeleteWorkflow = async (id: string) => {
     const next = customWorkflows.filter((w) => w.id !== id)
@@ -908,7 +906,7 @@ export const SettingsView: React.FC = () => {
   }
 
   const handleExportAllWorkflows = () => {
-    const blob = new Blob([JSON.stringify(allWorkflows, null, 2)], { type: 'application/json' })
+    const blob = new Blob([JSON.stringify(customWorkflows, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -931,7 +929,7 @@ export const SettingsView: React.FC = () => {
         ) as WorkflowTemplate[]
         if (valid.length === 0) throw new Error('Invalid workflow JSON')
         const imported = valid.map((item) => ({
-          ...item,
+          ...openGraph(item),
           id: `wf_imp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           updatedAt: Date.now()
         }))
@@ -995,22 +993,29 @@ export const SettingsView: React.FC = () => {
     })
   }
 
-  const allTabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
-    { id: 'defaults', label: t(locale, 'settingsTabApi'), icon: <Sparkles className="w-4 h-4" /> },
-    { id: 'providers', label: t(locale, 'settingsTabModels'), icon: <Server className="w-4 h-4" /> },
+  const allTabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode; detail: string }> = [
     {
-      id: 'workflows',
-      label: locale === 'zh_CN' ? '工作流' : 'Workflows',
-      icon: <Workflow className="w-4 h-4" />
+      id: 'general', label: t(locale, 'settingsTabApi'), icon: <Sliders className="size-4" />,
+      detail: locale === 'zh_CN' ? '模型、界面、绘制与智能体行为' : 'Models, appearance, drawing and agent behavior'
     },
-    { id: 'mcp', label: t(locale, 'settingsTabMcp'), icon: <Plug className="w-4 h-4" /> },
     {
-      id: 'security',
-      label: locale === 'zh_CN' ? '智能体设置' : 'Agent Settings',
-      icon: <ShieldCheck className="w-4 h-4" />
+      id: 'providers', label: t(locale, 'settingsTabModels'), icon: <Server className="size-4" />,
+      detail: locale === 'zh_CN' ? 'API 密钥、协议与可用模型' : 'API keys, protocols and available models'
     },
-    { id: 'storage', label: t(locale, 'settingsTabStorage'), icon: <HardDrive className="w-4 h-4" /> },
-    { id: 'editor', label: t(locale, 'settingsTabEditor'), icon: <Sliders className="w-4 h-4" /> }
+    {
+      id: 'extensions', label: t(locale, 'settingsTabMcp'), icon: <Plug className="size-4" />,
+      detail: isAndroid
+        ? locale === 'zh_CN' ? '办公自动化与工作流' : 'Office automation and workflows'
+        : locale === 'zh_CN' ? '自动化工具、工作流与 MCP' : 'Automation, workflows and MCP'
+    },
+    {
+      id: 'security', label: t(locale, 'settingsTabSecurity'), icon: <ShieldCheck className="size-4" />,
+      detail: locale === 'zh_CN' ? '密钥保护、配置迁移与审计日志' : 'Key protection, migration and audit logs'
+    },
+    {
+      id: 'storage', label: t(locale, 'settingsTabStorage'), icon: <HardDrive className="size-4" />,
+      detail: locale === 'zh_CN' ? '存储位置、缓存与备份' : 'Storage, cache and backups'
+    }
   ]
   const tabs = isAndroid ? allTabs.filter((tb) => tb.id !== 'storage') : allTabs
 
@@ -1018,11 +1023,11 @@ export const SettingsView: React.FC = () => {
 
   if (isMobileViewport && !mobileDetailOpen) {
     return (
-      <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-ag-bg animate-ag-fade-up">
+      <div className="ag-settings flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-ag-bg" inert={saving} aria-busy={saving}>
         <div className="px-3 py-2 border-b border-ag-border bg-ag-bg flex items-center gap-2 shrink-0 select-none">
           <button
             type="button"
-            onClick={handleBackAndAutoSave}
+            onClick={() => void saveAndClose()}
             disabled={saving}
             className="ag-toolbar-action"
           >
@@ -1043,10 +1048,13 @@ export const SettingsView: React.FC = () => {
               }}
               className="w-full py-3.5 px-2 flex items-center justify-between gap-3 text-left active:bg-ag-active transition"
             >
-              <div className="flex items-center gap-3 text-ag-text text-[14.5px]">
-                <span className="text-ag-secondary">{tb.icon}</span>
-                <span>{tb.label}</span>
-              </div>
+              <span className="flex items-center gap-3 text-ag-text">
+                <span className="shrink-0 text-ag-accent">{tb.icon}</span>
+                <span>
+                  <span className="block font-medium text-[15px]">{tb.label}</span>
+                  <span className="block mt-1 text-[12.5px] text-ag-secondary">{tb.detail}</span>
+                </span>
+              </span>
               <ChevronRight className="w-4 h-4 text-ag-muted shrink-0" />
             </button>
           ))}
@@ -1056,30 +1064,29 @@ export const SettingsView: React.FC = () => {
   }
 
   return (
-    /* Flat shell matching main interface: left sidebar on tablet/desktop, dedicated detail header on mobile */
-    <div className="flex-1 flex flex-col md:flex-row min-w-0 min-h-0 overflow-hidden bg-ag-sidebar animate-ag-fade-up">
+    <div className="ag-settings flex-1 flex flex-col md:flex-row min-w-0 min-h-0 overflow-hidden bg-ag-sidebar" inert={saving} aria-busy={saving}>
       {isMobileViewport && (
         <div className="px-3 py-2 border-b border-ag-border bg-ag-bg flex items-center gap-2 shrink-0 select-none">
           <button
             type="button"
-            onClick={() => setMobileDetailOpen(false)}
+            onClick={() => void leaveDetail()}
             className="ag-toolbar-action"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>{t(locale, 'settingsTitle')}</span>
+            <span className="sr-only">{t(locale, 'settingsTitle')}</span>
           </button>
-          <span className="text-[14.5px] font-medium text-ag-text truncate">
+          <span className="text-[16px] font-medium text-ag-text truncate">
             {activeTabMeta.label}
           </span>
         </div>
       )}
 
       {/* Left Flat Navigation Sidebar (Desktop & Tablet >= 768px) */}
-      <aside className="hidden md:flex w-[232px] shrink-0 flex-col bg-ag-sidebar px-3 pt-2 pb-3 select-none">
+      <aside className="hidden md:flex w-[215px] lg:w-[248px] shrink-0 flex-col bg-ag-sidebar px-3 pt-3 pb-3 select-none">
         <div className="flex items-center gap-2 px-1 pb-4">
           <button
             type="button"
-            onClick={handleBackAndAutoSave}
+            onClick={() => void saveAndClose()}
             disabled={saving}
             className="ag-toolbar-action"
           >
@@ -1096,13 +1103,9 @@ export const SettingsView: React.FC = () => {
             <button
               key={tb.id}
               type="button"
-              onClick={() => setTab(tb.id)}
+              onClick={() => void leaveDetail(tb.id)}
               aria-current={tab === tb.id ? 'page' : undefined}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] transition ${
-                tab === tb.id
-                  ? 'bg-ag-active text-ag-text font-medium'
-                  : 'text-ag-secondary hover:text-ag-text hover:bg-ag-hover'
-              }`}
+              className="ag-settings-tab"
             >
               {tb.icon}
               <span>{tb.label}</span>
@@ -1112,14 +1115,71 @@ export const SettingsView: React.FC = () => {
       </aside>
 
       <main key={tab} className="flex-1 min-w-0 min-h-0 bg-ag-bg md:border-l border-ag-border overflow-y-auto">
-          <div className="max-w-[840px] w-full mx-auto px-4 md:px-8 py-5 md:py-8 space-y-6 md:space-y-8 [overflow-wrap:anywhere]">
+          <div className="ag-settings-content max-w-[880px] w-full mx-auto px-5 md:px-7 lg:px-10 py-5 md:py-8 [overflow-wrap:anywhere]">
             {!isMobileViewport && (
-              <h1 className="text-[22px] font-semibold tracking-tight text-ag-text">
+              <h1 className="text-[26px] font-medium tracking-tight text-ag-text">
                 {activeTabMeta.label}
               </h1>
             )}
-            {tab === 'defaults' && (
+            {tab === 'general' && (
               <>
+                <section className="flex flex-wrap items-center gap-3 justify-between">
+                  <h2 className="text-[14px] font-medium text-ag-text">{t(locale, 'languageLabel')}</h2>
+                  <div className="w-[170px] max-w-full">
+                    <MenuSelect
+                      label={t(locale, 'languageLabel')}
+                      value={locale}
+                      onChange={(value) => setLocaleDraft(value as Locale)}
+                      options={[
+                        { value: 'zh_CN', label: '简体中文' },
+                        { value: 'en_US', label: 'English' }
+                      ]}
+                    />
+                  </div>
+                </section>
+
+                <section className="space-y-4">
+                  <h2>{locale === 'zh_CN' ? '绘制与图层' : 'Drawing and layers'}</h2>
+                  <div className="flex items-center justify-between gap-3 text-[13.5px] text-ag-text">
+                    <span>{t(locale, 'selStabilizer')}</span>
+                    <ToggleSwitch ariaLabel={t(locale, 'selStabilizer')} checked={stabEnabled} onChange={setStabEnabled} />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[12px] text-ag-secondary mb-1.5">
+                      <span>{t(locale, 'selStabilizerStrength')}</span>
+                      <span>{stabStrength}%</span>
+                    </div>
+                    <RangeSlider
+                      min={5}
+                      max={95}
+                      value={stabStrength}
+                      onChange={setStabStrength}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 text-[13.5px] text-ag-text">
+                    <span>{t(locale, 'psdApplyStyles')}</span>
+                    <ToggleSwitch ariaLabel={t(locale, 'psdApplyStyles')} checked={applyStylesDefault} onChange={setApplyStylesDefault} />
+                  </div>
+                </section>
+
+                <section className="space-y-4">
+                  <h2>{locale === 'zh_CN' ? '应用行为' : 'App behavior'}</h2>
+                  {!isAndroid && (
+                    <div className="flex items-center justify-between gap-3 text-[13.5px] text-ag-text">
+                      <span>{t(locale, 'minimizeToTrayLabel')}</span>
+                      <ToggleSwitch ariaLabel={t(locale, 'minimizeToTrayLabel')} checked={minimizeToTray} onChange={setMinimizeToTray} />
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-3 text-[13.5px] text-ag-text">
+                    <span>{t(locale, 'enableNotificationsLabel')}</span>
+                    <ToggleSwitch
+                      ariaLabel={t(locale, 'enableNotificationsLabel')} checked={enableSystemNotifications}
+                      onChange={setEnableSystemNotifications}
+                    />
+                  </div>
+                </section>
+
                 <DefaultModelFields
                   kind="text"
                   locale={locale}
@@ -1139,17 +1199,18 @@ export const SettingsView: React.FC = () => {
                   onModelChange={setDefaultImageModel}
                 />
 
-                <section className="space-y-6">
+                <section className="space-y-5">
+                  <h2>{locale === 'zh_CN' ? '会话自动化' : 'Chat automation'}</h2>
                   {!isAndroid && (
                     <div className="flex items-center justify-between gap-4">
                       <div className="space-y-1">
-                        <div className="text-[13.5px] font-medium text-white">
+                        <div className="text-[13.5px] font-medium text-ag-text">
                           {t(locale, 'autoMergePsdToggle')}
                         </div>
                         <p className="text-[12px] text-ag-muted">{t(locale, 'autoMergePsdDesc')}</p>
                       </div>
                       <ToggleSwitch
-                        checked={autoMergePsdInAutoMode}
+                        ariaLabel={t(locale, 'autoMergePsdToggle')} checked={autoMergePsdInAutoMode}
                         onChange={setAutoMergePsdInAutoMode}
                       />
                     </div>
@@ -1157,11 +1218,11 @@ export const SettingsView: React.FC = () => {
 
                   <div className="space-y-3 pt-2">
                     <div className="flex items-center justify-between gap-4">
-                      <span className="text-[13.5px] font-medium text-white">
+                      <span className="text-[13.5px] font-medium text-ag-text">
                         {t(locale, 'autoCompactionToggle')}
                       </span>
                       <ToggleSwitch
-                        checked={autoCompactionEnabled}
+                        ariaLabel={t(locale, 'autoCompactionToggle')} checked={autoCompactionEnabled}
                         onChange={setAutoCompactionEnabled}
                       />
                     </div>
@@ -1185,7 +1246,7 @@ export const SettingsView: React.FC = () => {
                 </section>
 
                 <section className="space-y-5">
-                  <h2 className="text-[14px] font-medium text-white">
+                  <h2 className="text-[14px] font-medium text-ag-text">
                     {locale === 'zh_CN' ? '故障转移设置' : 'Failover Settings'}
                   </h2>
 
@@ -1283,6 +1344,7 @@ export const SettingsView: React.FC = () => {
                     )
                   })}
                 </section>
+                <GeneralAgentSettings locale={locale} enableOfficeTools={enableOfficeTools} />
               </>
             )}
 
@@ -1294,14 +1356,21 @@ export const SettingsView: React.FC = () => {
                       {locale === 'zh_CN' ? '供应商' : 'Providers'}
                       <span className="ml-2 text-[12px] tabular-nums text-ag-secondary">{providers.length}</span>
                     </h2>
-                    <button
-                      type="button"
-                      onClick={handleAddProvider}
-                      className="ag-toolbar-action"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{t(locale, 'addProviderBtn')}</span>
-                    </button>
+                    <div className="flex flex-wrap gap-1">
+                      <button type="button" onClick={handleAddProvider} className="ag-toolbar-action">
+                        <Plus className="size-4" aria-hidden />
+                        <span>{t(locale, 'addProviderBtn')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => { if (await saveDraft()) showToast(t(locale, 'savedToast')) }}
+                        disabled={saving || !providers.length}
+                        className="ag-toolbar-action ag-settings-highlight"
+                      >
+                        <Save className="size-4" aria-hidden />
+                        <span>{locale === 'zh_CN' ? '保存' : 'Save'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -1362,8 +1431,9 @@ export const SettingsView: React.FC = () => {
                             type="password"
                             value={selectedProvider.apiKey}
                             onChange={(e) => {
+                              const apiKey = e.target.value
                               credentialsEdited.current.add(selectedProvider.id)
-                              updateSelectedProvider((p) => ({ ...p, apiKey: e.target.value }))
+                              updateSelectedProvider((p) => ({ ...p, apiKey }))
                             }}
                             placeholder={t(locale, 'apiKeyPlaceholder')}
                             className="w-full px-3 py-1.5 rounded-lg bg-ag-surface border border-ag-borderStrong text-[13px] text-ag-text"
@@ -1394,10 +1464,7 @@ export const SettingsView: React.FC = () => {
                               onChange={(value) =>
                                 updateSelectedProvider((p) => ({ ...p, textApiType: value as TextApiType }))
                               }
-                              options={[
-                                { value: 'responses', label: t(locale, 'apiTypeResponses') },
-                                { value: 'chat_completions', label: t(locale, 'apiTypeChat') }
-                              ]}
+                              options={protocolOptions(locale, 'text')}
                             />
                           )}
                         </div>
@@ -1424,16 +1491,7 @@ export const SettingsView: React.FC = () => {
                               onChange={(value) =>
                                 updateSelectedProvider((p) => ({ ...p, imageApiType: value as ImageApiType }))
                               }
-                              options={[
-                                { value: 'images', label: t(locale, 'apiTypeImages') },
-                                { value: 'responses', label: t(locale, 'apiTypeResponsesImage') },
-                                { value: 'volcengine', label: t(locale, 'apiTypeVolcengine') },
-                                { value: 'bailian', label: t(locale, 'apiTypeBailian') },
-                                { value: 'scnet', label: t(locale, 'apiTypeScnet') },
-                                { value: 'gemini', label: t(locale, 'apiTypeGemini') },
-                                { value: 'comfyui', label: locale === 'zh_CN' ? 'ComfyUI (本地)' : 'ComfyUI (local)' },
-                                { value: 'sd_webui', label: locale === 'zh_CN' ? 'SD WebUI (本地)' : 'SD WebUI (local)' }
-                              ]}
+                              options={protocolOptions(locale, 'image', true)}
                             />
                           )}
                         </div>
@@ -1447,6 +1505,7 @@ export const SettingsView: React.FC = () => {
                           </div>
                           <ToggleSwitch
                             size="sm"
+                            ariaLabel={t(locale, 'customBaseUrlToggle')}
                             checked={selectedProvider.useCustomBaseUrl}
                             onChange={(val) =>
                               updateSelectedProvider((p) => ({ ...p, useCustomBaseUrl: val }))
@@ -1458,20 +1517,18 @@ export const SettingsView: React.FC = () => {
                             <input
                               type="text"
                               value={selectedProvider.customBaseUrl}
-                              onChange={(e) =>
-                                updateSelectedProvider((p) => ({
-                                  ...p,
-                                  customBaseUrl: e.target.value
-                                }))
-                              }
-                              placeholder={t(locale, 'customBaseUrlPlaceholder')}
-                              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
+                              aria-label={t(locale, 'customBaseUrlToggle')}
+                              onChange={(e) => {
+                                const customBaseUrl = e.target.value
+                                updateSelectedProvider((p) => ({ ...p, customBaseUrl }))
+                              }}
+                              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-ag-text"
                             />
                             {selectedProvider.customBaseUrl.trim() && (() => {
                               const check = validateEndpointBaseUrl(selectedProvider.customBaseUrl.trim())
                               if (!check.ok) {
                                 return (
-                                  <div className="text-[11.5px] text-rose-300 flex items-center gap-1.5">
+                                  <div className="text-[11.5px] text-ag-danger flex items-center gap-1.5">
                                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                                     <span>{check.error}</span>
                                   </div>
@@ -1479,7 +1536,7 @@ export const SettingsView: React.FC = () => {
                               }
                               if (check.isLocalLoopback) {
                                 return (
-                                  <div className="text-[11px] text-emerald-300/90">
+                                  <div className="text-[11px] text-ag-success">
                                     {locale === 'zh_CN'
                                       ? '本地回环地址（允许 HTTP 离线直连，数据不出本机）'
                                       : 'Local loopback endpoint (offline HTTP permitted, zero cloud upload)'}
@@ -1487,7 +1544,7 @@ export const SettingsView: React.FC = () => {
                                 )
                               }
                               return (
-                                <div className="text-[11px] text-amber-200/80">
+                                <div className="text-[11px] text-ag-warn">
                                   {locale === 'zh_CN'
                                     ? '自定义端点不由Aritsia负责，请确保仅填写您信任的服务商链接'
                                     : 'Custom endpoints are not maintained by Aritsia. Make sure you only enter URLs from providers you trust.'}
@@ -1536,8 +1593,8 @@ export const SettingsView: React.FC = () => {
                         <div
                           className={`text-[12px] px-3 py-1.5 rounded-lg border ${
                             fetchInfo.kind === 'ok'
-                              ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
-                              : 'bg-red-500/10 border-red-500/25 text-red-300'
+                              ? 'bg-ag-success/10 dark:bg-ag-hover border-ag-success/25 text-ag-success'
+                              : 'bg-ag-danger/10 dark:bg-ag-hover border-ag-danger/25 text-ag-danger'
                           }`}
                         >
                           {fetchInfo.text}
@@ -1707,8 +1764,8 @@ export const SettingsView: React.FC = () => {
                                               }
                                               className={`px-2 py-0.5 rounded text-[11px] transition ${
                                                 profile.contextLength === preset.value
-                                                  ? 'bg-white text-[#09090b] font-medium'
-                                                  : 'bg-white/[0.06] hover:bg-white/[0.12] text-ag-secondary hover:text-white'
+                                                  ? 'bg-ag-active text-ag-accent font-medium'
+                                                  : 'bg-ag-surface hover:bg-ag-hover text-ag-secondary hover:text-ag-text'
                                               }`}
                                             >
                                               {preset.label}
@@ -1746,8 +1803,8 @@ export const SettingsView: React.FC = () => {
                                               }
                                               className={`px-2 py-0.5 rounded text-[11px] transition ${
                                                 profile.maxOutputTokens === preset.value
-                                                  ? 'bg-white text-[#09090b] font-medium'
-                                                  : 'bg-white/[0.06] hover:bg-white/[0.12] text-ag-secondary hover:text-white'
+                                                  ? 'bg-ag-active text-ag-accent font-medium'
+                                                  : 'bg-ag-surface hover:bg-ag-hover text-ag-secondary hover:text-ag-text'
                                               }`}
                                             >
                                               {preset.label}
@@ -1757,7 +1814,7 @@ export const SettingsView: React.FC = () => {
                                       </div>
                                     </div>
 
-                                    <div className="pt-3 border-t border-white/[0.07] space-y-3">
+                                    <div className="pt-3 border-t border-ag-border space-y-3">
                                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                                         <div>
                                           <label className="block text-[11px] text-ag-muted mb-1">
@@ -1776,7 +1833,7 @@ export const SettingsView: React.FC = () => {
                                               }))
                                             }}
                                             placeholder="0.00"
-                                            className="w-full px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                                            className="w-full px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
                                           />
                                         </div>
                                         <div>
@@ -1796,7 +1853,7 @@ export const SettingsView: React.FC = () => {
                                               }))
                                             }}
                                             placeholder="0.00"
-                                            className="w-full px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                                            className="w-full px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
                                           />
                                         </div>
                                         <div>
@@ -1815,13 +1872,13 @@ export const SettingsView: React.FC = () => {
                                               }))
                                             }}
                                             placeholder="Unlimited"
-                                            className="w-full px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                                            className="w-full px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
                                           />
                                         </div>
                                       </div>
 
                                       <div className="flex items-center justify-between">
-                                        <span className="text-[12.5px] text-white">
+                                        <span className="text-[12.5px] text-ag-text">
                                           {t(locale, 'supportsReasoningLabel')}
                                         </span>
                                         <ToggleSwitch
@@ -1857,7 +1914,7 @@ export const SettingsView: React.FC = () => {
                                                   ]
                                                 }))
                                               }
-                                              className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1 transition"
+                                              className="ag-toolbar-action"
                                             >
                                               <Plus className="w-3 h-3" />
                                               <span>{t(locale, 'reasoningTierAdd')}</span>
@@ -1883,7 +1940,7 @@ export const SettingsView: React.FC = () => {
                                                       return { ...p, reasoningLevels: next }
                                                     })
                                                   }
-                                                  className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white"
+                                                  className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
                                                 />
                                                 <input
                                                   type="text"
@@ -1898,7 +1955,7 @@ export const SettingsView: React.FC = () => {
                                                       return { ...p, reasoningLevels: next }
                                                     })
                                                   }
-                                                  className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono"
+                                                  className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text font-mono"
                                                 />
                                                 <button
                                                   type="button"
@@ -1911,7 +1968,7 @@ export const SettingsView: React.FC = () => {
                                                       )
                                                     }))
                                                   }
-                                                  className="col-span-1 p-1.5 rounded-lg text-ag-muted hover:text-red-400 hover:bg-white/[0.06] disabled:opacity-25 flex justify-center"
+                                                  className="col-span-1 p-1.5 rounded-lg text-ag-muted hover:text-ag-danger hover:bg-ag-hover disabled:opacity-25 flex justify-center"
                                                 >
                                                   <Trash2 className="w-3.5 h-3.5" />
                                                 </button>
@@ -1926,7 +1983,7 @@ export const SettingsView: React.FC = () => {
                                       <button
                                         type="button"
                                         onClick={() => void handleSaveModelProfile(entry.id)}
-                                        className="px-3.5 py-1.5 rounded-lg bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1.5 transition"
+                                        className="px-3.5 py-1.5 rounded-lg ag-primary-button font-medium text-[13px] flex items-center gap-1.5 transition"
                                       >
                                         <Save className="w-3.5 h-3.5" />
                                         <span>{t(locale, 'saveBtn')}</span>
@@ -1945,114 +2002,7 @@ export const SettingsView: React.FC = () => {
               </>
             )}
 
-            {tab === 'workflows' && (
-              <section className="space-y-5">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div>
-                    <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
-                      <Workflow className="w-4 h-4 text-ag-accent" />
-                      <span>{locale === 'zh_CN' ? '工作流管理' : 'Workflow Management'}</span>
-                    </h2>
-                    <p className="text-[12px] text-ag-muted mt-1">
-                      {locale === 'zh_CN'
-                        ? '使用全屏节点编辑器编排步骤、提示词注入、次数循环、跳转与逻辑门条件。'
-                        : 'Build linear, looping, branching, and logic-gated workflows in the fullscreen node editor.'}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={handleExportAllWorkflows}
-                      className="px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[12px] text-ag-text flex items-center gap-1.5"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{locale === 'zh_CN' ? '导出 JSON' : 'Export JSON'}</span>
-                    </button>
-                    <label className="px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[12px] text-ag-text flex items-center gap-1.5 cursor-pointer">
-                      <Download className="w-3.5 h-3.5" />
-                      <span>{locale === 'zh_CN' ? '导入 JSON' : 'Import JSON'}</span>
-                      <input
-                        type="file"
-                        accept=".json"
-                        onChange={handleImportWorkflowsJson}
-                        className="hidden"
-                      />
-                    </label>
-                    {!isAndroidPhone && (
-                      <button
-                        type="button"
-                        onClick={() => openWorkflowEditor(null)}
-                        className="px-3.5 py-1.5 rounded-lg bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1.5"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>{locale === 'zh_CN' ? '新建工作流' : 'New Workflow'}</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="divide-y divide-white/[0.06]">
-                  {allWorkflows.map((wf) => {
-                    const isCustom = customWorkflows.some((c) => c.id === wf.id)
-                    const modeName = t(locale, `mode_${wf.controlMode}_name` as TranslationKey)
-                    const nodeCount = wf.nodes?.length || wf.steps.length
-                    return (
-                      <div
-                        key={wf.id}
-                        className="py-3.5 flex items-start justify-between gap-3 flex-wrap sm:flex-nowrap"
-                      >
-                        <div className="min-w-0 space-y-1.5">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-[13.5px] font-medium text-white">{wf.name}</span>
-                            <span className="px-2 py-0.5 rounded bg-ag-accent/15 text-[11px] text-ag-accent">
-                              {locale === 'zh_CN' ? `模式：${modeName}` : `Mode: ${modeName}`}
-                            </span>
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.06] text-[10.5px] text-ag-secondary">
-                              <GitBranch className="w-3 h-3" />
-                              <span>
-                                {locale === 'zh_CN' ? `${nodeCount} 节点` : `${nodeCount} nodes`}
-                              </span>
-                            </span>
-                            {!isCustom && (
-                              <span className="px-1.5 py-0.5 rounded bg-white/[0.04] text-[10.5px] text-ag-muted">
-                                {locale === 'zh_CN' ? '内置' : 'Built-in'}
-                              </span>
-                            )}
-                          </div>
-                          {wf.description && (
-                            <div className="text-[12px] text-ag-secondary">{wf.description}</div>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {!isAndroidPhone && (
-                            <button
-                              type="button"
-                              onClick={() => openWorkflowEditor(wf.id)}
-                              className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[12px] text-white flex items-center gap-1.5 transition"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                              <span>{locale === 'zh_CN' ? '节点编辑' : 'Edit Nodes'}</span>
-                            </button>
-                          )}
-                          {isCustom && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteWorkflow(wf.id)}
-                              className="p-1.5 rounded-lg text-ag-muted hover:text-red-400 hover:bg-red-500/10 transition"
-                              title={t(locale, 'delete')}
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </section>
-            )}
-
-            {tab === 'mcp' && (
+            {tab === 'extensions' && (
               <>
                 <section className="divide-y divide-ag-border">
                   <BuiltInTools
@@ -2077,16 +2027,106 @@ export const SettingsView: React.FC = () => {
                   )}
                 </section>
 
+                <section
+                  ref={workflowSection}
+                  tabIndex={-1}
+                  className="space-y-4 scroll-mt-6 outline-none"
+                  aria-labelledby="settings-workflows-title"
+                >
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <h2 id="settings-workflows-title" className="inline-flex items-center gap-2">
+                      <Workflow className="size-4 text-ag-secondary" aria-hidden />
+                      {locale === 'zh_CN' ? '工作流管理' : 'Workflow management'}
+                    </h2>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <button
+                        type="button"
+                        className="ag-toolbar-action"
+                        onClick={() => workflowImport.current!.click()}
+                      >
+                        <Upload className="size-4" aria-hidden />
+                        {locale === 'zh_CN' ? '导入 JSON' : 'Import JSON'}
+                      </button>
+                      <input ref={workflowImport} type="file" accept=".json" onChange={handleImportWorkflowsJson} hidden />
+                      <button
+                        type="button"
+                        onClick={handleExportAllWorkflows}
+                        disabled={!customWorkflows.length}
+                        className="ag-toolbar-action"
+                      >
+                        <Download className="size-4" aria-hidden />
+                        {locale === 'zh_CN' ? '导出 JSON' : 'Export JSON'}
+                      </button>
+                      {!isAndroidPhone && (
+                        <button
+                          type="button"
+                          onClick={() => void editWorkflow(null)}
+                          className="ag-toolbar-action ag-settings-highlight"
+                        >
+                          <Plus className="size-4" aria-hidden />
+                          {locale === 'zh_CN' ? '新建工作流' : 'New Workflow'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {!customWorkflows.length && (
+                    <p className="text-[13px] text-ag-secondary">
+                      {isAndroidPhone
+                        ? locale === 'zh_CN' ? '导入工作流，即可在会话中使用。' : 'Import a workflow to use it in chat.'
+                        : locale === 'zh_CN' ? '新建或导入工作流，即可在会话中使用。' : 'Create or import a workflow to use it in chat.'}
+                    </p>
+                  )}
+                  <div className="divide-y divide-ag-border">
+                    {customWorkflows.map((wf) => {
+                      const modeName = t(locale, `mode_${wf.controlMode}_name` as TranslationKey)
+                      const nodeCount = wf.nodes?.length ?? wf.steps.length
+                      return (
+                        <div key={wf.id} className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 py-3">
+                          <div className="min-w-0 space-y-1">
+                            <h3 className="text-sm font-medium text-ag-text">{wf.name}</h3>
+                            <div className="flex items-center gap-1.5 text-xs text-ag-secondary">
+                              <GitBranch className="size-3.5" aria-hidden />
+                              {locale === 'zh_CN' ? `${nodeCount} 个节点` : `${nodeCount} nodes`} · {modeName}
+                            </div>
+                            {wf.description && <p className="text-xs text-ag-secondary">{wf.description}</p>}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {!isAndroidPhone && (
+                              <button
+                                type="button"
+                                onClick={() => void editWorkflow(wf.id)}
+                                className="ag-toolbar-action"
+                              >
+                                <Pencil className="size-3.5" aria-hidden />
+                                {locale === 'zh_CN' ? '节点编辑' : 'Edit Nodes'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteWorkflow(wf.id)}
+                              className="ag-toolbar-action"
+                              title={t(locale, 'delete')}
+                              aria-label={t(locale, 'delete') + ' ' + wf.name}
+                            >
+                              <Trash2 className="size-4 text-ag-danger" aria-hidden />
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </section>
+
                 {!isAndroid && (
                 <section className="space-y-4">
                   <div className="flex items-center justify-between gap-3 flex-wrap">
-                    <h2 className="text-[14px] font-medium text-white">{t(locale, 'mcpTitle')}</h2>
-                    <div className="flex items-center gap-2">
+                    <h2 className="flex items-center gap-2"><Plug className="size-4 text-ag-secondary" aria-hidden />{t(locale, 'mcpTitle')}</h2>
+                    <div className="flex items-center flex-wrap gap-2">
                       <button
                         type="button"
                         disabled={importingMcpb}
                         onClick={handleImportMcpb}
-                        className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 text-[12px] text-white flex items-center gap-1.5 transition"
+                        className="ag-toolbar-action"
                       >
                         {importingMcpb ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2098,7 +2138,7 @@ export const SettingsView: React.FC = () => {
                       <button
                         type="button"
                         onClick={handleAddCustomMcp}
-                        className="px-3 py-1.5 rounded-lg bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1 transition"
+                        className="ag-toolbar-action ag-settings-highlight"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>{t(locale, 'mcpAddCustom')}</span>
@@ -2111,7 +2151,7 @@ export const SettingsView: React.FC = () => {
                       {t(locale, 'mcpNoServers')}
                     </div>
                   ) : (
-                    <div className="divide-y divide-white/[0.06]">
+                    <div className="divide-y divide-ag-border">
                       {mcpServers.map((srv) => {
                         const rt = mcpStates[srv.id]
                         const isExpanded = expandedMcpId === srv.id
@@ -2121,7 +2161,7 @@ export const SettingsView: React.FC = () => {
 
                         return (
                           <div key={srv.id} className="py-2">
-                            <div className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:bg-white/[0.03] transition">
+                            <div className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:bg-ag-hover transition">
                               <div
                                 onClick={() =>
                                   setExpandedMcpId((cur) => (cur === srv.id ? '' : srv.id))
@@ -2131,27 +2171,27 @@ export const SettingsView: React.FC = () => {
                                 <span
                                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                                     rt?.connected
-                                      ? 'bg-emerald-400'
+                                      ? 'bg-ag-success'
                                       : rt?.error
-                                        ? 'bg-red-400'
+                                        ? 'bg-ag-danger'
                                         : 'bg-ag-muted'
                                   }`}
                                 />
                                 <span
                                   className={`text-[13px] truncate ${
-                                    srv.enabled ? 'text-white' : 'text-ag-muted line-through'
+                                    srv.enabled ? 'text-ag-text' : 'text-ag-muted line-through'
                                   }`}
                                 >
                                   {srv.displayName || srv.name}
                                 </span>
-                                <span className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10.5px] text-ag-secondary border border-white/[0.06] uppercase shrink-0">
+                                <span className="px-1.5 py-0.5 rounded bg-ag-surface text-[10.5px] text-ag-secondary border border-ag-border uppercase shrink-0">
                                   {srv.source}
                                 </span>
                                 <span className="text-[11px] text-ag-muted font-mono shrink-0">
                                   {srv.terminalShell || defaultPlatformShell}
                                 </span>
                                 {rt?.connected && (
-                                  <span className="text-[11px] text-emerald-300/90 shrink-0">
+                                  <span className="text-[11px] text-ag-success shrink-0">
                                     · {rt.tools.length} tools
                                   </span>
                                 )}
@@ -2165,8 +2205,8 @@ export const SettingsView: React.FC = () => {
                                   }
                                   className={`p-1 rounded-md transition ${
                                     isExpanded
-                                      ? 'bg-white/[0.14] text-white'
-                                      : 'text-ag-muted hover:text-white hover:bg-white/[0.06]'
+                                      ? 'bg-ag-surface text-ag-text'
+                                      : 'text-ag-muted hover:text-ag-text hover:bg-ag-hover'
                                   }`}
                                   title={t(locale, 'mcpTitle')}
                                 >
@@ -2184,7 +2224,7 @@ export const SettingsView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteMcp(srv.id)}
-                                  className="p-1 text-ag-muted hover:text-red-400 transition"
+                                  className="p-1 text-ag-muted hover:text-ag-danger transition"
                                   title={t(locale, 'delete')}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -2210,7 +2250,7 @@ export const SettingsView: React.FC = () => {
                                           displayName: e.target.value
                                         }))
                                       }
-                                      className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
+                                      className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-ag-text"
                                     />
                                   </div>
                                   <div>
@@ -2227,7 +2267,7 @@ export const SettingsView: React.FC = () => {
                                         }))
                                       }
                                       placeholder="npx / node / python / uvx"
-                                      className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white font-mono"
+                                      className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-ag-text font-mono"
                                     />
                                   </div>
                                   <div className="min-w-0">
@@ -2281,7 +2321,7 @@ export const SettingsView: React.FC = () => {
                                 </div>
 
                                 {srv.userConfigSchema && srv.userConfigSchema.length > 0 && (
-                                  <div className="space-y-2 pt-3 border-t border-white/[0.07]">
+                                  <div className="space-y-2 pt-3 border-t border-ag-border">
                                     <div className="text-[12px] font-medium text-ag-text">
                                       {t(locale, 'mcpUserConfigLabel')}
                                     </div>
@@ -2290,7 +2330,7 @@ export const SettingsView: React.FC = () => {
                                         <label className="block text-[11.5px] text-ag-secondary">
                                           {field.title}
                                           {field.required && (
-                                            <span className="text-red-400 ml-1">*</span>
+                                            <span className="text-ag-danger ml-1">*</span>
                                           )}
                                         </label>
                                         <input
@@ -2308,14 +2348,14 @@ export const SettingsView: React.FC = () => {
                                           placeholder={
                                             field.description || field.defaultValue || ''
                                           }
-                                          className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white"
+                                          className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-ag-text"
                                         />
                                       </div>
                                     ))}
                                   </div>
                                 )}
 
-                                <div className="space-y-2 pt-3 border-t border-white/[0.07]">
+                                <div className="space-y-2 pt-3 border-t border-ag-border">
                                   <div className="flex items-center justify-between">
                                     <span className="text-[12px] font-medium text-ag-text">
                                       {t(locale, 'mcpArgsLabel')}
@@ -2335,7 +2375,7 @@ export const SettingsView: React.FC = () => {
                                           ]
                                         }))
                                       }
-                                      className="px-2 py-1 rounded-md bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
+                                      className="px-2 py-1 rounded-md bg-ag-surface hover:bg-ag-hover text-[11.5px] text-ag-text flex items-center gap-1"
                                     >
                                       <Plus className="w-3 h-3" />
                                       <span>{t(locale, 'mcpAddArg')}</span>
@@ -2357,7 +2397,7 @@ export const SettingsView: React.FC = () => {
                                           })
                                         }
                                         placeholder={t(locale, 'mcpArgOptionPlaceholder')}
-                                        className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono placeholder:text-ag-muted"
+                                        className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text font-mono placeholder:text-ag-muted"
                                       />
                                       <input
                                         type="text"
@@ -2370,7 +2410,7 @@ export const SettingsView: React.FC = () => {
                                           })
                                         }
                                         placeholder={t(locale, 'mcpArgValuePlaceholder')}
-                                        className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono placeholder:text-ag-muted"
+                                        className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text font-mono placeholder:text-ag-muted"
                                       />
                                       <button
                                         type="button"
@@ -2380,7 +2420,7 @@ export const SettingsView: React.FC = () => {
                                             args: s.args.filter((_, i) => i !== idx)
                                           }))
                                         }
-                                        className="col-span-1 p-1 text-ag-muted hover:text-red-400 flex justify-center"
+                                        className="col-span-1 p-1 text-ag-muted hover:text-ag-danger flex justify-center"
                                       >
                                         <Trash2 className="w-3.5 h-3.5" />
                                       </button>
@@ -2388,7 +2428,7 @@ export const SettingsView: React.FC = () => {
                                   ))}
                                 </div>
 
-                                <div className="space-y-2 pt-3 border-t border-white/[0.07]">
+                                <div className="space-y-2 pt-3 border-t border-ag-border">
                                   <div className="flex items-center justify-between">
                                     <span className="text-[12px] font-medium text-ag-text">
                                       {t(locale, 'mcpEnvLabel')}
@@ -2408,7 +2448,7 @@ export const SettingsView: React.FC = () => {
                                           ]
                                         }))
                                       }
-                                      className="px-2 py-1 rounded-md bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
+                                      className="px-2 py-1 rounded-md bg-ag-surface hover:bg-ag-hover text-[11.5px] text-ag-text flex items-center gap-1"
                                     >
                                       <Plus className="w-3 h-3" />
                                       <span>{t(locale, 'mcpAddEnv')}</span>
@@ -2430,7 +2470,7 @@ export const SettingsView: React.FC = () => {
                                           })
                                         }
                                         placeholder={t(locale, 'mcpEnvKeyPlaceholder')}
-                                        className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono placeholder:text-ag-muted"
+                                        className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text font-mono placeholder:text-ag-muted"
                                       />
                                       <input
                                         type="text"
@@ -2443,7 +2483,7 @@ export const SettingsView: React.FC = () => {
                                           })
                                         }
                                         placeholder={t(locale, 'mcpEnvValuePlaceholder')}
-                                        className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-white font-mono placeholder:text-ag-muted"
+                                        className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text font-mono placeholder:text-ag-muted"
                                       />
                                       <button
                                         type="button"
@@ -2453,7 +2493,7 @@ export const SettingsView: React.FC = () => {
                                             env: s.env.filter((_, i) => i !== idx)
                                           }))
                                         }
-                                        className="col-span-1 p-1 text-ag-muted hover:text-red-400 flex justify-center"
+                                        className="col-span-1 p-1 text-ag-muted hover:text-ag-danger flex justify-center"
                                       >
                                         <Trash2 className="w-3.5 h-3.5" />
                                       </button>
@@ -2461,7 +2501,7 @@ export const SettingsView: React.FC = () => {
                                   ))}
                                 </div>
 
-                                <div className="space-y-1.5 pt-3 border-t border-white/[0.07]">
+                                <div className="space-y-1.5 pt-3 border-t border-ag-border">
                                   <div className="flex items-center justify-between">
                                     <span className="text-[12px] font-medium text-ag-text">
                                       {t(locale, 'mcpPwshPreviewLabel')}
@@ -2469,10 +2509,10 @@ export const SettingsView: React.FC = () => {
                                     <button
                                       type="button"
                                       onClick={() => handleCopyCmd(srv.id, previewCmd)}
-                                      className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[11px] text-ag-secondary hover:text-white flex items-center gap-1"
+                                      className="px-2 py-0.5 rounded bg-ag-surface hover:bg-ag-hover text-[11px] text-ag-secondary hover:text-ag-text flex items-center gap-1"
                                     >
                                       {copiedCmdId === srv.id ? (
-                                        <Check className="w-3 h-3 text-emerald-400" />
+                                        <Check className="w-3 h-3 text-ag-success" />
                                       ) : (
                                         <Copy className="w-3 h-3" />
                                       )}
@@ -2493,7 +2533,7 @@ export const SettingsView: React.FC = () => {
                                       type="button"
                                       disabled={testingMcpId === srv.id}
                                       onClick={() => handleTestMcp(srv)}
-                                      className="px-3.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[12px] text-white flex items-center gap-1.5 transition"
+                                      className="px-3.5 py-1.5 rounded-lg bg-ag-surface hover:bg-ag-hover text-[12px] text-ag-text flex items-center gap-1.5 transition"
                                     >
                                       {testingMcpId === srv.id ? (
                                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2510,7 +2550,7 @@ export const SettingsView: React.FC = () => {
                                     {rt && (
                                       <span
                                         className={`text-[12px] ${
-                                          rt.connected ? 'text-emerald-300' : 'text-red-300'
+                                          rt.connected ? 'text-ag-success' : 'text-ag-danger'
                                         }`}
                                       >
                                         {rt.connected
@@ -2525,7 +2565,7 @@ export const SettingsView: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => void handleSaveMcpServer()}
-                                    className="px-3.5 py-1.5 rounded-lg bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 flex items-center gap-1.5 transition"
+                                    className="px-3.5 py-1.5 rounded-lg ag-primary-button font-medium text-[13px] flex items-center gap-1.5 transition"
                                   >
                                     <Save className="w-3.5 h-3.5" />
                                     <span>{t(locale, 'saveBtn')}</span>
@@ -2546,13 +2586,13 @@ export const SettingsView: React.FC = () => {
             {tab === 'storage' && !isAndroid && (
               <>
                 <section className="space-y-4">
-                  <h2 className="text-[14px] font-medium text-white">
+                  <h2 className="text-[14px] font-medium text-ag-text">
                     {t(locale, 'storageLocationLabel')}
                   </h2>
                   <p className="text-[12.5px] text-ag-secondary leading-relaxed">
                     {t(locale, 'storageLocationDesc')}
                   </p>
-                  <p className="text-[12.5px] text-amber-300/90 leading-relaxed">
+                  <p className="text-[12.5px] text-ag-warn leading-relaxed">
                     {t(locale, 'storageLocationWarning')}
                   </p>
 
@@ -2561,13 +2601,13 @@ export const SettingsView: React.FC = () => {
                       type="text"
                       readOnly
                       value={settings.storageRoot}
-                      className="flex-1 min-w-0 px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-white font-mono"
+                      className="flex-1 min-w-0 px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-ag-text font-mono"
                     />
                     <button
                       type="button"
                       disabled={migrating}
                       onClick={handleChangeStorage}
-                      className="px-3.5 py-2 rounded-[10px] bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90 disabled:opacity-50 flex items-center gap-1.5 shrink-0"
+                      className="px-3.5 py-2 rounded-[10px] ag-primary-button font-medium text-[13px] disabled:opacity-50 flex items-center gap-1.5 shrink-0"
                     >
                       {migrating ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2599,7 +2639,7 @@ export const SettingsView: React.FC = () => {
                 {cacheStats && (
                   <section className="space-y-4">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
+                      <h2 className="text-[14px] font-medium text-ag-text flex items-center gap-2">
                         <HardDrive className="w-4 h-4 text-ag-accent" />
                         <span>{locale === 'zh_CN' ? '缓存与备份' : 'Cache & Backups'}</span>
                       </h2>
@@ -2672,11 +2712,11 @@ export const SettingsView: React.FC = () => {
 
                 <section className="space-y-4">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-[14px] font-medium text-white">
+                    <div className="flex items-center gap-2 text-[14px] font-medium text-ag-text">
                       {pythonStatus?.ready ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                        <CheckCircle2 className="w-4 h-4 text-ag-success" />
                       ) : (
-                        <AlertCircle className="w-4 h-4 text-red-400" />
+                        <AlertCircle className="w-4 h-4 text-ag-danger" />
                       )}
                       <span>
                         {pythonStatus?.ready
@@ -2687,7 +2727,7 @@ export const SettingsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={refreshPythonStatus}
-                      className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-white flex items-center gap-1.5"
+                      className="px-3 py-1.5 rounded-lg bg-ag-surface hover:bg-ag-hover text-[12px] text-ag-text flex items-center gap-1.5"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       <span>{locale === 'zh_CN' ? '刷新' : 'Refresh'}</span>
@@ -2702,73 +2742,14 @@ export const SettingsView: React.FC = () => {
                       Path: {pythonStatus?.pythonPath || 'N/A'}
                     </div>
                     {pythonStatus?.error && (
-                      <div className="text-red-300 pt-1">Error: {pythonStatus.error}</div>
+                      <div className="text-ag-danger pt-1">Error: {pythonStatus.error}</div>
                     )}
                   </div>
                 </section>
               </>
             )}
 
-            {tab === 'editor' && (
-              <>
-                <section className="space-y-3">
-                  <h2 className="text-[14px] font-medium text-ag-text">{t(locale, 'languageLabel')}</h2>
-                  <div className="max-w-[260px]">
-                    <MenuSelect
-                      label={t(locale, 'languageLabel')}
-                      value={localeDraft}
-                      onChange={(value) => setLocaleDraft(value as Locale)}
-                      options={[
-                        { value: 'zh_CN', label: '简体中文 (zh_CN)' },
-                        { value: 'en_US', label: 'English (en_US)' }
-                      ]}
-                    />
-                  </div>
-                </section>
-
-                <section className="space-y-4">
-                  <div className="flex items-center justify-between text-[13.5px] text-white">
-                    <span>{t(locale, 'selStabilizer')}</span>
-                    <ToggleSwitch checked={stabEnabled} onChange={setStabEnabled} />
-                  </div>
-                  <div>
-                    <div className="flex justify-between text-[12px] text-ag-secondary mb-1.5">
-                      <span>{t(locale, 'selStabilizerStrength')}</span>
-                      <span>{stabStrength}%</span>
-                    </div>
-                    <RangeSlider
-                      min={5}
-                      max={95}
-                      value={stabStrength}
-                      onChange={setStabStrength}
-                    />
-                  </div>
-                </section>
-
-                <section className="space-y-5">
-                  <div className="flex items-center justify-between text-[13.5px] text-white">
-                    <span>{t(locale, 'psdApplyStyles')}</span>
-                    <ToggleSwitch checked={applyStylesDefault} onChange={setApplyStylesDefault} />
-                  </div>
-                  {!isAndroid && (
-                    <div className="flex items-center justify-between text-[13.5px] text-white">
-                      <span>{t(locale, 'minimizeToTrayLabel')}</span>
-                      <ToggleSwitch checked={minimizeToTray} onChange={setMinimizeToTray} />
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between text-[13.5px] text-white">
-                    <span>{t(locale, 'enableNotificationsLabel')}</span>
-                    <ToggleSwitch
-                      checked={enableSystemNotifications}
-                      onChange={setEnableSystemNotifications}
-                    />
-                  </div>
-                </section>
-              </>
-            )}
-
-            {/* TAB: 智能体设置 */}
-            {tab === 'security' && <SecurityAuditPanel />}
+            {tab === 'security' && <SecurityAuditPanel locale={locale} />}
           </div>
       </main>
 
@@ -2776,8 +2757,8 @@ export const SettingsView: React.FC = () => {
       {pendingMcpbInspect && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-[520px] max-h-[85dvh] overflow-y-auto [overflow-wrap:anywhere] rounded-xl bg-ag-elevated shadow-panel p-5 space-y-4">
-            <div className="flex items-center gap-2 text-white">
-              <ShieldCheck className="w-4 h-4 text-amber-300" />
+            <div className="flex items-center gap-2 text-ag-text">
+              <ShieldCheck className="w-4 h-4 text-ag-warn" />
               <h3 className="text-[15px] font-medium">
                 {locale === 'zh_CN' ? '导入 MCP 包前安全审查' : 'Pre-Import MCP Bundle Inspection'}
               </h3>
@@ -2785,13 +2766,13 @@ export const SettingsView: React.FC = () => {
             <div className="space-y-2 text-[12px] text-ag-secondary">
               <div>
                 <span className="text-ag-muted">Package: </span>
-                <span className="text-white font-medium">{pendingMcpbInspect.info.displayName}</span>
+                <span className="text-ag-text font-medium">{pendingMcpbInspect.info.displayName}</span>
                 <span className="text-ag-muted"> ({pendingMcpbInspect.info.fileName})</span>
               </div>
               <div className="font-mono text-[11px] break-all">
                 SHA-256: {pendingMcpbInspect.info.sha256}
               </div>
-              <div className="p-2.5 rounded-lg bg-ag-bg border border-white/[0.08] font-mono text-[11.5px] text-white break-all">
+              <div className="p-2.5 rounded-lg bg-ag-bg border border-ag-border font-mono text-[11.5px] text-ag-text break-all">
                 $ {pendingMcpbInspect.info.command} {pendingMcpbInspect.info.args.join(' ')}
               </div>
               {pendingMcpbInspect.info.envKeys.length > 0 && (
@@ -2801,11 +2782,11 @@ export const SettingsView: React.FC = () => {
                 </div>
               )}
               {pendingMcpbInspect.info.dangerousWarning && (
-                <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-400/35 text-rose-200">
+                <div className="p-2.5 rounded-lg bg-ag-danger/15 dark:bg-ag-hover border border-ag-danger/35 text-ag-danger">
                   {pendingMcpbInspect.info.dangerousWarning}
                 </div>
               )}
-              <div className="text-[11px] text-amber-200/80">
+              <div className="text-[11px] text-ag-warn">
                 {locale === 'zh_CN'
                   ? '导入后默认标记为「需要批准」信任等级，敏感调用将要求审批。'
                   : 'Imported bundles default to Approval Required trust level until elevated.'}
@@ -2815,14 +2796,14 @@ export const SettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setPendingMcpbInspect(null)}
-                className="px-4 py-1.5 rounded-lg text-[12.5px] text-ag-secondary hover:text-white hover:bg-white/[0.06]"
+                className="px-4 py-1.5 rounded-lg text-[12.5px] text-ag-secondary hover:text-ag-text hover:bg-ag-hover"
               >
                 {t(locale, 'cancel')}
               </button>
               <button
                 type="button"
                 onClick={() => void confirmImportMcpb(pendingMcpbInspect.filePath)}
-                className="px-4 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90"
+                className="px-4 py-1.5 rounded-full ag-primary-button font-medium text-[13px]"
               >
                 {locale === 'zh_CN' ? '确认安全并导入' : 'Confirm & Import'}
               </button>

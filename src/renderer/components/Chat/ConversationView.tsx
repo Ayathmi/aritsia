@@ -239,7 +239,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-ag-bg relative">
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 sm:px-4 py-1.5 border-b border-ag-border shrink-0">
+      <div className="ag-context-bar flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 sm:px-4 py-1.5 shrink-0">
         <div className="flex items-center min-w-0 flex-wrap gap-x-0.5">
           {activeSubAgent && (
             <button
@@ -364,7 +364,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       {/* F15: Two-Phase Staging Commit Review Bar (shown when workspace writes are staged) */}
       {stagedItems.length > 0 && (
         <div className="px-4 pt-2 shrink-0">
-          <div className="w-full max-w-[980px] mx-auto border-l-2 border-ag-warn pl-3 py-1 space-y-2 max-h-[30dvh] overflow-y-auto">
+          <div className="w-full max-w-[896px] mx-auto border-l-2 border-ag-warn pl-3 py-1 space-y-2 max-h-[30dvh] overflow-y-auto">
             <div className="flex items-center justify-between gap-2 text-[12px] text-amber-200">
               <span className="flex items-center gap-1.5 font-medium">
                 <FileDiff className="w-3.5 h-3.5" />
@@ -432,7 +432,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       {/* Accelerate Mode (Tier 3) Iteration Goal Banner (Root Session) */}
       {!activeSubAgent && session.iterationGoal && (
         <div className="px-4 pt-2.5 shrink-0">
-          <div className="w-full max-w-[980px] mx-auto border-b border-ag-border pb-2.5 flex items-center justify-between gap-2 flex-wrap max-h-[30dvh] overflow-y-auto">
+          <div className="w-full max-w-[896px] mx-auto border-b border-ag-border pb-2.5 flex items-center justify-between gap-2 flex-wrap max-h-[30dvh] overflow-y-auto">
             <div className="min-w-0 flex-auto space-y-1.5">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="inline-flex items-center gap-1 text-ag-secondary text-xs font-medium">
@@ -524,7 +524,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
       {/* Unified Timeline Stream */}
       <div className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-4 sm:py-6">
-        <div className="w-full max-w-[980px] mx-auto space-y-5 sm:space-y-6">
+        <div className="ag-transcript w-full max-w-[896px] mx-auto space-y-6 sm:space-y-8">
           {visibleItems.length === 0 && !activeImageTask && (
             <div className="py-12 sm:py-16 text-center space-y-3 animate-ag-fade-up">
               <Sparkles className="size-6 mx-auto text-ag-secondary" aria-hidden="true" />

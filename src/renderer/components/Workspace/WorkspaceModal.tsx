@@ -292,9 +292,7 @@ export const WorkspaceModal: React.FC = () => {
               {showPresets ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
               <Sliders className="w-3.5 h-3.5 text-ag-accent" />
               <span>
-                {locale === 'zh_CN'
-                  ? '项目级艺术规范、术语表与默认预设（子 Agent 自动继承）'
-                  : 'Project Presets, Art Style Guide & Glossary (SubAgents inherit)'}
+                {t(locale, 'workspacePresets')}
               </span>
             </button>
 
@@ -302,7 +300,7 @@ export const WorkspaceModal: React.FC = () => {
               <div className="mt-3 space-y-3 pt-3 border-t border-ag-border">
                 <div>
                   <label className="block text-[11.5px] text-ag-secondary mb-1">
-                    {locale === 'zh_CN' ? '项目系统指令 (System Prompt)' : 'Workspace System Prompt'}
+                    {t(locale, 'workspacePrompt')}
                   </label>
                   <textarea
                     rows={2}
@@ -318,7 +316,7 @@ export const WorkspaceModal: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-[11.5px] text-ag-secondary mb-1">
-                    {locale === 'zh_CN' ? '美术风格指南 (Art Style Guide)' : 'Art Style Guide'}
+                    {t(locale, 'workspaceStyle')}
                   </label>
                   <textarea
                     rows={2}
@@ -334,7 +332,7 @@ export const WorkspaceModal: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-[11.5px] text-ag-secondary mb-1">
-                    {locale === 'zh_CN' ? '专有术语表 / 角色映射 (Glossary)' : 'Project Glossary'}
+                    {t(locale, 'workspaceGlossary')}
                   </label>
                   <textarea
                     rows={2}

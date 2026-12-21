@@ -1,3 +1,5 @@
+import { generateChatTitle } from '../core/chat-title'
+import { workspaceInstructions } from '@shared/agent-instructions'
 import { BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import fs from 'fs'
@@ -371,7 +373,8 @@ export function registerIpcHandlers(
           apiKey: prev?.apiKey || '',
           useCustomBaseUrl: Boolean(p.useCustomBaseUrl),
           customBaseUrl: typeof p.customBaseUrl === 'string' ? p.customBaseUrl : '',
-          textApiType: (p.textApiType === 'chat_completions' ? 'chat_completions' : 'responses') as 'responses' | 'chat_completions',
+          textApiType: (p.textApiType === 'chat_completions' || p.textApiType === 'gemini'
+            ? p.textApiType : 'responses') as AppSettings['textApi']['apiType'],
           imageApiType: (typeof p.imageApiType === 'string' ? p.imageApiType : 'images') as AppSettings['imageApi']['apiType'],
           enableTextModels: p.enableTextModels !== false,
           enableImageModels: p.enableImageModels !== false,
@@ -550,6 +553,26 @@ export function registerIpcHandlers(
       return await checkProviderHealth(config, fallbackBaseUrl, expectedModel)
     }
   )
+
+  ipcMain.handle('openai:generateTitle', async (event, input: { providerId?: string; model: string; prompt: string }) => {
+    assertAuthorizedSender(event)
+    const settings = storage.getSettings()
+    const endpoint = resolveEffectiveTextConfig(settings, input.providerId)
+    const provider = settings.providers.find((p) => p.id === (input.providerId || settings.defaultTextProviderId))
+    let status: 'ok' | 'error' = 'error'
+    try {
+      const title = await generateChatTitle(endpoint, input)
+      status = 'ok'
+      return title
+    } finally {
+      audit.recordNetwork({
+        kind: 'text', model: input.model, status,
+        endpointHost: new URL(endpoint.baseUrl).host,
+        providerName: provider?.name || 'Default',
+        estimatedBytes: Buffer.byteLength(input.prompt.slice(0, 2400)), attachmentKinds: []
+      })
+    }
+  })
 
   // --- OpenAI Streaming Text Request (Responses API / Chat Completions API) ---
   ipcMain.handle(
@@ -731,14 +754,6 @@ export function registerIpcHandlers(
           toolCallsThisTurn: 0
         }
 
-        // F13: Compose workspace-level instructions (systemPrompt + artStyleGuide + glossary)
-        const wsPromptParts = [
-          ws?.systemPrompt?.trim(),
-          ws?.artStyleGuide?.trim() ? `Workspace Art Style Guide:\n${ws.artStyleGuide.trim()}` : '',
-          ws?.glossary?.trim() ? `Workspace Glossary:\n${ws.glossary.trim()}` : ''
-        ].filter(Boolean)
-        const wsSystemPrompt = wsPromptParts.length > 0 ? wsPromptParts.join('\n\n') : undefined
-
         // S13: Record Network Privacy Audit entry (verifying raw PSD is never uploaded)
         const textCfg = resolveEffectiveTextConfig(settings, payload.providerId)
         const lastUserForAudit = [...effectiveHistory].reverse().find((it) => it.role === 'user')
@@ -763,9 +778,7 @@ export function registerIpcHandlers(
             controlMode,
             allowSubAgents: true,
             maxToolCalls: (ws?.budgetLimits || settings.budgetLimits)?.maxToolCallsPerTask,
-            systemPromptOverride: wsSystemPrompt
-              ? `${wsSystemPrompt}\n\n(You are Aritsia, a professional digital art & game art AI assistant.)`
-              : undefined,
+            systemPromptOverride: workspaceInstructions(ws),
             activeGoal: payload.activeGoal ?? null,
             mcpTools,
             history: effectiveHistory,

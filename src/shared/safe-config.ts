@@ -111,7 +111,8 @@ function providerFromTemplate(value: unknown): ProviderConfig {
     apiKey: '',
     useCustomBaseUrl: template.useCustomBaseUrl === true,
     customBaseUrl: customBaseUrl.normalizedUrl,
-    textApiType: template.textApiType === 'chat_completions' ? 'chat_completions' : 'responses',
+    textApiType: template.textApiType === 'chat_completions' || template.textApiType === 'gemini'
+      ? template.textApiType : 'responses',
     imageApiType: imageApiType as ImageApiType,
     enableTextModels: template.enableTextModels !== false,
     enableImageModels: template.enableImageModels !== false,

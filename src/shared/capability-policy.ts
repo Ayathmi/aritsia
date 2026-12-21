@@ -36,6 +36,7 @@ export function attenuateSubAgentMode(
 
 export const SENSITIVE_WRITE_TOOLS = new Set([
   'adobe_run_jsx',
+  'adobe_invoke_plugin',
   'illustrator_draw_shapes',
   'photoshop_modify_layers',
   'adobe_place_image',
@@ -219,7 +220,7 @@ export function evaluateToolAuthorization(
   }
 
   // 5. Custom JSX ALWAYS requires independent explicit confirmation (S09)
-  if (toolName === 'adobe_run_jsx') {
+  if (toolName === 'adobe_run_jsx' || toolName === 'adobe_invoke_plugin') {
     return {
       allowed: true,
       requiresConfirmation: true,

@@ -8,11 +8,13 @@ Aritsia 最初是游戏开发社团的培训工具。你可以分别选择文本
 
 ---
 
+[会话草稿、模型与扩展使用说明](docs/workbench.zh-CN.md)
+
 ## 平台与功能
 
 | 功能 | Windows (x64) | macOS (Apple Silicon) | Linux (x64) | Android (10+) |
 |---|:---:|:---:|:---:|:---:|
-| 文本与视觉模型流式对话（Responses / Chat Completions） | ✅ | ✅ | ✅ | ✅ |
+| 文本与视觉模型流式对话（Responses / Chat Completions / Google generateContent） | ✅ | ✅ | ✅ | ✅ |
 | 多平台生图（OpenAI、Gemini / Nano Banana、火山引擎、百炼、SCNet） | ✅ | ✅ | ✅ | ✅ |
 | 本地模型服务（Ollama、ComfyUI、SD WebUI / Forge） | ✅ | ✅ | ✅ | ✅ |
 | 离线素材处理（PSD / PSB 图层、ICC 色彩转换、GIF / WebP 拆帧） | ✅ | ✅ | ✅ | ✅ |
@@ -21,11 +23,11 @@ Aritsia 最初是游戏开发社团的培训工具。你可以分别选择文本
 | 圈选或框选修改区域，自动生成标注与蒙版 | ✅ | ✅ | ✅ | ✅ |
 | 生图历史、滑动对比、提示词模板 | ✅ | ✅ | ✅ | ✅ |
 | 批量处理与按项目、角色、尺寸、版本归档 | ✅ | ✅ | ✅ | — |
-| 工作流节点编辑器 | ✅ | ✅ | ✅ | 仅平板 |
+| 工作流节点编辑器、子图与快捷键 | ✅ | ✅ | ✅ | 仅平板 |
 | Office 与 PDF 预览、选段引用、智能体编辑工作区副本 | ✅ | ✅ | ✅ | ✅ |
 | 多级子智能体、轨迹追踪、脱敏导出 JSON / HTML | ✅ | ✅ | ✅ | ✅ |
 | 外部 MCP 服务、`.mcpb` 导入检查与信任设置 | ✅ | ✅ | ✅ | — |
-| Photoshop / Illustrator 自动化 | ✅ | ✅ | — | — |
+| Photoshop、Illustrator、After Effects 和 [Premiere Pro](adobe/README.md) 自动化 | ✅ | ✅ | — | — |
 | 系统密钥保护与审计日志完整性校验 | ✅ | ✅ | ✅ | ✅ |
 
 ---

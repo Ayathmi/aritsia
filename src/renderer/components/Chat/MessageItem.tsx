@@ -545,7 +545,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   if (item.role === 'user') {
     return (
       <div className="flex justify-end">
-        <div className="min-w-0 max-w-[90%] space-y-2 rounded-xl bg-ag-surface px-3.5 py-2.5 [overflow-wrap:anywhere] sm:max-w-[78%] sm:px-4">
+        <div className="ag-request min-w-0 max-w-[90%] space-y-1.5 px-3.5 py-2.5 [overflow-wrap:anywhere] sm:max-w-[78%] sm:px-4">
           {item.attachments && item.attachments.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {item.attachments.map((att) => {
@@ -611,7 +611,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
           {item.content && (
             <div
               onContextMenu={handleContextMenu}
-              className="text-sm leading-relaxed text-ag-text whitespace-pre-wrap select-text"
+              className="text-[15px] leading-relaxed text-ag-text whitespace-pre-wrap select-text"
             >
               {item.content}
             </div>
@@ -631,7 +631,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   const hasVisibleOutput = renderBlocks.length > 0
 
   return (
-    <div className="w-full min-w-0 space-y-2 [overflow-wrap:anywhere]">
+    <div className="ag-reply w-full min-w-0 space-y-2 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ag-muted">
         <VendorIcon modelId={item.model || ''} className="w-3.5 h-3.5" />
         <span className="text-ag-secondary font-medium">{item.model || 'Aritsia'}</span>

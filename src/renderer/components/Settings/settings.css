@@ -1,0 +1,100 @@
+.ag-settings-tab {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.625rem;
+  padding: 0.625rem 1rem;
+  border-radius: 999px;
+  text-align: start;
+  font-size: 0.875rem;
+  color: rgb(var(--ag-secondary-rgb));
+  transition: color 150ms, background 150ms;
+}
+
+.ag-settings-tab:hover {
+  color: rgb(var(--ag-text-rgb));
+  background: rgb(var(--ag-hover-rgb));
+}
+
+.ag-settings-tab[aria-current='page'],
+.ag-settings .ag-settings-highlight {
+  color: rgb(var(--ag-accent-rgb));
+  font-weight: 500;
+  background: rgb(var(--ag-accent-rgb) / 0.12);
+}
+
+html.dark .ag-settings-tab[aria-current='page'] {
+  background: rgb(var(--ag-active-rgb));
+}
+
+.ag-settings .ag-settings-highlight {
+  border-radius: 999px;
+  padding-inline: 0.875rem;
+}
+
+.ag-settings .ag-settings-highlight:hover:enabled {
+  color: rgb(var(--ag-accent-rgb));
+  background: rgb(var(--ag-accent-rgb) / 0.2);
+}
+
+.ag-settings-content > section {
+  padding-block: 1.5rem;
+}
+
+.ag-settings-content > section + section {
+  border-top: 1px solid var(--ag-border);
+}
+
+.ag-settings-content > section:first-child,
+.ag-settings-content > section:has(> .ag-builtin-tools) {
+  padding-top: 0;
+}
+
+.ag-settings-content h2 {
+  font-size: 0.975rem;
+  line-height: 1.45;
+  font-weight: 500;
+  color: rgb(var(--ag-text-rgb));
+}
+
+.ag-settings :is(input[type='password'], input[type='text'], textarea, .ag-select:not(.ag-toolbar-action)) {
+  border-color: var(--ag-border-strong);
+  border-radius: 10px;
+}
+
+.ag-settings :is(input[type='password'], input[type='text'], .ag-select:not(.ag-toolbar-action)) {
+  min-height: 38px;
+}
+
+.ag-settings :is(button, summary, input, textarea):focus-visible {
+  outline: 2px solid rgb(var(--ag-accent-rgb));
+  outline-offset: 2px;
+}
+
+.ag-settings .ag-combo input:focus-visible {
+  outline: none;
+}
+
+.ag-settings :is(.ag-settings-content, .ag-settings-tab) svg {
+  flex-shrink: 0;
+}
+
+@media (pointer: coarse) {
+  .ag-settings :is(input[type='text'], input[type='password'], .ag-select:not(.ag-toolbar-action), .ag-settings-tab, .ag-toolbar-action) {
+    min-height: 44px;
+  }
+
+  .ag-settings :is(input[type='text'], input[type='password'], textarea) {
+    font-size: 0.9375rem;
+  }
+}
+
+@media (max-width: 767px) {
+  .ag-settings-content > section {
+    padding-block: 1.25rem;
+  }
+
+  .ag-settings-content > section:first-child {
+    padding-top: 0;
+  }
+}

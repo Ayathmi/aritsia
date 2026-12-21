@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { AlertTriangle } from 'lucide-react'
 import type { ControlMode } from '@shared/types'
 import { controlModeOptions, modeIcon } from '../ui/controlModeOptions'
@@ -44,13 +45,13 @@ export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value,
         label={t(locale, 'controlModeMenuTitle')}
         value={value}
         triggerIcon={modeIcon(value)}
-        valueClassName="sr-only min-[360px]:not-sr-only"
+        valueClassName="ag-permission-name"
         onChange={(mode) => handleSelectMode(mode as ControlMode)}
         options={controlModeOptions(locale)}
       />
 
       {/* S03: Explicit High-Risk Mode Confirmation Modal */}
-      {pendingConfirmMode && (
+      {pendingConfirmMode && createPortal(
         <div className="fixed inset-0 z-[120] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md max-h-[85dvh] overflow-y-auto [overflow-wrap:anywhere] rounded-xl bg-ag-elevated border border-ag-borderStrong shadow-panel p-5 space-y-4">
             <div className="flex items-start gap-3">
@@ -95,14 +96,15 @@ export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value,
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${
                   pendingConfirmMode === 'unrestricted'
                     ? 'bg-rose-500 hover:bg-rose-600 text-white'
-                    : 'bg-white text-[#09090b] hover:bg-white/90'
+                    : 'ag-primary-button'
                 }`}
               >
                 {isZh ? '确认切换' : 'Confirm'}
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )

@@ -339,17 +339,54 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
     }
   },
 
-  // --- Adobe Photoshop & Illustrator Creative Automation Tools (Item #7) ---
+  // Adobe host selection is also checked by the desktop executor.
+  adobe_inspect_host: {
+    name: 'adobe_inspect_host',
+    description: 'Inspect the active Adobe document, AE composition or Premiere sequence. List installed script IDs and CEP panels, selected AE layers, effects and selected Premiere clip components. Use filter for an effect or script name. A listed panel does not imply its private functions are callable.',
+    parameters: {
+      type: 'object',
+      properties: {
+        app: { type: 'string', enum: ['photoshop', 'illustrator', 'after_effects', 'premiere_pro'] },
+        filter: { type: 'string', description: 'Case-insensitive part of a script or effect name.' }
+      },
+      required: ['app'], additionalProperties: false
+    }
+  },
+  adobe_invoke_plugin: {
+    name: 'adobe_invoke_plugin',
+    description: 'Run a reviewed Adobe extension action. Inspect the host first. run_script takes an installed JSX/JSXBIN ID. AE: apply_effect by matchName, apply_preset by FFX ID, menu by exact localized label. Motion 4 compatible native actions target the AE selection: ease keyframes, reposition anchors, stagger layer starts, clone keys to playhead, echo layers. These are native equivalents, not private panel clicks. Premiere: set_component on selected clips. Photoshop/Illustrator: action with action_set, menu using host command ID. Illustrator also supports plugin_message.',
+    parameters: {
+      type: 'object',
+      properties: {
+        app: { type: 'string', enum: ['photoshop', 'illustrator', 'after_effects', 'premiere_pro'] },
+        action: { type: 'string', enum: [
+          'run_script', 'apply_effect', 'apply_preset', 'menu', 'action', 'plugin_message', 'set_component',
+          'motion_ease', 'motion_anchor', 'motion_stagger', 'motion_clone', 'motion_echo'
+        ] },
+        name: { type: 'string', description: 'Exact identifier for the installed script, menu, effect, action, plugin or component.' },
+        action_set: { type: 'string' },
+        selector: { type: 'string', description: 'Illustrator plugin message selector.' },
+        property: { type: 'string', description: 'Premiere component property display name.' },
+        value: { type: 'string', description: 'Plugin message or JSON-encoded scalar for a Premiere parameter.' },
+        anchor: { type: 'string', enum: ['top_left','top','top_right','left','center','right','bottom_left','bottom','bottom_right'] },
+        inInfluence: { type: 'number', minimum: 0.1, maximum: 100 },
+        outInfluence: { type: 'number', minimum: 0.1, maximum: 100 },
+        frames: { type: 'integer', description: 'Time offset in frames for stagger or echo.' },
+        count: { type: 'integer', minimum: 1, description: 'Echo copies per layer.' }
+      },
+      required: ['app', 'action'], additionalProperties: false
+    }
+  },
   adobe_run_jsx: {
     name: 'adobe_run_jsx',
     description:
-      'Execute an ExtendScript (.jsx) script directly inside running Adobe Photoshop or Adobe Illustrator. Assign your return value to `result` (string or JSON-serializable object) to inspect execution output.',
+      'Execute an ExtendScript (.jsx) script inside Photoshop, Illustrator, After Effects or Premiere Pro (requires paired Aritsia CEP panel). Assign your return value to `result` (string or JSON-serializable object) to inspect execution output.',
     parameters: {
       type: 'object',
       properties: {
         app: {
           type: 'string',
-          enum: ['photoshop', 'illustrator'],
+          enum: ['photoshop', 'illustrator', 'after_effects', 'premiere_pro'],
           description: 'Target Adobe Creative Cloud application.'
         },
         script: {
@@ -365,13 +402,13 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   adobe_screenshot: {
     name: 'adobe_screenshot',
     description:
-      'Capture a visual PNG snapshot of the currently open Adobe Photoshop or Adobe Illustrator active document canvas (or screen window fallback) so you can inspect the live artwork.',
+      'Capture the active Photoshop or Illustrator canvas, current After Effects composition frame or Premiere sequence frame as PNG. Premiere requires QE frame export.',
     parameters: {
       type: 'object',
       properties: {
         app: {
           type: 'string',
-          enum: ['photoshop', 'illustrator'],
+          enum: ['photoshop', 'illustrator', 'after_effects', 'premiere_pro'],
           description: 'Adobe application to capture.'
         },
         max_dimension: {
@@ -516,13 +553,13 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   adobe_place_image: {
     name: 'adobe_place_image',
     description:
-      'Place a generated or workspace image file directly into the active Adobe Photoshop or Adobe Illustrator document as a new layer/placed artwork.',
+      'Place a generated or workspace image file into Photoshop or Illustrator, as a layer in an AE composition, or on V1 at the Premiere sequence playhead.',
     parameters: {
       type: 'object',
       properties: {
         app: {
           type: 'string',
-          enum: ['photoshop', 'illustrator']
+          enum: ['photoshop', 'illustrator', 'after_effects', 'premiere_pro']
         },
         image_path: {
           type: 'string',
@@ -644,12 +681,14 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
 }
 
 export const ADOBE_READ_TOOLS = [
+  'adobe_inspect_host',
   'adobe_screenshot',
   'illustrator_inspect_document',
   'photoshop_inspect_document'
 ] as const
 
 export const ADOBE_WRITE_TOOLS = [
+  'adobe_invoke_plugin',
   'adobe_run_jsx',
   'illustrator_draw_shapes',
   'photoshop_modify_layers',

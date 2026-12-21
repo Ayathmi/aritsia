@@ -5,6 +5,7 @@ import './styles/fonts.css'
 import './styles/globals.css'
 import './styles/light-theme.css'
 import './styles/menus.css'
+import './styles/workbench.css'
 import { App } from './App'
 
 installAndroidBridgeIfNeeded()

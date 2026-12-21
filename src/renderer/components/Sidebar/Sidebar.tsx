@@ -89,7 +89,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
   const activeTextTasks = useAppStore((s) => s.activeTextTasks)
   const activeImageTasks = useAppStore((s) => s.activeImageTasks)
 
-  const createSession = useAppStore((s) => s.createSession)
+  const openDraft = useAppStore((s) => s.openDraft)
+  const isDraft = mainView === 'workspace' && !activeSessionId && !!activeWorkspaceId
   const selectSession = useAppStore((s) => s.selectSession)
   const renameSession = useAppStore((s) => s.renameSession)
   const deleteSession = useAppStore((s) => s.deleteSession)
@@ -223,17 +224,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
   }
 
   return (
-    <aside className="w-[244px] shrink-0 bg-ag-sidebar flex flex-col h-full select-none px-2 pb-2 pt-1">
+    <aside className="ag-nav w-[256px] shrink-0 bg-ag-sidebar flex flex-col h-full select-none px-2 pb-2 pt-1">
       <div className="space-y-0.5 pb-2">
         <button
           onClick={() => {
-            void createSession('chat')
+            openDraft()
             onNavigate?.()
           }}
-          className="ag-menu-item !px-3 !text-ag-accent font-medium hover:!bg-ag-hover"
+          aria-current={isDraft ? 'page' : undefined}
+          className="ag-new-chat ag-menu-item !px-3 font-medium"
         >
           <Plus size={16} />
-          <span>{t(locale, 'navNewChat')}</span>
+          <span>{t(locale, isDraft ? 'draftLabel' : 'navNewChat')}</span>
         </button>
 
         <button
@@ -275,7 +277,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
             const isCollapsed = Boolean(collapsedWorkspaces[ws.id])
             const wsSessions = sessions.filter((s) => s.workspaceId === ws.id)
             const isWsHomeActive =
-              activeWorkspaceId === ws.id && !activeSessionId && mainView === 'workspace'
+              activeWorkspaceId === ws.id && mainView === 'workspace'
 
             return (
               <div key={ws.id} className="space-y-0.5">
@@ -323,7 +325,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation()
-                      void createSession('chat', ws.id)
+                      openDraft(ws.id)
                       onNavigate?.()
                     }}
                     className={`ag-menu-tool size-6 !p-0 shrink-0 ${actionVisClass}`}

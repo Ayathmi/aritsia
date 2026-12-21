@@ -174,6 +174,7 @@ export interface AritsiaBridge {
   }
 
   openai: {
+    generateTitle: (input: { model: string; providerId?: string; prompt: string }) => Promise<string>
     fetchModels: (
       config: ApiEndpointConfig & { imageApiType?: string },
       fallbackBaseUrl?: string

@@ -305,7 +305,7 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
                       }}
                       className={`group relative rounded-xl p-2 border text-left transition ${
                         checked
-                          ? 'bg-ag-accent/12 border-ag-accent/55'
+                          ? 'bg-ag-accent/12 dark:bg-ag-active border-ag-accent/55'
                           : 'bg-ag-bg/70 border-ag-border hover:border-ag-borderStrong'
                       }`}
                     >

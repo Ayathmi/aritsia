@@ -165,7 +165,7 @@ function createAppTray(storage: StorageManager, subAgentManager: SubAgentManager
 function createMainWindow(storage: StorageManager): BrowserWindow {
   const isMac = process.platform === 'darwin'
   nativeTheme.themeSource = 'system'
-  const getThemeBg = () => (nativeTheme.shouldUseDarkColors ? '#09090b' : '#f3f4f7')
+  const getThemeBg = () => (nativeTheme.shouldUseDarkColors ? '#1d1d1d' : '#f3f4f7')
   const win = new BrowserWindow({
     width: 1400,
     height: 900,

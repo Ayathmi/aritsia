@@ -48,12 +48,25 @@ export const App: React.FC = () => {
 
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>('splash')
   const [openedJsonPaths, setOpenedJsonPaths] = useState<string[]>([])
+  const [sidebarVisible, setSidebarVisible] = useState(true)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null)
   const drawerSwipeStartRef = useRef<{ x: number; y: number } | null>(null)
   const androidTheme = useRef<boolean | undefined>(undefined)
 
   const isAndroid = window.aritsia.platform === 'android'
+
+  const [drawerLayout, setDrawerLayout] = useState(() => window.innerWidth < 768 || (isAndroid && window.innerHeight <= 440))
+  useLayoutEffect(() => {
+    const layout = window.matchMedia(isAndroid ? '(max-width: 767px), (max-height: 440px)' : '(max-width: 767px)')
+    const update = () => {
+      setDrawerLayout(layout.matches)
+      if (!layout.matches) setMobileSidebarOpen(false)
+    }
+    update()
+    layout.addEventListener('change', update)
+    return () => layout.removeEventListener('change', update)
+  }, [isAndroid])
 
   // Follow system light/dark theme automatically on Windows, macOS, Linux, and Android
   useLayoutEffect(() => {
@@ -166,7 +179,7 @@ export const App: React.FC = () => {
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) || null
   const activeSession = sessions.find((s) => s.id === activeSessionId) || null
 
-  const showMobileMenuButton =
+  const showNavigation =
     Boolean(initialized && settings?.onboardingCompleted) &&
     mainView !== 'settings' &&
     mainView !== 'trace' &&
@@ -221,7 +234,7 @@ export const App: React.FC = () => {
 
   // Swipe right anywhere in main content body (excluding TitleBar & Composer/inputs/scrollable elements) to open Sidebar
   const handleWorkspaceTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (mobileSidebarOpen || e.touches.length !== 1 || window.innerWidth >= 768) {
+    if (mobileSidebarOpen || e.touches.length !== 1 || !drawerLayout) {
       swipeStartRef.current = null
       return
     }
@@ -287,8 +300,11 @@ export const App: React.FC = () => {
       className="h-full w-full flex flex-col bg-ag-sidebar text-ag-text overflow-hidden"
     >
       <TitleBar
-        showMenuButton={showMobileMenuButton}
-        onToggleMenu={() => setMobileSidebarOpen((v) => !v)}
+        showMenuButton={showNavigation}
+        onToggleMenu={() => {
+          if (drawerLayout) setMobileSidebarOpen((open) => !open)
+          else setSidebarVisible((visible) => !visible)
+        }}
       />
 
       {!initialized || !settings ? (
@@ -325,14 +341,12 @@ export const App: React.FC = () => {
           onTouchEnd={handleWorkspaceTouchEnd}
           className="flex-1 flex min-h-0 overflow-hidden bg-ag-sidebar relative"
         >
-          {/* Desktop & Tablet (>=768px): fixed left sidebar */}
-          <div className="hidden md:flex h-full shrink-0">
+          <div className={!drawerLayout && sidebarVisible ? 'flex h-full shrink-0' : 'hidden'}>
             <Sidebar />
           </div>
 
-          {/* Mobile Phone (<768px): animated slide-over sidebar drawer (open via button or right-swipe) */}
           <div
-            className={`fixed inset-0 z-50 flex md:hidden transition-opacity duration-250 ease-out ${
+            className={`fixed inset-0 z-50 ${drawerLayout ? 'flex' : 'hidden'} transition-opacity duration-250 ease-out ${
               mobileSidebarOpen
                 ? 'opacity-100 pointer-events-auto'
                 : 'opacity-0 pointer-events-none'
@@ -352,7 +366,7 @@ export const App: React.FC = () => {
                 paddingTop: isAndroid ? 'var(--aritsia-inset-top, 0px)' : undefined,
                 paddingBottom: isAndroid ? 'var(--aritsia-inset-bottom, 0px)' : undefined
               }}
-              className={`relative z-10 h-full bg-ag-sidebar border-r border-white/[0.08] shadow-panel transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              className={`ag-drawer relative z-10 h-full bg-ag-sidebar shadow-panel transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full'
               }`}
             >
@@ -360,7 +374,7 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-ag-bg md:border-l border-ag-border overflow-hidden">
+          <main className="ag-workspace flex-1 flex flex-col min-w-0 min-h-0 bg-ag-bg overflow-hidden">
             {mainView === 'stats' ? (
               <StatsView />
             ) : activeWorkspace && activeSession ? (

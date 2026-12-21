@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { ComposerDrafts, emptyComposer, startChat, type ComposerDraft, type ModelChoice } from './composer-drafts'
 import type {
   AppSettings,
   AssistantContentBlock,
@@ -51,7 +52,7 @@ export interface ActiveTextTask {
   retryDelayMs?: number
 }
 
-interface AppState {
+interface AppState extends ComposerDraft {
   initialized: boolean
   settings: AppSettings | null
   pythonStatus: PythonRuntimeStatus | null
@@ -66,16 +67,9 @@ interface AppState {
   editingWorkflowId: string | null
   compactingSessions: Record<string, boolean>
 
-  // Composer state (per active session UX)
-  composerMode: ComposerMode
-  composerPrompt: string
-  composerAttachments: AttachmentItem[]
-  imageSize: ImageGenerationParams['size']
-  imageQuality: ImageGenerationParams['quality']
-  imageBackground: ImageGenerationParams['background']
-  imageCount: number
-  imageNegativePrompt: string
-  imageSeed?: number
+  workflowReturnPending: boolean
+  consumeWorkflowReturn: () => void
+  setAdvancedImageOptions: (open: boolean) => void
 
   // Concurrency, streaming & timeline insertion queues per session
   timelineQueues: Record<string, TimelineQueueState>
@@ -112,22 +106,13 @@ interface AppState {
   openWorkspaceHome: (workspaceId: string) => void
 
   // Sessions
-  createSession: (kind?: 'flow' | 'chat', workspaceId?: string) => Promise<Session | null>
+  openDraft: (workspaceId?: string) => void
   selectSession: (sessionId: string) => void
   renameSession: (sessionId: string, newTitle: string) => Promise<void>
   forkSessionAtItem: (sessionId: string, itemId: string, agentId?: string) => Promise<Session | null>
   deleteSession: (sessionId: string) => Promise<void>
   switchSessionWorkspaceIfUnstarted: (sessionId: string, newWorkspaceId: string) => Promise<void>
-  setSessionModels: (
-    sessionId: string,
-    patch: {
-      selectedTextProviderId?: string
-      selectedTextModel?: string
-      selectedImageProviderId?: string
-      selectedImageModel?: string
-      selectedReasoningEffort?: string
-    }
-  ) => Promise<void>
+  setSessionModels: (sessionId: string | null, patch: ModelChoice) => Promise<void>
   setSessionStatus: (sessionId: string, status: Session['status']) => Promise<void>
   recordMergeOnItem: (
     sessionId: string,
@@ -376,7 +361,30 @@ function updateItemsForAgent(
   }
 }
 
-export const useAppStore = create<AppState>((set, get) => ({
+const drafts = new ComposerDrafts()
+type StatePatch = Partial<AppState> | ((state: AppState) => Partial<AppState>)
+let settingsWrites: Promise<unknown> = Promise.resolve()
+
+function sessionForSend(state: AppState, settings: AppSettings) {
+  const session = state.sessions.find((item) => item.id === state.activeSessionId)
+  if (session) return session
+  const workspace = state.workspaces.find((ws) => ws.id === state.activeWorkspaceId)
+  if (workspace) return startChat(workspace, settings, state.draftModels, state.draftControlMode)
+  state.openWorkspaceModal()
+}
+
+async function listConversations() {
+  const sessions = await window.aritsia.session.list()
+  return sessions.filter((session) => session.started || session.items.length > 0)
+}
+
+function withMessage(sessions: Session[], session: Session) {
+  return sessions.some((item) => item.id === session.id)
+    ? sessions.map((item) => item.id === session.id ? session : item)
+    : [session, ...sessions]
+}
+
+const createAppState = (set: (patch: StatePatch) => void, get: () => AppState): AppState => ({
   initialized: false,
   settings: null,
   pythonStatus: null,
@@ -390,15 +398,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   editingWorkflowId: null,
   compactingSessions: {},
 
-  composerMode: 'text',
-  composerPrompt: '',
-  composerAttachments: [],
-  imageSize: 'auto',
-  imageQuality: 'auto',
-  imageBackground: 'auto',
-  imageCount: 1,
-  imageNegativePrompt: '',
-  imageSeed: undefined,
+  workflowReturnPending: false,
+  consumeWorkflowReturn: () => set({ workflowReturnPending: false }),
+  setAdvancedImageOptions: (open) => set({ advancedImageOptions: open }),
+  ...emptyComposer(),
 
   timelineQueues: {},
   activeTextTasks: {},
@@ -413,7 +416,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const [settings, workspaces, rawSessions, pythonStatus] = await Promise.all([
       window.aritsia.settings.get(),
       window.aritsia.workspace.list(),
-      window.aritsia.session.list(),
+      listConversations(),
       window.aritsia.python.status()
     ])
 
@@ -431,8 +434,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       )
     }
 
-    const activeWorkspaceId = workspaces[0]?.id ?? null
-    const firstSession = activeWorkspaceId
+    drafts.open(settings.storageRoot)
+    const savedDraft = drafts.restoreWorkspace(workspaces)
+    const activeWorkspaceId = savedDraft?.id ?? workspaces[0]?.id ?? null
+    const firstSession = !savedDraft && activeWorkspaceId
       ? sessions.find((s) => s.workspaceId === activeWorkspaceId) ?? null
       : null
 
@@ -447,23 +452,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
   },
 
-  updateSettings: async (patch, options) => {
-    const updated = await window.aritsia.settings.update(patch, options)
-    set({ settings: updated })
-    return updated
+  updateSettings: (patch, options) => {
+    const write = settingsWrites.then(async () => {
+      const settings = await window.aritsia.settings.update(patch, options)
+      set({ settings })
+      return settings
+    })
+    settingsWrites = write.catch(() => {})
+    return write
   },
 
   setLocale: async (locale) => {
-    const updated = await window.aritsia.settings.update({ locale })
-    set({ settings: updated })
+    await get().updateSettings({ locale })
   },
 
   migrateStorage: async (newRoot) => {
     const updated = await window.aritsia.settings.migrateStorage(newRoot)
     const [workspaces, sessions] = await Promise.all([
       window.aritsia.workspace.list(),
-      window.aritsia.session.list()
+      listConversations()
     ])
+    drafts.open(updated.storageRoot, true)
     set({ settings: updated, workspaces, sessions })
     return updated
   },
@@ -491,7 +500,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   updateWorkspace: async (id, patch) => {
     const ws = await window.aritsia.workspace.update(id, patch)
-    const sessions = await window.aritsia.session.list()
+    const sessions = await listConversations()
     set((st) => ({
       workspaces: st.workspaces.map((w) => (w.id === id ? ws : w)),
       sessions,
@@ -503,6 +512,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   deleteWorkspace: async (id) => {
     await window.aritsia.workspace.delete(id)
+    get().sessions.filter((sess) => sess.workspaceId === id).forEach((sess) => drafts.forget(sess.id))
     set((st) => {
       const remainingWs = st.workspaces.filter((w) => w.id !== id)
       const remainingSess = st.sessions.filter((s) => s.workspaceId !== id)
@@ -543,24 +553,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
   },
 
-  createSession: async (kind = 'chat', workspaceId) => {
-    const st = get()
-    const targetWsId = workspaceId || st.activeWorkspaceId || st.workspaces[0]?.id
-    if (!targetWsId) {
-      set({ workspaceModalOpen: true })
-      return null
-    }
-    const sess = await window.aritsia.session.create({ workspaceId: targetWsId, kind: kind || 'chat' })
-    set((prev) => ({
-      sessions: [sess, ...prev.sessions],
-      activeWorkspaceId: targetWsId,
-      activeSessionId: sess.id,
-      mainView: 'workspace',
-      composerMode: 'text',
-      composerPrompt: '',
-      composerAttachments: []
-    }))
-    return sess
+  openDraft: (workspaceId) => {
+    const state = get()
+    const target = workspaceId || drafts.draftWorkspace(state.workspaces)?.id || state.activeWorkspaceId || state.workspaces[0]?.id
+    if (target) state.openWorkspaceHome(target)
+    else state.openWorkspaceModal()
   },
 
   selectSession: (sessionId) => {
@@ -591,14 +588,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     const sess = st.sessions.find((s) => s.id === sessionId)
     if (!sess || sess.title === trimmed) return
     const updated: Session = { ...sess, title: trimmed }
-    const saved = await window.aritsia.session.save(updated)
-    set((prev) => ({
-      sessions: prev.sessions.map((s) => (s.id === sessionId ? saved : s))
-    }))
+    set({ sessions: st.sessions.map((s) => s.id === sessionId ? updated : s) })
+    await window.aritsia.session.save(updated)
   },
 
   deleteSession: async (sessionId) => {
     await window.aritsia.session.delete(sessionId)
+    drafts.forget(sessionId)
     set((st) => ({
       sessions: st.sessions.filter((s) => s.id !== sessionId),
       activeSessionId: st.activeSessionId === sessionId ? null : st.activeSessionId
@@ -620,30 +616,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setSessionModels: async (sessionId, patch) => {
-    const st = get()
-    const sess = st.sessions.find((s) => s.id === sessionId)
-    if (!sess) return
-    const updated: Session = {
-      ...sess,
-      selectedTextProviderId:
-        patch.selectedTextProviderId !== undefined
-          ? patch.selectedTextProviderId
-          : sess.selectedTextProviderId,
-      selectedTextModel: patch.selectedTextModel ?? sess.selectedTextModel,
-      selectedImageProviderId:
-        patch.selectedImageProviderId !== undefined
-          ? patch.selectedImageProviderId
-          : sess.selectedImageProviderId,
-      selectedImageModel: patch.selectedImageModel ?? sess.selectedImageModel,
-      selectedReasoningEffort:
-        patch.selectedReasoningEffort !== undefined
-          ? patch.selectedReasoningEffort
-          : sess.selectedReasoningEffort
+    const state = get()
+    if (!sessionId) {
+      set({ draftModels: { ...state.draftModels, ...patch } })
+      return
     }
-    const saved = await window.aritsia.session.save(updated)
-    set((prev) => ({
-      sessions: prev.sessions.map((s) => (s.id === sessionId ? saved : s))
-    }))
+    const session = state.sessions.find((item) => item.id === sessionId)
+    if (!session) return
+    const subId = state.activeAgentBySession[sessionId]
+    const updated = subId ? {
+      ...session,
+      subAgents: session.subAgents?.map((agent) => agent.id === subId ? { ...agent, ...patch } : agent)
+    } : { ...session, ...patch }
+    set({ sessions: state.sessions.map((s) => s.id === sessionId ? updated : s) })
+    await window.aritsia.session.save(updated)
   },
 
   setSessionStatus: async (sessionId, status) => {
@@ -734,6 +720,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeWorkflowEditor: () =>
     set({
       mainView: 'settings',
+      workflowReturnPending: true,
       editingWorkflowId: null
     }),
 
@@ -886,17 +873,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setControlMode: async (mode) => {
     const st = get()
-    const updatedSettings = await window.aritsia.settings.update({ controlMode: mode })
     const activeSess = st.sessions.find((s) => s.id === st.activeSessionId)
     if (activeSess) {
-      const updatedSess: Session = { ...activeSess, controlMode: mode }
-      const saved = await window.aritsia.session.save(updatedSess)
-      set((prev) => ({
-        settings: updatedSettings,
-        sessions: prev.sessions.map((s) => (s.id === activeSess.id ? saved : s))
-      }))
+      const updated = { ...activeSess, controlMode: mode }
+      set({ sessions: st.sessions.map((s) => s.id === updated.id ? updated : s) })
+      await window.aritsia.session.save(updated)
     } else {
-      set({ settings: updatedSettings })
+      set({ draftControlMode: mode })
     }
   },
 
@@ -1014,12 +997,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const st = get()
     if (!st.settings) return
 
-    let session = st.sessions.find((s) => s.id === st.activeSessionId)
-    if (!session) {
-      const created = await st.createSession('chat')
-      if (!created) return
-      session = created
-    }
+    const session = sessionForSend(st, st.settings)
+    if (!session) return
 
     const promptText = (overrideText ?? st.composerPrompt).trim()
     const attachments = overrideAttachments ?? st.composerAttachments
@@ -1044,6 +1023,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       session.selectedTextProviderId ||
       st.settings.defaultTextProviderId
     const imageProviderId = session.selectedImageProviderId || st.settings.defaultImageProviderId
+    if (textProviderId && !st.settings.providers.some((p) => p.id === textProviderId)) {
+      st.showToast(st.settings.locale === 'zh_CN' ? '原供应商已移除，请重新选择文本模型' : 'Provider removed. Select a text model again.')
+      return
+    }
     if (!model) {
       st.showToast(
         st.settings.locale === 'zh_CN'
@@ -1130,22 +1113,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     const taskKey = activeSub ? activeSub.id : session.id
 
     set((prev) => ({
-      sessions: prev.sessions.map((s) => (s.id === session!.id ? updatedSession : s)),
+      sessions: withMessage(prev.sessions, updatedSession),
+      activeSessionId: session.id,
       composerPrompt: overrideText !== undefined ? prev.composerPrompt : '',
       composerAttachments: overrideAttachments !== undefined ? prev.composerAttachments : [],
       activeTextTasks: {
         ...prev.activeTextTasks,
         [taskKey]: {
           requestId,
-          sessionId: session!.id,
+          sessionId: session.id,
           itemId: assistantItemId,
           liveTokensPerSecond: 0
         }
       },
       timelineQueues: {
         ...prev.timelineQueues,
-        [session!.id]: {
-          ...(prev.timelineQueues[session!.id] || createInitialQueueState()),
+        [session.id]: {
+          ...(prev.timelineQueues[session.id] || createInitialQueueState()),
           phase: 'outputting'
         }
       }
@@ -1153,10 +1137,19 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     await window.aritsia.session.save(updatedSession)
 
-    const resolvedEffort =
-      updatedSession.selectedReasoningEffort !== undefined
-        ? updatedSession.selectedReasoningEffort
-        : st.settings.reasoningEffort
+    if (!activeSub && !session.started) {
+      const firstRequest = promptText || attachments.map((item) => item.name).join(', ')
+      void window.aritsia.openai.generateTitle({ model, providerId: textProviderId, prompt: firstRequest })
+        .then(async (title) => {
+          const latest = get().sessions.find((s) => s.id === session.id)
+          if (latest?.title === updatedSession.title && latest.items[0]?.id === userItem.id) {
+            await get().renameSession(session.id, title)
+          }
+        })
+        .catch((error) => console.warn('Could not summarize the conversation title', error))
+    }
+    const resolvedEffort = activeSub?.selectedReasoningEffort ??
+      updatedSession.selectedReasoningEffort ?? st.settings.reasoningEffort
 
     void window.aritsia.openai.sendText({
       requestId,
@@ -1189,12 +1182,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const st = get()
     if (!st.settings) return
 
-    let session = st.sessions.find((s) => s.id === st.activeSessionId)
-    if (!session) {
-      const created = await st.createSession('chat')
-      if (!created) return
-      session = created
-    }
+    const session = sessionForSend(st, st.settings)
+    if (!session) return
     if (get().activeImageTasks[session.id]) return
 
     const promptText = (override?.prompt ?? st.composerPrompt).trim()
@@ -1207,6 +1196,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const model = session.selectedImageModel || st.settings.defaultImageModel
+    const imageProviderId = session.selectedImageProviderId || st.settings.defaultImageProviderId
+    if (imageProviderId && !st.settings.providers.some((p) => p.id === imageProviderId)) {
+      st.showToast(st.settings.locale === 'zh_CN' ? '原供应商已移除，请重新选择生图模型' : 'Provider removed. Select an image model again.')
+      return
+    }
     if (!model) {
       st.showToast(
         st.settings.locale === 'zh_CN'
@@ -1273,13 +1267,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     set((prev) => ({
-      sessions: prev.sessions.map((s) => (s.id === session!.id ? updatedSession : s)),
+      sessions: withMessage(prev.sessions, updatedSession),
+      activeSessionId: session.id,
       composerPrompt: override?.prompt !== undefined ? prev.composerPrompt : '',
       activeImageTasks: {
         ...prev.activeImageTasks,
-        [session!.id]: {
+        [session.id]: {
           requestId,
-          sessionId: session!.id,
+          sessionId: session.id,
           itemId,
           params: genParams,
           originPromptItemId,
@@ -1296,7 +1291,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       workspaceId: updatedSession.workspaceId,
       sessionId: updatedSession.id,
       itemId,
-      providerId: updatedSession.selectedImageProviderId || st.settings.defaultImageProviderId,
+      providerId: imageProviderId,
       params: genParams
     })
   },
@@ -2084,4 +2079,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       await Promise.all(toSave.map((s) => window.aritsia.session.save(s).catch(() => s)))
     }
   }
-}))
+})
+
+export const useAppStore = create<AppState>((commit, get) => createAppState((patch) => {
+  commit((previous) => {
+    const delta = typeof patch === 'function' ? patch(previous) : patch
+    if (!previous.initialized && !delta.initialized) return delta
+    const next = { ...previous, ...delta }
+    const draft = drafts.transition(previous, next, !previous.initialized, 'composerPrompt' in delta)
+    return { ...delta, ...draft }
+  })
+}, get))

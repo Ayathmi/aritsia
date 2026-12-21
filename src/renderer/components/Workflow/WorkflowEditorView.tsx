@@ -1,946 +1,400 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft,
-  Save,
-  Plus,
-  Trash2,
-  Play,
-  GitBranch,
-  Repeat,
-  CornerDownRight,
-  Flag,
-  MessageSquarePlus,
-  CheckCircle2,
-  Download,
-  Upload
+  ArrowLeft, Boxes, ChevronRight, CopyPlus, FileDown, FileUp, Keyboard, MousePointer2,
+  PanelRight, Play, Plus, Redo2, Save, SquareDashedMousePointer, Trash2, Undo2, Ungroup, X
 } from 'lucide-react'
-import type {
-  ControlMode,
-  WorkflowConditionItem,
-  WorkflowConditionKind,
-  WorkflowLogicGate,
-  WorkflowNode,
-  WorkflowNodeType,
-  WorkflowTemplate
-} from '@shared/types'
-import { controlModeOptions } from '../ui/controlModeOptions'
-import { t } from '@shared/i18n'
+import type { WorkflowNode, WorkflowNodeType, WorkflowTemplate } from '@shared/types'
 import {
-  BUILTIN_WORKFLOW_TEMPLATES,
-  deriveWorkflowEdges,
-  simulateWorkflowGraph
-} from '@shared/workflow-engine'
+  copyItems, deleteItems, graphCards, graphPath, groupItems, moveItems, openGraph, outputFields,
+  pasteItems, saveGraph, ungroupItems, type GraphDocument, type GraphFragment, type Outlet, type Position
+} from '@shared/workflow-graph'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { useAndroidPhoneLayout } from '../../utils/android-layout'
-import { MenuSelect } from '../ui/MenuSelect'
+import { AnchoredPopover } from '../ui/AnchoredPopover'
+import { GraphCanvas, type CanvasHandle } from './GraphCanvas'
+import { GraphInspector, Simulation } from './GraphInspector'
+import { Tool, cardHeight, cardWidth, nodeStyles, nodeTypes } from './graph-ui'
+import './workflow.css'
 
-const NODE_W = 210
-const NODE_H = 88
-
-type TargetField = 'nextNodeId' | 'trueTargetId' | 'falseTargetId' | 'loopBodyTargetId' | 'loopExitTargetId'
-
-interface CanvasPoint {
-  x: number
-  y: number
+interface Snapshot {
+  doc: GraphDocument
+  scope?: string
+  selection: string[]
 }
 
-function defaultNewWorkflow(): WorkflowTemplate {
-  const now = Date.now()
-  return {
-    id: `wf_${now}_${Math.random().toString(36).slice(2, 5)}`,
-    name: '新工作流',
-    description: '',
-    category: 'Custom',
-    controlMode: 'accelerate',
-    systemPrompt: '',
-    steps: [],
-    nodes: [
-      { id: 'n_start', type: 'start', title: '开始', x: 40, y: 140, nextNodeId: 'n_step1' },
-      {
-        id: 'n_step1',
-        type: 'step',
-        title: '步骤 1',
-        role: 'Artist',
-        promptTemplate: '请根据当前素材生成初版结果',
-        x: 300,
-        y: 140,
-        nextNodeId: 'n_logic1'
-      },
-      {
-        id: 'n_logic1',
-        type: 'logic',
-        title: '输出检查',
-        gate: 'AND',
-        conditions: [
-          { id: 'c_1', kind: 'output_success' },
-          { id: 'c_2', kind: 'has_image' }
-        ],
-        trueTargetId: 'n_end',
-        falseTargetId: 'n_step1',
-        x: 560,
-        y: 140
-      },
-      { id: 'n_end', type: 'end', title: '结束', x: 830, y: 140 }
-    ],
-    createdAt: now,
-    updatedAt: now
-  }
-}
+type Panel = 'properties' | 'simulation' | 'keys'
 
-const NODE_TYPE_STYLES: Record<WorkflowNodeType, { badge: string; border: string; labelZh: string; labelEn: string }> = {
-  start: { badge: 'bg-emerald-500/20 text-ag-success', border: 'border-emerald-400/40', labelZh: '开始', labelEn: 'Start' },
-  step: { badge: 'bg-sky-500/20 text-ag-accent', border: 'border-sky-400/40', labelZh: '提示词步骤', labelEn: 'Prompt Step' },
-  logic: { badge: 'bg-amber-500/20 text-ag-warn', border: 'border-amber-400/40', labelZh: '逻辑门', labelEn: 'Logic Gate' },
-  loop: { badge: 'bg-purple-500/20 text-ag-accentStrong', border: 'border-purple-400/40', labelZh: '次数循环', labelEn: 'Loop' },
-  jump: { badge: 'bg-cyan-500/20 text-ag-accentStrong', border: 'border-cyan-400/40', labelZh: '跳转', labelEn: 'Jump' },
-  end: { badge: 'bg-ag-active text-ag-secondary', border: 'border-ag-borderStrong', labelZh: '结束', labelEn: 'End' }
-}
-
-/**
- * Items 6 & 7: Fullscreen visual workflow node editor supporting linear steps,
- * per-step prompt injection, Logic Gates (AND/OR/NOT/XOR) with output_success /
- * has_image / image_count_enough checks, count loops, jumps, and live simulation.
- */
-export const WorkflowEditorView: React.FC = () => {
+export function WorkflowEditorView() {
   const settings = useAppStore((s) => s.settings)!
-  const editingWorkflowId = useAppStore((s) => s.editingWorkflowId)
+  const editingId = useAppStore((s) => s.editingWorkflowId)
   const updateSettings = useAppStore((s) => s.updateSettings)
-  const closeWorkflowEditor = useAppStore((s) => s.closeWorkflowEditor)
+  const close = useAppStore((s) => s.closeWorkflowEditor)
   const showToast = useAppStore((s) => s.showToast)
-  const locale = settings.locale
-  const isAndroid = window.aritsia.platform === 'android'
-  const isAndroidPhone = useAndroidPhoneLayout()
+  const zh = settings.locale === 'zh_CN'
+  const phone = useAndroidPhoneLayout()
+  const mod = window.aritsia.platform === 'darwin' ? '⌘' : 'Ctrl'
+  const [state, setState] = useState<Snapshot>(() => {
+    const existing = settings.workflowTemplates?.find((wf) => wf.id === editingId)
+    const now = Date.now()
+    const doc = openGraph(existing ?? {
+      id: 'wf_' + crypto.randomUUID(), name: zh ? '新工作流' : 'New workflow',
+      description: '', category: '', systemPrompt: '', steps: [],
+      controlMode: settings.controlMode, createdAt: now, updatedAt: now
+    })
+    return { doc, selection: [] }
+  })
+  const { doc, selection, scope } = state
+  const [panel, setPanel] = useState<Panel | null>(() => window.innerWidth >= 1024 ? 'properties' : null)
+  const [multi, setMulti] = useState(false)
+  const [library, setLibrary] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [revision, setRevision] = useState(0)
+  const history = useRef<{ past: Snapshot[]; future: Snapshot[] }>({ past: [], future: [] })
+  const clipboard = useRef<GraphFragment | null>(null)
+  const canvas = useRef<CanvasHandle>(null)
+  const anchor = useRef<HTMLButtonElement>(null)
+  const insertion = useRef<Position | null>(null)
+  const file = useRef<HTMLInputElement>(null)
+  const cards = useMemo(() => graphCards(doc, scope), [doc.nodes, doc.subgraphs, scope])
+  const path = graphPath(doc, scope)
+  const selected = selection.length === 1 ? cards.find((c) => c.item.id === selection[0])?.item : null
 
-  const savedWorkflows = settings.workflowTemplates || []
+  const select = (ids: string[]) => setState((s) => ({ ...s, selection: ids }))
+  function commit(next: GraphDocument, ids = selection, parent: string | null | undefined = scope) {
+    const { past, future } = history.current
+    past.push(state)
+    if (past.length > 100) past.shift()
+    future.length = 0
+    setState({ doc: next, selection: ids, scope: parent ?? undefined })
+  }
 
-  const initialWf = useMemo<WorkflowTemplate>(() => {
-    if (editingWorkflowId) {
-      const found =
-        savedWorkflows.find((w) => w.id === editingWorkflowId) ||
-        BUILTIN_WORKFLOW_TEMPLATES.find((w) => w.id === editingWorkflowId)
-      if (found) {
-        const cloned = structuredClone(found)
-        if (!cloned.nodes || cloned.nodes.length === 0) {
-          cloned.nodes = defaultNewWorkflow().nodes
-        }
-        return cloned
+  function travel(redo: boolean) {
+    const { past, future } = history.current
+    const next = (redo ? future : past).pop()
+    if (!next) return
+    canvas.current?.cancel()
+    const reverse = redo ? past : future
+    reverse.push(state)
+    setState(next)
+  }
+
+  function enter(id?: string) {
+    setState({ doc, scope: id, selection: [] })
+    setMulti(false)
+  }
+
+  const leave = () => {
+    if (scope) enter(path.at(-1)!.parentId)
+    else close()
+  }
+
+  useAndroidBackHandler(!phone, () => {
+    if (canvas.current?.cancel()) return
+    if (panel && window.innerWidth < 1024) setPanel(null)
+    else leave()
+  })
+  useEffect(() => { if (phone) close() }, [phone, close])
+
+  function togglePanel(next: Panel) {
+    setPanel(panel === next ? null : next)
+  }
+
+  function openLibrary(point?: Position) {
+    insertion.current = point ?? null
+    setLibrary(true)
+  }
+
+  function add(type: WorkflowNodeType) {
+    setLibrary(false)
+    const id = crypto.randomUUID()
+    const center = insertion.current ?? canvas.current!.center()
+    const from = !insertion.current && selected && selected.type !== 'subgraph' ? selected : null
+    const freeField = from && outputFields(from).find((field) => !from[field])
+    const connect = type !== 'start' && from && freeField
+    const pos = connect ? { x: from.x + 320, y: from.y } : { x: center.x - cardWidth / 2, y: center.y - 60 }
+    if (connect) {
+      const left = Math.min(...cards.map((card) => card.item.x))
+      const columns = Math.max(2, Math.floor((canvas.current!.width() + 48) / 290))
+      if (pos.x - left >= columns * 320) {
+        pos.x = left
+        pos.y = from.y + 240
       }
     }
-    return defaultNewWorkflow()
-  }, [editingWorkflowId])
-
-  const [wf, setWf] = useState<WorkflowTemplate>(initialWf)
-  const [selectedNodeId, setSelectedNodeId] = useState<string>(initialWf.nodes?.[1]?.id || initialWf.nodes?.[0]?.id || '')
-  const [simSuccess, setSimSuccess] = useState(true)
-  const [simHasImage, setSimHasImage] = useState(true)
-  const [simImgCount, setSimImgCount] = useState(1)
-  const [simResult, setSimResult] = useState<
-    Array<{ nodeId: string; title: string; type: WorkflowNodeType; note: string }> | null
-  >(null)
-
-  const dragRef = useRef<{ node: WorkflowNode; pointerId: number; start: CanvasPoint } | null>(null)
-  const touchesRef = useRef(new Map<number, CanvasPoint>())
-  const panAnchorRef = useRef<{ center: CanvasPoint; scroll: CanvasPoint } | null>(null)
-  const panGestureRef = useRef(false)
-
-  useEffect(() => {
-    setWf(initialWf)
-    setSelectedNodeId(initialWf.nodes?.[1]?.id || initialWf.nodes?.[0]?.id || '')
-    setSimResult(null)
-  }, [initialWf])
-
-  useAndroidBackHandler(true, () => {
-    closeWorkflowEditor()
-    return true
-  })
-
-  useEffect(() => {
-    if (isAndroidPhone) closeWorkflowEditor()
-  }, [isAndroidPhone, closeWorkflowEditor])
-
-  const nodes = wf.nodes || []
-  const edges = useMemo(() => deriveWorkflowEdges(nodes), [nodes])
-  const selectedNode = nodes.find((n) => n.id === selectedNodeId) || null
-
-  const updateNode = (id: string, updater: (n: WorkflowNode) => WorkflowNode) => {
-    setWf((prev) => ({
-      ...prev,
-      nodes: (prev.nodes || []).map((n) => (n.id === id ? updater(n) : n))
-    }))
-  }
-
-  const targetOptions = nodes
-    .filter((node) => node.id !== selectedNodeId)
-    .map((node) => ({
-      value: node.id,
-      label: node.title,
-      detail: locale === 'zh_CN' ? NODE_TYPE_STYLES[node.type].labelZh : NODE_TYPE_STYLES[node.type].labelEn
-    }))
-
-  function renderTargetMenu(node: WorkflowNode, field: TargetField, label: string, tone = 'text-ag-secondary') {
-    const emptyLabel = field === 'nextNodeId'
-      ? locale === 'zh_CN' ? '无 / 结束' : 'None / End'
-      : locale === 'zh_CN' ? '未连接' : 'Not connected'
-    return (
-      <div className="min-w-0">
-        <span className={`block text-[11.5px] mb-1 ${tone}`}>{label}</span>
-        <MenuSelect
-          label={label}
-          value={node[field] || ''}
-          onChange={(value) => updateNode(node.id, (n) => ({ ...n, [field]: value || undefined }))}
-          options={[{ value: '', label: emptyLabel }, ...targetOptions]}
-        />
-      </div>
-    )
-  }
-
-  const addNode = (type: WorkflowNodeType) => {
-    const id = `n_${type}_${Date.now().toString(36)}`
-    const maxX = nodes.reduce((m, n) => Math.max(m, n.x), 40)
-    const base: WorkflowNode = {
-      id,
-      type,
-      title:
-        locale === 'zh_CN'
-          ? `${NODE_TYPE_STYLES[type].labelZh} ${nodes.length}`
-          : `${NODE_TYPE_STYLES[type].labelEn} ${nodes.length}`,
-      x: Math.min(1100, maxX + 120),
-      y: 120 + (nodes.length % 3) * 115,
-      ...(type === 'step' ? { role: 'Artist', promptTemplate: '' } : {}),
-      ...(type === 'logic'
-        ? {
-            gate: 'AND' as WorkflowLogicGate,
-            conditions: [{ id: `c_${Date.now()}`, kind: 'output_success' as WorkflowConditionKind }]
-          }
-        : {}),
+    while (cards.some((card) => Math.abs(card.item.x - pos.x) < cardWidth + 20 &&
+      pos.y < card.item.y + cardHeight(card) + 16 && pos.y + 168 > card.item.y)) pos.y += 184
+    const count = doc.nodes.filter((n) => n.type === type).length
+    const name = nodeStyles[type][zh ? 'zh' : 'en']
+    const node: WorkflowNode = {
+      id, type, ...pos, parentId: scope, title: count ? `${name} ${count + 1}` : name,
+      ...(type === 'logic' ? { gate: 'AND', conditions: [{ id: crypto.randomUUID(), kind: 'output_success' }] } : {}),
       ...(type === 'loop' ? { maxIterations: 2 } : {})
     }
-    setWf((prev) => ({ ...prev, nodes: [...(prev.nodes || []), base] }))
-    setSelectedNodeId(id)
+    const previous = connect ? doc.nodes.map((n) => n === from ? { ...n, [connect]: id } : n) : doc.nodes
+    commit({ ...doc, nodes: [...previous, node] }, [id])
+    if (panel) setPanel('properties')
+    if (!insertion.current) requestAnimationFrame(() => canvas.current?.fit())
   }
 
-  const deleteNode = (id: string) => {
-    setWf((prev) => ({
-      ...prev,
-      nodes: (prev.nodes || [])
-        .filter((n) => n.id !== id)
-        .map((n) => ({
-          ...n,
-          nextNodeId: n.nextNodeId === id ? undefined : n.nextNodeId,
-          trueTargetId: n.trueTargetId === id ? undefined : n.trueTargetId,
-          falseTargetId: n.falseTargetId === id ? undefined : n.falseTargetId,
-          loopBodyTargetId: n.loopBodyTargetId === id ? undefined : n.loopBodyTargetId,
-          loopExitTargetId: n.loopExitTargetId === id ? undefined : n.loopExitTargetId
-        }))
-    }))
-    if (selectedNodeId === id) setSelectedNodeId('')
+  function group() {
+    if (!selection.length) return
+    const title = (zh ? '子图 ' : 'Subgraph ') + (doc.subgraphs.length + 1)
+    const next = groupItems(doc, selection, title)
+    commit(next, [next.subgraphs.at(-1)!.id])
   }
 
-  const handleSave = async () => {
-    if (!wf.name.trim()) {
-      showToast(locale === 'zh_CN' ? '请填写工作流名称' : 'Please enter a workflow name')
-      return
+  function ungroup() {
+    if (selected?.type !== 'subgraph') return
+    const ids = [...doc.nodes, ...doc.subgraphs].filter((n) => n.parentId === selected.id).map((n) => n.id)
+    commit(ungroupItems(doc, selected.id), ids)
+    requestAnimationFrame(() => canvas.current?.fit())
+  }
+
+  function remove() {
+    if (selection.length) commit(deleteItems(doc, selection), [])
+  }
+
+  function paste(source: GraphFragment) {
+    const items = [...source.nodes, ...source.subgraphs]
+    const center = canvas.current!.center()
+    const base = items[0]
+    const offset = { x: center.x - base.x - cardWidth / 2, y: center.y - base.y - 60 }
+    while (cards.some((c) => Math.abs(c.item.x - base.x - offset.x) < 32 &&
+      Math.abs(c.item.y - base.y - offset.y) < 32)) { offset.x += 40; offset.y += 40 }
+    const next = pasteItems(doc, source, offset, scope)
+    commit(next.doc, next.selection)
+  }
+
+  function connect({ node, field }: Outlet, id: string) {
+    if (id === node.id || id === node[field]) return
+    const nodes = doc.nodes.map((n) => n.id === node.id ? { ...n, [field]: id } : n)
+    commit({ ...doc, nodes })
+  }
+
+  async function save(exit: boolean) {
+    if (saving) return
+    if (!doc.name.trim()) return showToast(zh ? '请填写工作流名称' : 'Enter a workflow name')
+    const next = saveGraph(doc)
+    const list = settings.workflowTemplates ?? []
+    const workflowTemplates = list.some((wf) => wf.id === doc.id)
+      ? list.map((wf) => wf.id === doc.id ? next : wf) : [next, ...list]
+    setSaving(true)
+    try {
+      await updateSettings({ workflowTemplates })
+      showToast((zh ? '工作流已保存 · ' : 'Workflow saved · ') + next.name)
+      if (exit) close()
+    } catch (err) {
+      showToast(String(err))
+    } finally {
+      setSaving(false)
     }
-    const derivedSteps = nodes
-      .filter((n) => n.type === 'step')
-      .map((n) => ({
-        id: n.id,
-        title: n.title,
-        role: n.role || 'Artist',
-        promptTemplate: n.promptTemplate || ''
-      }))
-    const finalWf: WorkflowTemplate = {
-      ...wf,
-      name: wf.name.trim(),
-      steps: derivedSteps,
-      edges,
-      updatedAt: Date.now()
-    }
-    const existingIdx = savedWorkflows.findIndex((w) => w.id === finalWf.id)
-    const nextList =
-      existingIdx >= 0
-        ? savedWorkflows.map((w, i) => (i === existingIdx ? finalWf : w))
-        : [finalWf, ...savedWorkflows]
-    await updateSettings({ workflowTemplates: nextList })
-    showToast(locale === 'zh_CN' ? `已保存工作流：${finalWf.name}` : `Saved workflow: ${finalWf.name}`)
-    closeWorkflowEditor()
   }
 
-  const handleExportJson = () => {
-    const blob = new Blob([JSON.stringify({ ...wf, edges }, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${wf.name.replace(/[^\w\u4e00-\u9fa5-]+/g, '_') || 'workflow'}.json`
-    a.click()
+  function exportJson() {
+    const json = JSON.stringify(saveGraph(doc), null, 2)
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = (doc.name.replace(/[^\w\u4e00-\u9fa5-]+/g, '_') || 'workflow') + '.json'
+    link.click()
     URL.revokeObjectURL(url)
   }
 
-  const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result || '')) as WorkflowTemplate
-        if (!parsed || typeof parsed.name !== 'string') throw new Error('Invalid workflow JSON')
-        setWf({
-          ...parsed,
-          id: wf.id,
-          nodes: Array.isArray(parsed.nodes) && parsed.nodes.length > 0 ? parsed.nodes : defaultNewWorkflow().nodes,
-          updatedAt: Date.now()
-        })
-        showToast(locale === 'zh_CN' ? '已导入工作流节点图' : 'Imported workflow graph')
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err))
-      }
-    }
-    reader.readAsText(file)
+  async function importJson(e: React.ChangeEvent<HTMLInputElement>) {
+    const source = e.target.files?.[0]
+    if (!source) return
     e.target.value = ''
-  }
-
-  const canvasW = Math.max(1240, nodes.reduce((m, n) => Math.max(m, n.x + NODE_W + 140), 1240))
-  const canvasH = Math.max(640, nodes.reduce((m, n) => Math.max(m, n.y + NODE_H + 140), 640))
-
-  const getTouchCenter = (): CanvasPoint | null => {
-    const [first, second] = touchesRef.current.values()
-    if (!first || !second) return null
-    return { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 }
-  }
-
-  const anchorPan = (canvas: HTMLDivElement) => {
-    const center = getTouchCenter()
-    panAnchorRef.current = center
-      ? { center, scroll: { x: canvas.scrollLeft, y: canvas.scrollTop } }
-      : null
-  }
-
-  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return
-    const canvas = e.currentTarget
-    const target = e.target as Element
-    const isButton = Boolean(target.closest('button'))
-    const point = { x: e.clientX, y: e.clientY }
-    const isTouch = isAndroid && e.pointerType === 'touch'
-
-    if (isTouch) {
-      const touches = touchesRef.current
-      touches.set(e.pointerId, point)
-      if (touches.size >= 2) {
-        dragRef.current = null
-        panGestureRef.current = true
-        anchorPan(canvas)
-        for (const pointerId of touches.keys()) canvas.setPointerCapture(pointerId)
-      }
-      if (panGestureRef.current) return
+    try {
+      const parsed = JSON.parse(await source.text()) as WorkflowTemplate
+      if (typeof parsed.name !== 'string') throw new Error(zh ? '请选择单个工作流文件' : 'Choose a single workflow file')
+      const imported = openGraph({ ...parsed, id: doc.id })
+      commit(imported, [], null)
+      setRevision((n) => n + 1)
+    } catch (err) {
+      showToast(String(err))
     }
-
-    if (isButton) return
-    const nodeId = target.closest('[data-workflow-node]')?.getAttribute('data-workflow-node')
-    const node = nodes.find((candidate) => candidate.id === nodeId)
-    if (node) {
-      setSelectedNodeId(node.id)
-      dragRef.current = { node, pointerId: e.pointerId, start: point }
-    }
-    if (node || isTouch) canvas.setPointerCapture(e.pointerId)
   }
 
-  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (touchesRef.current.has(e.pointerId)) {
-      touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
-      if (panGestureRef.current) {
-        const center = getTouchCenter()
-        const anchor = panAnchorRef.current
-        if (center && anchor) {
-          e.currentTarget.scrollLeft = anchor.scroll.x + anchor.center.x - center.x
-          e.currentTarget.scrollTop = anchor.scroll.y + anchor.center.y - center.y
-        }
+  const shortcuts = [
+    [mod + ' + S', zh ? '保存并继续编辑' : 'Save without closing'],
+    [mod + ' + Z / Y', zh ? '撤销 / 重做' : 'Undo / Redo'],
+    [mod + ' + A', zh ? '全选当前层级' : 'Select this level'],
+    [mod + ' + C / V', zh ? '复制 / 粘贴' : 'Copy / Paste'],
+    [mod + ' + D', zh ? '创建副本' : 'Duplicate'],
+    [mod + ' + G', zh ? '封装为子图' : 'Create subgraph'],
+    [mod + ' + ⇧ + G', zh ? '解散子图' : 'Unpack subgraph'],
+    [mod + ' + Enter', zh ? '模拟执行' : 'Simulate'],
+    ['N', zh ? '添加节点' : 'Add node'],
+    ['Delete', zh ? '删除所选' : 'Delete selection'],
+    ['Space', zh ? '按住拖动画布' : 'Hold to pan'],
+    ['Alt + − / +', zh ? '缩小 / 放大' : 'Zoom out / in'],
+    ['.', zh ? '适应所选节点' : 'Fit selection'],
+    ['Esc', zh ? '取消选择 / 返回上层' : 'Deselect / Up one level']
+  ]
+
+  useEffect(() => {
+    const shortcuts = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented || library || document.querySelector('.ag-menu-panel')) return
+      const key = e.key.toLowerCase()
+      const ctrl = e.ctrlKey || e.metaKey
+      if (ctrl && key === 's') {
+        e.preventDefault()
+        if (!e.repeat) void save(false)
         return
       }
+      if ((e.target as Element).closest('input,textarea,[contenteditable]')) return
+      if (ctrl && key === 'a') select(cards.map((c) => c.item.id))
+      else if (ctrl && key === 'z') travel(e.shiftKey)
+      else if (ctrl && key === 'y') travel(true)
+      else if (ctrl && key === 'g') e.shiftKey ? ungroup() : group()
+      else if (ctrl && key === 'c' && selection.length) clipboard.current = copyItems(doc, selection)
+      else if (ctrl && key === 'v' && clipboard.current) paste(clipboard.current)
+      else if (ctrl && key === 'd' && selection.length) paste(copyItems(doc, selection))
+      else if (ctrl && key === 'enter') setPanel('simulation')
+      else if (key === 'delete' || key === 'backspace') remove()
+      else if (!ctrl && key === 'n') openLibrary()
+      else if (key === '.') canvas.current!.fit(selection)
+      else if (e.altKey && ['=', '+', '-'].includes(key)) canvas.current!.zoom(key === '-' ? 0.8 : 1.25)
+      else if (key === 'escape') {
+        if (canvas.current?.cancel()) return
+        if (selection.length) select([])
+        else if (scope) leave()
+        else setPanel(null)
+      } else return
+      e.preventDefault()
     }
+    window.addEventListener('keydown', shortcuts)
+    return () => window.removeEventListener('keydown', shortcuts)
+  })
 
-    const drag = dragRef.current
-    if (drag?.pointerId !== e.pointerId) return
-    const x = Math.max(16, Math.round(drag.node.x + e.clientX - drag.start.x))
-    const y = Math.max(16, Math.round(drag.node.y + e.clientY - drag.start.y))
-    updateNode(drag.node.id, (node) => ({ ...node, x, y }))
-  }
-
-  const handleCanvasPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null
-    if (touchesRef.current.delete(e.pointerId)) {
-      anchorPan(e.currentTarget)
-      if (touchesRef.current.size === 0) panGestureRef.current = false
-    }
-  }
-
-  if (isAndroidPhone) return null
+  if (phone) return null
+  const addLabel = zh ? '添加节点' : 'Add node'
+  const panelTitle = panel === 'keys' ? (zh ? '快捷键' : 'Shortcuts')
+    : panel === 'simulation' ? (zh ? '模拟执行' : 'Simulation')
+    : selection.length ? (zh ? '节点属性' : 'Node properties') : (zh ? '工作流属性' : 'Workflow properties')
 
   return (
-    <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-ag-bg overflow-hidden">
-        {/* Top Bar */}
-        <header className="px-3.5 py-2.5 border-b border-ag-border bg-ag-surface flex items-center justify-between gap-2 flex-wrap shrink-0">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            <button
-              type="button"
-              onClick={closeWorkflowEditor}
-              className="h-8 px-2.5 rounded-lg bg-ag-hover hover:bg-ag-active text-[12.5px] text-ag-text flex items-center gap-1.5"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>{locale === 'zh_CN' ? '返回' : 'Back'}</span>
-            </button>
-            <input
-              type="text"
-              value={wf.name}
-              onChange={(e) => setWf((prev) => ({ ...prev, name: e.target.value }))}
-              className="px-2.5 py-1 rounded-lg bg-ag-elevated border border-ag-borderStrong text-[13.5px] font-medium text-ag-text min-w-[160px]"
-            />
-            <div className="min-w-0 max-w-full">
-              <MenuSelect
-                compact
-                label={t(locale, 'controlModeMenuTitle')}
-                value={wf.controlMode}
-                onChange={(value) => setWf((prev) => ({ ...prev, controlMode: value as ControlMode }))}
-                width={310}
-                options={controlModeOptions(locale)}
-              />
-            </div>
-          </div>
+    <section className="wf-editor">
+      <header className="wf-bar">
+        <Tool icon={ArrowLeft} label={zh ? '返回扩展' : 'Back to extensions'} onClick={close} />
+        <input
+          className="wf-title"
+          aria-label={zh ? '工作流名称' : 'Workflow name'}
+          value={doc.name}
+          onChange={(e) => commit({ ...doc, name: e.target.value })}
+        />
+        <Tool icon={Undo2} label={zh ? '撤销' : 'Undo'} shortcut={mod + '+Z'} disabled={!history.current.past.length} onClick={() => travel(false)} />
+        <Tool icon={Redo2} label={zh ? '重做' : 'Redo'} shortcut={mod + '+Y'} disabled={!history.current.future.length} onClick={() => travel(true)} />
+        <span className="wf-divider" />
+        <input ref={file} type="file" accept=".json" onChange={importJson} hidden />
+        <Tool icon={FileUp} label={zh ? '导入 JSON' : 'Import JSON'} onClick={() => file.current!.click()} />
+        <Tool icon={FileDown} label={zh ? '导出 JSON' : 'Export JSON'} onClick={exportJson} />
+        <Tool icon={Keyboard} label={zh ? '快捷键' : 'Shortcuts'} onClick={() => togglePanel('keys')} active={panel === 'keys'} />
+        <span className="wf-divider" />
+        <Tool icon={Play} text label={zh ? '模拟' : 'Simulate'} disabled={!doc.nodes.length} onClick={() => togglePanel('simulation')} active={panel === 'simulation'} />
+        <button type="button" className="wf-save" disabled={saving} onClick={() => void save(true)}>
+          <Save size={15} /><span>{zh ? '保存' : 'Save'}</span>
+        </button>
+      </header>
 
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <label className="h-8 px-2.5 rounded-lg bg-ag-hover hover:bg-ag-active text-[12px] text-ag-secondary hover:text-ag-text flex items-center gap-1 cursor-pointer">
-              <Download className="w-3.5 h-3.5" />
-              <span>{locale === 'zh_CN' ? '导入 JSON' : 'Import'}</span>
-              <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
-            </label>
-            <button
-              type="button"
-              onClick={handleExportJson}
-              className="h-8 px-2.5 rounded-lg bg-ag-hover hover:bg-ag-active text-[12px] text-ag-secondary hover:text-ag-text flex items-center gap-1"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>{locale === 'zh_CN' ? '导出 JSON' : 'Export'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleSave()}
-              className="h-8 px-4 rounded-full bg-ag-text text-ag-bg font-medium text-[12.5px] hover:bg-ag-text/90 flex items-center gap-1.5"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>{locale === 'zh_CN' ? '保存工作流' : 'Save Workflow'}</span>
-            </button>
-          </div>
-        </header>
-
-        {/* Add Node Toolbar */}
-        <div className="px-3.5 py-2 border-b border-ag-border bg-ag-sidebar flex items-center gap-2 flex-wrap text-[12px] shrink-0">
-          <span className="text-ag-muted">{locale === 'zh_CN' ? '添加节点：' : 'Add Node:'}</span>
-          <button
-            type="button"
-            onClick={() => addNode('step')}
-            className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-ag-accent flex items-center gap-1"
+      <div className="wf-bar wf-navigation">
+        <button
+          type="button" className="wf-tool" aria-label={addLabel} title={addLabel + ' (N)'}
+          ref={anchor} onClick={() => library ? setLibrary(false) : openLibrary()}
+          aria-haspopup="menu" aria-expanded={library}
+        >
+          <Plus size={17} /> {addLabel}
+        </button>
+        {library && (
+          <AnchoredPopover
+            anchorRef={anchor} role="menu" label={addLabel} className="ag-menu-frame" width={214}
+            onClose={() => setLibrary(false)}
           >
-            <MessageSquarePlus className="w-3.5 h-3.5" />
-            <span>{locale === 'zh_CN' ? '提示词步骤' : 'Prompt Step'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => addNode('logic')}
-            className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-ag-warn flex items-center gap-1"
-          >
-            <GitBranch className="w-3.5 h-3.5" />
-            <span>{locale === 'zh_CN' ? '逻辑门 (与/或/非/异或)' : 'Logic Gate'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => addNode('loop')}
-            className="px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-ag-accentStrong flex items-center gap-1"
-          >
-            <Repeat className="w-3.5 h-3.5" />
-            <span>{locale === 'zh_CN' ? '次数循环' : 'Count Loop'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => addNode('jump')}
-            className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-ag-accentStrong flex items-center gap-1"
-          >
-            <CornerDownRight className="w-3.5 h-3.5" />
-            <span>{locale === 'zh_CN' ? '跳转' : 'Jump'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => addNode('end')}
-            className="px-2.5 py-1 rounded-lg bg-ag-hover hover:bg-ag-active text-ag-text flex items-center gap-1"
-          >
-            <Flag className="w-3.5 h-3.5" />
-            <span>{locale === 'zh_CN' ? '结束' : 'End'}</span>
-          </button>
-          {isAndroid && (
-            <span className="text-ag-muted">
-              {locale === 'zh_CN' ? '双指移动画布 · 单指拖动节点' : 'Pan with two fingers · Drag nodes with one'}
-            </span>
-          )}
-        </div>
-
-        {/* Main Workspace: Node Graph Canvas + Right Node Inspector */}
-        <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
-          {/* Interactive Node Canvas */}
-          <div
-            onPointerDown={handleCanvasPointerDown}
-            onPointerMove={handleCanvasPointerMove}
-            onPointerUp={handleCanvasPointerEnd}
-            onPointerCancel={handleCanvasPointerEnd}
-            className={`flex-1 min-w-0 min-h-0 overflow-auto bg-ag-bg relative select-none ${isAndroid ? 'touch-none overscroll-contain' : ''}`}
-          >
-            <div
-              className="relative"
-              style={{
-                width: `${canvasW}px`,
-                height: `${canvasH}px`,
-                backgroundImage: 'radial-gradient(var(--ag-grid) 1px, transparent 1px)',
-                backgroundSize: '24px 24px'
-              }}
-            >
-              {/* SVG Edges */}
-              <svg width={canvasW} height={canvasH} className="absolute inset-0 pointer-events-none">
-                <defs>
-                  <marker id="wf-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-                    <path d="M0,0 L8,4 L0,8 Z" fill="var(--ag-plot-axis)" />
-                  </marker>
-                </defs>
-                {edges.map((edge) => {
-                  const src = nodes.find((n) => n.id === edge.from)
-                  const dst = nodes.find((n) => n.id === edge.to)
-                  if (!src || !dst) return null
-                  const x1 = src.x + NODE_W
-                  const y1 = src.y + NODE_H / 2
-                  const x2 = dst.x
-                  const y2 = dst.y + NODE_H / 2
-                  const isBack = x2 <= x1
-                  const dx = Math.max(60, Math.abs(x2 - x1) * 0.45)
-                  const d = isBack
-                    ? `M ${x1} ${y1} C ${x1 + 70} ${y1 + 95}, ${x2 - 70} ${y2 + 95}, ${x2} ${y2}`
-                    : `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
-                  const midX = (x1 + x2) / 2
-                  const midY = isBack ? Math.max(y1, y2) + 72 : (y1 + y2) / 2 - 8
-                  const stroke =
-                    edge.label === 'TRUE'
-                      ? 'rgb(var(--ag-success-rgb))'
-                      : edge.label === 'FALSE'
-                        ? 'rgb(var(--ag-danger-rgb))'
-                        : edge.label?.startsWith('LOOP')
-                          ? 'rgb(var(--ag-accent-strong-rgb))'
-                          : 'var(--ag-plot-axis)'
-                  return (
-                    <g key={edge.id}>
-                      <path
-                        d={d}
-                        fill="none"
-                        stroke={stroke}
-                        strokeWidth={2}
-                        strokeDasharray={isBack ? '5 4' : undefined}
-                        markerEnd="url(#wf-arrow)"
-                      />
-                      {edge.label && (
-                        <text
-                          x={midX}
-                          y={midY}
-                          fill={stroke}
-                          fontSize="10.5"
-                          fontWeight="600"
-                          textAnchor="middle"
-                        >
-                          {edge.label}
-                        </text>
-                      )}
-                    </g>
-                  )
-                })}
-              </svg>
-
-              {/* Draggable Nodes */}
-              {nodes.map((node) => {
-                const st = NODE_TYPE_STYLES[node.type]
-                const isSel = node.id === selectedNodeId
+            <div className="ag-menu-heading">{zh ? '节点库' : 'Node library'}</div>
+            <div className="ag-menu-list">
+              {nodeTypes.map((type) => {
+                const style = nodeStyles[type]
                 return (
-                  <div
-                    key={node.id}
-                    data-workflow-node={node.id}
-                    style={{ left: `${node.x}px`, top: `${node.y}px`, width: `${NODE_W}px`, minHeight: `${NODE_H}px` }}
-                    className={`absolute rounded-xl bg-ag-elevated border p-2.5 cursor-grab active:cursor-grabbing shadow-panel transition ${
-                      isSel ? 'ring-2 ring-ag-accent border-ag-accent' : st.border
-                    }`}
+                  <button
+                    key={type} type="button" role="menuitem" data-menu-row data-kind={type}
+                    className="ag-menu-item wf-library"
+                    disabled={type === 'start' && doc.nodes.some((node) => node.type === 'start')}
+                    onClick={() => add(type)}
                   >
-                    <div className="flex items-center justify-between gap-1.5 mb-1">
-                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${st.badge}`}>
-                        {locale === 'zh_CN' ? st.labelZh : st.labelEn}
-                        {node.type === 'logic' && node.gate ? ` · ${node.gate}` : ''}
-                        {node.type === 'loop' ? ` ×${node.maxIterations || 2}` : ''}
-                      </span>
-                      {node.type !== 'start' && (
-                        <button
-                          type="button"
-                          onClick={() => deleteNode(node.id)}
-                          className="p-0.5 text-ag-muted hover:text-ag-danger"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
-                    <div className="text-[12.5px] font-medium text-ag-text truncate">{node.title}</div>
-                    <div className="text-[11px] text-ag-muted truncate mt-0.5">
-                      {node.type === 'step'
-                        ? node.promptTemplate || (locale === 'zh_CN' ? '(点击右侧注入提示词)' : '(Edit prompt)')
-                        : node.type === 'logic'
-                          ? `${(node.conditions || []).length} ${locale === 'zh_CN' ? '条判断条件' : 'condition(s)'}`
-                          : node.type === 'loop'
-                            ? `${locale === 'zh_CN' ? '最多循环' : 'Max'} ${node.maxIterations || 2} ${locale === 'zh_CN' ? '次' : 'runs'}`
-                            : node.type === 'jump'
-                              ? `→ ${nodes.find((x) => x.id === node.nextNodeId)?.title || '—'}`
-                              : node.id}
-                    </div>
-                  </div>
+                    <style.icon size={16} />{style[zh ? 'zh' : 'en']}
+                  </button>
                 )
               })}
             </div>
-          </div>
+          </AnchoredPopover>
+        )}
+        <Tool
+          icon={multi ? SquareDashedMousePointer : MousePointer2} label={zh ? '多选' : 'Multi-select'}
+          active={multi} onClick={() => setMulti(!multi)}
+        />
+        <span className="wf-divider" />
+        <nav className="wf-crumbs">
+          <button type="button" onClick={() => enter()}>{zh ? '主图' : 'Main graph'}</button>
+          {path.map((part) => (
+            <React.Fragment key={part.id}>
+              <ChevronRight size={13} /><button type="button" onClick={() => enter(part.id)}>{part.title}</button>
+            </React.Fragment>
+          ))}
+        </nav>
+        <span className="wf-count">{cards.length} {zh ? '节点' : 'nodes'}</span>
+        <Tool icon={PanelRight} active={panel === 'properties'} label={zh ? '属性' : 'Properties'} onClick={() => togglePanel('properties')} />
+      </div>
 
-          {/* Right Inspector & Dry-Run Logic Simulator */}
-          <div className="w-full max-h-[40%] lg:max-h-none lg:w-[360px] border-t lg:border-t-0 lg:border-l border-ag-border bg-ag-surface p-4 overflow-y-auto space-y-5 shrink-0">
-            {/* Workflow Meta */}
-            <div className="space-y-2">
-              <div className="text-[12px] font-medium text-ag-secondary">
-                {locale === 'zh_CN' ? '工作流简介与全局说明' : 'Workflow Description'}
-              </div>
-              <input
-                type="text"
-                value={wf.description}
-                onChange={(e) => setWf((prev) => ({ ...prev, description: e.target.value }))}
-                placeholder={locale === 'zh_CN' ? '简述此工作流用途...' : 'Workflow summary...'}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
-              />
+      <div className="wf-workspace">
+        <GraphCanvas
+          key={revision + '-' + scope}
+          ref={canvas}
+          cards={cards} selection={selection} zh={zh} multi={multi}
+          onSelect={select}
+          onMove={(ids, delta) => commit(moveItems(doc, ids, delta))}
+          onConnect={connect} onOpen={enter} onAdd={openLibrary}
+          onInspect={() => setPanel('properties')}
+        >
+          {!!selection.length && (
+            <div className="wf-float wf-selection">
+              <span>{selection.length}</span>
+              {selected?.type === 'subgraph'
+                ? <Tool icon={Ungroup} label={zh ? '解散子图' : 'Unpack subgraph'} onClick={ungroup} />
+                : <Tool icon={Boxes} label={zh ? '封装为子图' : 'Create subgraph'} onClick={group} />}
+              <Tool icon={CopyPlus} label={zh ? '创建副本' : 'Duplicate'} onClick={() => paste(copyItems(doc, selection))} />
+              <Tool icon={Trash2} label={zh ? '删除' : 'Delete'} onClick={remove} />
             </div>
+          )}
+        </GraphCanvas>
 
-            {/* Selected Node Editor */}
-            {selectedNode ? (
-              <div className="space-y-3 pt-3 border-t border-ag-border">
-                <div className="flex items-center justify-between">
-                  <span className="text-[12.5px] font-medium text-ag-text">
-                    {locale === 'zh_CN' ? '节点属性编辑' : 'Node Inspector'}
-                  </span>
-                  <span className="text-[11px] font-mono text-ag-muted">{selectedNode.type}</span>
-                </div>
-
-                <div>
-                  <label className="block text-[11.5px] text-ag-secondary mb-1">
-                    {locale === 'zh_CN' ? '节点名称' : 'Node Title'}
-                  </label>
-                  <input
-                    type="text"
-                    value={selectedNode.title}
-                    onChange={(e) => updateNode(selectedNode.id, (n) => ({ ...n, title: e.target.value }))}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
-                  />
-                </div>
-
-                {selectedNode.type === 'step' && (
-                  <>
-                    <div>
-                      <label className="block text-[11.5px] text-ag-secondary mb-1">
-                        {locale === 'zh_CN' ? '步骤角色' : 'Step Role'}
-                      </label>
-                      <input
-                        type="text"
-                        value={selectedNode.role || ''}
-                        onChange={(e) => updateNode(selectedNode.id, (n) => ({ ...n, role: e.target.value }))}
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11.5px] text-ag-secondary mb-1">
-                        {locale === 'zh_CN' ? '本步骤注入的提示词' : 'Step Injected Prompt'}
-                      </label>
-                      <textarea
-                        rows={4}
-                        value={selectedNode.promptTemplate || ''}
-                        onChange={(e) =>
-                          updateNode(selectedNode.id, (n) => ({ ...n, promptTemplate: e.target.value }))
-                        }
-                        placeholder={
-                          locale === 'zh_CN'
-                            ? '输入此步骤专属的提示词指令...'
-                            : 'Enter prompt injected at this step...'
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
-                      />
-                    </div>
-                  </>
-                )}
-
-                {(selectedNode.type === 'start' ||
-                  selectedNode.type === 'step' ||
-                  selectedNode.type === 'jump') &&
-                  renderTargetMenu(
-                    selectedNode,
-                    'nextNodeId',
-                    selectedNode.type === 'jump'
-                      ? locale === 'zh_CN' ? '跳转到目标节点' : 'Jump Target Node'
-                      : locale === 'zh_CN' ? '下一步连接节点' : 'Next Node'
-                  )}
-
-                {selectedNode.type === 'logic' && (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-[11.5px] text-ag-secondary mb-1">
-                        {locale === 'zh_CN' ? '逻辑门类型' : 'Logic Gate'}
-                      </label>
-                      <div className="grid grid-cols-4 gap-1">
-                        {(['AND', 'OR', 'NOT', 'XOR'] as WorkflowLogicGate[]).map((g) => (
-                          <button
-                            key={g}
-                            type="button"
-                            onClick={() => updateNode(selectedNode.id, (n) => ({ ...n, gate: g }))}
-                            className={`py-1.5 rounded-lg text-[11.5px] font-medium border transition ${
-                              (selectedNode.gate || 'AND') === g
-                                ? 'bg-amber-500/25 border-amber-400/50 text-ag-warn'
-                                : 'bg-ag-bg border-ag-border text-ag-secondary hover:text-ag-text'
-                            }`}
-                          >
-                            {g === 'AND'
-                              ? locale === 'zh_CN'
-                                ? '与 AND'
-                                : 'AND'
-                              : g === 'OR'
-                                ? locale === 'zh_CN'
-                                  ? '或 OR'
-                                  : 'OR'
-                                : g === 'NOT'
-                                  ? locale === 'zh_CN'
-                                    ? '非 NOT'
-                                    : 'NOT'
-                                  : locale === 'zh_CN'
-                                    ? '异或 XOR'
-                                    : 'XOR'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11.5px] text-ag-secondary">
-                          {locale === 'zh_CN' ? '判断条件列表' : 'Conditions'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateNode(selectedNode.id, (n) => ({
-                              ...n,
-                              conditions: [
-                                ...(n.conditions || []),
-                                { id: `c_${Date.now()}`, kind: 'has_image' }
-                              ]
-                            }))
-                          }
-                          className="px-2 py-0.5 rounded bg-ag-hover hover:bg-ag-active text-[11px] text-ag-text flex items-center gap-1"
-                        >
-                          <Plus className="w-3 h-3" />
-                          <span>{locale === 'zh_CN' ? '条件' : 'Add'}</span>
-                        </button>
-                      </div>
-
-                      {(selectedNode.conditions || []).map((cond: WorkflowConditionItem, index) => (
-                        <div key={cond.id} className="flex min-w-0 items-center gap-1.5">
-                          <div className="min-w-0 flex-1">
-                            <MenuSelect
-                              label={locale === 'zh_CN' ? `判断条件 ${index + 1}` : `Condition ${index + 1}`}
-                              value={cond.kind}
-                              onChange={(kind) =>
-                                updateNode(selectedNode.id, (n) => ({
-                                  ...n,
-                                  conditions: (n.conditions || []).map((c) =>
-                                    c.id === cond.id
-                                      ? {
-                                          ...c,
-                                          kind: kind as WorkflowConditionKind,
-                                          minImageCount: kind === 'image_count_enough' ? c.minImageCount || 2 : undefined
-                                        }
-                                      : c
-                                  )
-                                }))
-                              }
-                              options={[
-                                { value: 'output_success', label: locale === 'zh_CN' ? '输出是否成功' : 'Output succeeded' },
-                                { value: 'has_image', label: locale === 'zh_CN' ? '输出是否含有图像' : 'Output contains image' },
-                                { value: 'image_count_enough', label: locale === 'zh_CN' ? '输出图像数量 ≥ N' : 'Image count ≥ N' }
-                              ]}
-                            />
-                          </div>
-                          {cond.kind === 'image_count_enough' && (
-                            <input
-                              type="number"
-                              aria-label={locale === 'zh_CN' ? '最少图像数量' : 'Minimum image count'}
-                              min={1}
-                              max={20}
-                              value={cond.minImageCount ?? 2}
-                              onChange={(e) =>
-                                updateNode(selectedNode.id, (n) => ({
-                                  ...n,
-                                  conditions: (n.conditions || []).map((c) =>
-                                    c.id === cond.id
-                                      ? { ...c, minImageCount: Math.max(1, Number(e.target.value) || 1) }
-                                      : c
-                                  )
-                                }))
-                              }
-                              className="w-14 px-2 py-1 rounded-lg bg-ag-bg border border-ag-border text-[11.5px] text-ag-text text-center"
-                            />
-                          )}
-                          <button
-                            type="button"
-                            aria-label={locale === 'zh_CN' ? `删除条件 ${index + 1}` : `Remove condition ${index + 1}`}
-                            onClick={() =>
-                              updateNode(selectedNode.id, (n) => ({
-                                ...n,
-                                conditions: (n.conditions || []).filter((c) => c.id !== cond.id)
-                              }))
-                            }
-                            className="shrink-0 p-2 text-ag-muted hover:text-ag-danger"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      {renderTargetMenu(
-                        selectedNode,
-                        'trueTargetId',
-                        locale === 'zh_CN' ? '成立 (TRUE) 跳转' : 'If TRUE',
-                        'text-ag-success'
-                      )}
-                      {renderTargetMenu(
-                        selectedNode,
-                        'falseTargetId',
-                        locale === 'zh_CN' ? '不成立 (FALSE) 跳转' : 'If FALSE',
-                        'text-ag-danger'
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {selectedNode.type === 'loop' && (
-                  <div className="space-y-2.5">
-                    <div>
-                      <label className="block text-[11.5px] text-ag-secondary mb-1">
-                        {locale === 'zh_CN' ? '最大循环次数' : 'Max Loop Iterations'}
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={20}
-                        value={selectedNode.maxIterations ?? 2}
-                        onChange={(e) =>
-                          updateNode(selectedNode.id, (n) => ({
-                            ...n,
-                            maxIterations: Math.max(1, Math.min(20, Number(e.target.value) || 1))
-                          }))
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
-                      />
-                    </div>
-                    {renderTargetMenu(
-                      selectedNode,
-                      'loopBodyTargetId',
-                      locale === 'zh_CN' ? '循环体内执行节点' : 'Loop Body Target',
-                      'text-ag-accentStrong'
-                    )}
-                    {renderTargetMenu(
-                      selectedNode,
-                      'loopExitTargetId',
-                      locale === 'zh_CN' ? '循环结束后跳转' : 'After Loop Exit Target'
-                    )}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="text-[12px] text-ag-muted py-6 text-center">
-                {locale === 'zh_CN' ? '点击左侧画布中的节点进行配置' : 'Select a node on canvas to edit'}
-              </div>
-            )}
-
-            {/* Logic Gate Dry Simulator */}
-            <div className="pt-3 border-t border-ag-border space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[12px] font-medium text-ag-text">
-                  {locale === 'zh_CN' ? '逻辑与路径模拟验证' : 'Graph Logic Simulator'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSimResult(
-                      simulateWorkflowGraph(nodes, {
-                        outputSuccess: simSuccess,
-                        hasImage: simHasImage,
-                        imageCount: simImgCount
-                      })
-                    )
-                  }
-                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 text-[11.5px] flex items-center gap-1"
-                >
-                  <Play className="w-3 h-3 fill-current" />
-                  <span>{locale === 'zh_CN' ? '试跑' : 'Simulate'}</span>
-                </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-ag-secondary">
-                <label className="flex items-center gap-1 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={simSuccess}
-                    onChange={(e) => setSimSuccess(e.target.checked)}
-                    className="accent-white"
-                  />
-                  <span>{locale === 'zh_CN' ? '输出成功' : 'Success'}</span>
-                </label>
-                <label className="flex items-center gap-1 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={simHasImage}
-                    onChange={(e) => setSimHasImage(e.target.checked)}
-                    className="accent-white"
-                  />
-                  <span>{locale === 'zh_CN' ? '含图像' : 'Has Img'}</span>
-                </label>
-                <label className="flex items-center gap-1">
-                  <span>{locale === 'zh_CN' ? '图像数' : 'Imgs'}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={10}
-                    value={simImgCount}
-                    onChange={(e) => setSimImgCount(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-12 px-1.5 py-0.5 rounded bg-ag-bg border border-ag-border text-ag-text text-center"
-                  />
-                </label>
-              </div>
-              {simResult && (
-                <div className="max-h-[140px] overflow-y-auto space-y-1 pt-2 border-t border-ag-border text-xs [overflow-wrap:anywhere]">
-                  {simResult.map((step, i) => (
-                    <div key={`${step.nodeId}_${i}`} className="flex items-center gap-1.5 text-ag-secondary">
-                      <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                      <span className="text-ag-text font-medium shrink-0">
-                        {i + 1}. {step.title}
-                      </span>
-                      <span className="min-w-0 text-ag-secondary">{step.note}</span>
+        {panel && (
+          <aside className="wf-inspector">
+            <div className="wf-panel-title">
+              <strong>{panelTitle}</strong>
+              <Tool label={zh ? '关闭' : 'Close'} icon={X} onClick={() => setPanel(null)} />
+            </div>
+            <div className="wf-properties">
+              {panel === 'properties' && (
+                <GraphInspector
+                  doc={doc} zh={zh} selection={selection} onChange={(next) => commit(next)}
+                  onOpen={enter} onGroup={group} onUngroup={ungroup}
+                />
+              )}
+              {panel === 'simulation' && <Simulation doc={doc} zh={zh} />}
+              {panel === 'keys' && (
+                <>
+                  {shortcuts.map(([keys, action]) => (
+                    <div key={keys} className="flex items-center justify-between gap-2">
+                      {action}<kbd>{keys}</kbd>
                     </div>
                   ))}
-                </div>
+                  <p>{zh ? '双击画布添加节点，双击子图进入编辑。拖动端口或依次点按输出与输入完成连接。平板用双指移动和缩放画布。' : 'Double-click the canvas to add nodes, or a subgraph to open it. Drag between ports or tap output then input. Use two fingers to pan and zoom on tablets.'}</p>
+                </>
               )}
             </div>
-          </div>
-        </div>
-    </div>
+          </aside>
+        )}
+      </div>
+    </section>
   )
 }

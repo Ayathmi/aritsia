@@ -1,9 +1,10 @@
 import { redactSensitiveText } from '@shared/security'
-import type { GeneratedImageItem, TextStreamEvent, TokenUsageInfo, TraceEvent } from '@shared/types'
+import type { GeneratedImageItem, ModelProfile, TextApiType, TextStreamEvent, TokenUsageInfo, TraceEvent } from '@shared/types'
+import { geminiChunk, geminiEndpoint, prepareGeminiTurn } from './gemini'
 import { computeStepUsageMetrics, isAbortError, withAutoRetry } from './pure-engine'
 
 type Data = Record<string, unknown>
-export type TextProtocol = 'responses' | 'chat_completions'
+export type TextProtocol = TextApiType
 export type TextSseEvent = { event?: string; data: string }
 export type TextFrameDisposition = 'reading' | 'finished' | 'stop'
 
@@ -38,7 +39,7 @@ function tokenCount(input: unknown): number {
   return Number.isFinite(count) && count > 0 ? count : 0
 }
 
-interface FunctionCall { id: string; name: string; arguments: string }
+interface FunctionCall { id: string; name: string; arguments: string; geminiId?: string }
 interface RoundUsage { input: number; output: number; reasoning: number }
 interface RoundOutcome {
   finished: boolean
@@ -119,9 +120,27 @@ function toolLimit(configured?: number): number {
   return configured > 0 ? Math.min(HARD_TOOL_CALL_LIMIT, Math.max(1, Math.floor(configured))) : HARD_TOOL_CALL_LIMIT
 }
 
+export function prepareMessageTurn(
+  protocol: 'chat_completions' | 'gemini',
+  baseUrl: string,
+  messages: Data[],
+  tools: Data[],
+  profile: ModelProfile,
+  effort: string
+) {
+  if (protocol === 'gemini') {
+    return { url: geminiEndpoint(baseUrl, profile.modelId, true), ...prepareGeminiTurn(messages, tools, profile, effort) }
+  }
+  const requestFields: Data = { stream_options: { include_usage: true } }
+  if (profile.maxOutputTokens > 0) requestFields.max_completion_tokens = profile.maxOutputTokens
+  if (profile.supportsReasoning && effort && effort !== 'off') requestFields.reasoning_effort = effort
+  return { url: baseUrl + '/chat/completions', initialInput: messages, tools, requestFields }
+}
+
 export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOutcome> {
   const input = [...options.initialInput]
   const responses = options.protocol === 'responses'
+  const gemini = options.protocol === 'gemini'
   const inlineImages: GeneratedImageItem[] = []
   const toolResults = new Map<string, { call: FunctionCall; output: string }>()
   const limit = toolLimit(options.maxToolCalls)
@@ -301,6 +320,34 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       return false
     }
 
+    const consumeGemini = (chunk: Data) => {
+      const { parts, error, finished } = geminiChunk(chunk)
+      if (error) {
+        problem = new StreamProtocolError(error)
+        return
+      }
+      round.responseId = string(chunk.responseId) || round.responseId
+      const counts = asData(chunk.usageMetadata)
+      const thoughts = tokenCount(counts.thoughtsTokenCount)
+      round.usage.input = Math.max(round.usage.input, tokenCount(counts.promptTokenCount) + tokenCount(counts.toolUsePromptTokenCount))
+      round.usage.output = Math.max(round.usage.output, tokenCount(counts.candidatesTokenCount) + thoughts)
+      round.usage.reasoning = Math.max(round.usage.reasoning, thoughts)
+      for (const part of parts) {
+        // Keep the provider's exact part boundaries, including signature-only parts.
+        round.output.push(part)
+        if (part.text) addDelta(part.thought ? 'thinking' : 'output', string(part.text))
+        if (part.functionCall) {
+          const fn = asData(part.functionCall)
+          const geminiId = string(fn.id)
+          round.calls.push({
+            id: geminiId || `${options.requestId}_gemini_${input.length}_${round.calls.length}`,
+            name: string(fn.name), arguments: JSON.stringify(fn.args ?? {}), geminiId
+          })
+        }
+      }
+      if (finished) round.finished = true
+    }
+
     const consumeChat = (chunk: Data) => {
       if (chunk.error) {
         problem = new StreamProtocolError(errorMessage(asData(chunk.error), 'Chat Completions stream failed.'))
@@ -341,14 +388,22 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
         let data: Data
         try { data = asData(JSON.parse(frame.data)) } catch { return 'reading' }
         if (responses) return consumeResponses(data, frame.event) ? 'stop' : 'reading'
+        if (gemini) {
+          consumeGemini(data)
+          if (problem) return 'stop'
+          return round.finished ? 'finished' : 'reading'
+        }
         consumeChat(data)
         if (problem || (round.finished && data.usage && typeof data.usage === 'object')) return 'stop'
         return round.finished ? 'finished' : 'reading'
       },
       consumeJson: (json) => {
         let data: Data
-        try { data = asData(JSON.parse(json)) } catch { throw new StreamProtocolError('Invalid text API response.') }
-        if (responses) {
+        try { data = JSON.parse(json) } catch { throw new StreamProtocolError('Invalid text API response.') }
+        if (!data || typeof data !== 'object') throw new StreamProtocolError('Invalid text API response.')
+        if (gemini) {
+          for (const chunk of Array.isArray(data) ? data : [data]) consumeGemini(chunk)
+        } else if (responses) {
           if (!Array.isArray(data.output) && !data.error) throw new StreamProtocolError('Responses API returned no output.')
           completeResponse({ ...data, status: data.status || (data.error ? 'failed' : 'completed') })
         } else {
@@ -369,7 +424,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
           if ([...pendingCalls.keys()].some((id) => id && !completeIds.has(id))) {
             throw new StreamProtocolError('Responses API ended without completing its tool calls.', true)
           }
-        } else {
+        } else if (!gemini) {
           round.calls = [...chatCalls].sort(([a], [b]) => a - b).map(([, call]) => call)
           if (finishReason === 'tool_calls' && !round.calls.length) {
             throw new StreamProtocolError('Chat Completions did not include its announced tool calls.', true)
@@ -442,7 +497,15 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
           } : undefined
           const messages = priorId ? pendingResults : input
           const outbound = finalInstruction ? [...messages, finalInstruction] : messages
-          const body: Data = {
+          const body: Data = gemini ? {
+            ...options.requestFields,
+            contents: input,
+            ...(finalAnswer && {
+              systemInstruction: {
+                parts: [...(options.requestFields.systemInstruction as { parts: Data[] }).parts, { text: FINAL_ANSWER_INSTRUCTION }]
+              }
+            })
+          } : {
             ...options.requestFields, stream: true, model: options.model,
             [responses ? 'input' : 'messages']: !responses && !useChatReasoning
               ? outbound.map(({ reasoning_content: _ignored, ...message }) => message) : outbound
@@ -464,7 +527,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
             }
             if (!round.visible && priorId && isPreviousResponseRejection(error)) {
               usePreviousResponseId = false
-            } else if (!round.visible && !responses && useChatReasoning && isUnsupportedParameter(error, /reasoning_content/i)) {
+            } else if (!round.visible && options.protocol === 'chat_completions' && useChatReasoning && isUnsupportedParameter(error, /reasoning_content/i)) {
               useChatReasoning = false
             } else if (!round.visible && body.stream_options && isUnsupportedParameter(error, /stream_options|include_usage/i)) {
               useStreamOptions = false
@@ -513,6 +576,8 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       // Keep each provider's assistant reply and tool results together in the continuation.
       if (responses) {
         input.push(...round.output)
+      } else if (gemini) {
+        input.push({ role: 'model', parts: round.output })
       } else {
         input.push({
           role: 'assistant', content: round.assistantText || null,
@@ -525,11 +590,18 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       pendingResults = []
       for (const call of round.calls) {
         const output = await toolOutput(call)
+        if (gemini) {
+          pendingResults.push({ functionResponse: {
+            name: call.name, ...(call.geminiId && { id: call.geminiId }), response: JSON.parse(output)
+          } })
+          continue
+        }
         pendingResults.push(responses
           ? { type: 'function_call_output', call_id: call.id, output }
           : { role: 'tool', tool_call_id: call.id, content: output })
       }
-      input.push(...pendingResults)
+      if (gemini) input.push({ role: 'user', parts: pendingResults })
+      else input.push(...pendingResults)
       previousResponseId = round.responseStored ? round.responseId : undefined
       if (text && !text.endsWith('\n')) {
         text += '\n\n'

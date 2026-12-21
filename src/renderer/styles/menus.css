@@ -78,17 +78,6 @@
   flex: none;
 }
 
-.ag-model-row {
-  padding: 0;
-  gap: 0;
-}
-
-.ag-model-row > button:focus-visible {
-  border-radius: inherit;
-  outline: 2px solid rgb(var(--ag-accent-rgb));
-  outline-offset: -2px;
-}
-
 .ag-menu-detail {
   display: block;
   font-size: 12px;

@@ -110,7 +110,7 @@ class MainActivity : AppCompatActivity() {
         pythonBridge = PythonBridge(applicationContext)
 
         val isDarkNow = isSystemDarkMode()
-        val initBgColor = if (isDarkNow) 0xFF121215.toInt() else 0xFFF3F4F7.toInt()
+        val initBgColor = getColor(R.color.aritsia_bg)
 
         webView = WebView(this).apply {
             setBackgroundColor(initBgColor)
@@ -310,7 +310,7 @@ class MainActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val isDark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        val bg = if (isDark) 0xFF121215.toInt() else 0xFFF3F4F7.toInt()
+        val bg = getColor(R.color.aritsia_bg)
         rootContainer.setBackgroundColor(bg)
         webView.setBackgroundColor(bg)
         applySystemBarAppearance(isDark)

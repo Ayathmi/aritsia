@@ -1,3 +1,4 @@
+import { textInstructions } from '@shared/agent-instructions'
 import fs from 'fs'
 import path from 'path'
 import type {
@@ -16,7 +17,6 @@ import type {
   TraceEvent
 } from '@shared/types'
 import {
-  getDefaultImageBaseUrl,
   normalizeBaseUrl,
   OFFICIAL_OPENAI_BASE_URL,
   resolveModelProfile
@@ -29,11 +29,8 @@ import {
 import {
   extractGeminiBlockReason,
   extractRawImageCandidates,
-  isGeminiApiUrlOrKey,
   parseBase64ImageData,
   parseImageSseEvent,
-  sizeToGeminiImageConfig,
-  stripGeminiModelPrefix,
   supportsGptImageStreaming
 } from '@shared/image-response'
 import {
@@ -46,13 +43,17 @@ import {
   estimateTimelineTokens,
   isLocalOnlyAttachment,
   pruneHistoryForPrompt,
+  resolveEffectiveImageConfig,
+  resolveEffectiveTextConfig,
   sleepAbortable,
   withAutoRetry
 } from '../core/pure-engine'
 import { downgradeUnsupportedImageParams } from '@shared/model-capabilities'
 import { buildOfficeWorkingCopyContext } from '../core/office-tools'
 import { buildGeneratedImageContext, getReferenceImageMimeType } from '../core/generated-image-tools'
-import { runTextTurn, TextRequestError, type TextFrameDisposition, type TextSseEvent } from '../core/text-turn'
+import { prepareMessageTurn, runTextTurn, TextRequestError, type TextFrameDisposition, type TextSseEvent } from '../core/text-turn'
+import { geminiEndpoint, geminiHeaders, geminiImageBody } from '../core/gemini'
+import { listRemoteModels } from '../core/model-discovery'
 
 function guessMimeType(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase()
@@ -330,110 +331,16 @@ export async function fetchOpenAIModels(
     throw new Error('API key is empty')
   }
 
-  const isGemini = isGeminiApiUrlOrKey(baseUrl, key)
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (key) {
-    if (isGemini) {
-      headers['x-goog-api-key'] = key
-    } else {
-      headers.Authorization = `Bearer ${key}`
-    }
-  }
-
-  const res = await fetch(`${baseUrl}/models`, {
-    method: 'GET',
-    headers
+  const ids = await listRemoteModels(baseUrl, key, fallbackBaseUrl, async (url, headers) => {
+    const res = await fetch(url, { method: 'GET', headers })
+    if (!res.ok) throw new Error(await parseErrorResponse(res))
+    return res.json()
   })
-
-  if (!res.ok) {
-    throw new Error(await parseErrorResponse(res))
-  }
-
-  const json = (await res.json()) as {
-    data?: Array<{ id?: string; model?: string } | string>
-    models?: Array<{ id?: string; name?: string } | string>
-  }
-  const rawList = Array.isArray(json.data)
-    ? json.data
-    : Array.isArray(json.models)
-      ? json.models
-      : Array.isArray(json)
-        ? (json as Array<unknown>)
-        : []
-  const ids = rawList
-    .map((m) => {
-      if (typeof m === 'string') return stripGeminiModelPrefix(m)
-      if (m && typeof m === 'object') {
-        const obj = m as Record<string, unknown>
-        return stripGeminiModelPrefix(String(obj.id || obj.model || obj.name || ''))
-      }
-      return ''
-    })
-    .filter(Boolean)
   return { all: ids }
 }
 
-const ART_SYSTEM_PROMPT = `You are Aritsia, a professional game art AI co-pilot embedded in a desktop art studio client.
-Help artists analyze PSD layers, sketches, color palettes, lighting, anatomy, silhouette, materials, and game-ready compositions.
-When drafting prompts for image generation models (such as GPT-Image, Doubao Seedream, Bailian Wan, or SCNet models), provide clear, detailed, well-structured visual prompts (subject, pose, framing, lighting, palette, rendering style, clean edges/transparency when requested) so the artist or automated tools can execute them directly.`
 
-export function resolveEffectiveTextConfig(settings: AppSettings, providerId?: string) {
-  const targetId = providerId || settings.defaultTextProviderId
-  const provider = targetId
-    ? (settings.providers || []).find((p) => p.id === targetId)
-    : (settings.providers || [])[0]
-  if (
-    provider &&
-    (provider.apiKey.trim() ||
-      (provider.useCustomBaseUrl && validateEndpointBaseUrl(provider.customBaseUrl).isLocalLoopback))
-  ) {
-    return {
-      apiKey: provider.apiKey.trim() || 'local',
-      apiType: provider.textApiType,
-      baseUrl: normalizeBaseUrl(provider.useCustomBaseUrl, provider.customBaseUrl)
-    }
-  }
-  return {
-    apiKey: settings.textApi.apiKey.trim(),
-    apiType: settings.textApi.apiType,
-    baseUrl: normalizeBaseUrl(settings.textApi.useCustomBaseUrl, settings.textApi.customBaseUrl)
-  }
-}
-
-export function resolveEffectiveImageConfig(settings: AppSettings, providerId?: string) {
-  const targetId = providerId || settings.defaultImageProviderId
-  const provider = targetId ? (settings.providers || []).find((p) => p.id === targetId) : undefined
-  if (
-    provider &&
-    (provider.apiKey.trim() ||
-      provider.imageApiType === 'comfyui' ||
-      provider.imageApiType === 'sd_webui' ||
-      (provider.useCustomBaseUrl && validateEndpointBaseUrl(provider.customBaseUrl).isLocalLoopback))
-  ) {
-    const defaultProviderUrl = getDefaultImageBaseUrl(provider.imageApiType)
-    return {
-      apiKey: provider.apiKey.trim() || 'local',
-      apiType: provider.imageApiType,
-      baseUrl: normalizeBaseUrl(provider.useCustomBaseUrl, provider.customBaseUrl, defaultProviderUrl)
-    }
-  }
-  const defaultProviderUrl = getDefaultImageBaseUrl(settings.imageApi.apiType)
-  const apiKey = settings.useSameApiKey
-    ? settings.textApi.apiKey.trim()
-    : settings.imageApi.apiKey.trim()
-  const useCustomBaseUrl = settings.useSameApiKey
-    ? settings.textApi.useCustomBaseUrl
-    : settings.imageApi.useCustomBaseUrl
-  const customBaseUrl = settings.useSameApiKey
-    ? settings.textApi.customBaseUrl
-    : settings.imageApi.customBaseUrl
-
-  return {
-    apiKey,
-    apiType: settings.imageApi.apiType,
-    baseUrl: normalizeBaseUrl(useCustomBaseUrl, customBaseUrl, defaultProviderUrl)
-  }
-}
+export { resolveEffectiveTextConfig, resolveEffectiveImageConfig }
 
 export function getSendableAttachmentPaths(attachments?: AttachmentItem[]): string[] {
   if (!attachments || attachments.length === 0) return []
@@ -497,7 +404,7 @@ export async function runTextStreamWithRetry(params: StreamTextParams): Promise<
   }
 
   if (cfg.apiType === 'responses') return executeResponsesTextStream(params, cfg.baseUrl, cfg.apiKey)
-  return executeChatCompletionsStream(params, cfg.baseUrl, cfg.apiKey)
+  return executeMessageStream(params, cfg.baseUrl, cfg.apiKey, cfg.apiType)
 }
 
 async function fetchTextStream(
@@ -505,12 +412,13 @@ async function fetchTextStream(
   apiKey: string,
   signal: AbortSignal,
   body: Record<string, unknown>,
-  consume: (event: TextSseEvent) => TextFrameDisposition
+  consume: (event: TextSseEvent) => TextFrameDisposition,
+  protocol: 'chat_completions' | 'gemini' | 'responses' = 'responses'
 ): Promise<string | undefined> {
   const response = await fetch(url, {
     method: 'POST',
     headers: {
-      Authorization: 'Bearer ' + apiKey,
+      ...(protocol === 'gemini' ? geminiHeaders(url, apiKey) : { Authorization: 'Bearer ' + apiKey }),
       'Content-Type': 'application/json',
       Accept: 'text/event-stream, application/json'
     },
@@ -540,7 +448,7 @@ async function executeResponsesTextStream(
   apiKey: string
 ): Promise<StreamTextOutcome> {
   const mode: ControlMode = params.controlMode || 'read_only'
-  const basePrompt = params.systemPromptOverride || ART_SYSTEM_PROMPT
+  const basePrompt = textInstructions(params.systemPromptOverride)
   const systemText = `${basePrompt}\n\n${UNTRUSTED_CONTENT_SYSTEM_RULE}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
 
   const inputMessages: Array<Record<string, unknown>> = [
@@ -643,13 +551,14 @@ async function executeResponsesTextStream(
   })
 }
 
-async function executeChatCompletionsStream(
+async function executeMessageStream(
   params: StreamTextParams,
   baseUrl: string,
-  apiKey: string
+  apiKey: string,
+  protocol: 'chat_completions' | 'gemini'
 ): Promise<StreamTextOutcome> {
   const mode: ControlMode = params.controlMode || 'read_only'
-  const basePrompt = params.systemPromptOverride || ART_SYSTEM_PROMPT
+  const basePrompt = textInstructions(params.systemPromptOverride)
   const systemText = `${basePrompt}\n\n${UNTRUSTED_CONTENT_SYSTEM_RULE}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
 
   const messages: Array<Record<string, unknown>> = [{ role: 'system', content: systemText }]
@@ -718,21 +627,15 @@ async function executeChatCompletionsStream(
     mcpTools: params.mcpTools
   })
 
-  const requestFields: Record<string, unknown> = { stream_options: { include_usage: true } }
-  if (profile.maxOutputTokens > 0) requestFields.max_completion_tokens = profile.maxOutputTokens
-  if (profile.supportsReasoning && effectiveEffort && effectiveEffort !== 'off') {
-    requestFields.reasoning_effort = effectiveEffort
-  }
+  const { url, ...request } = prepareMessageTurn(protocol, baseUrl, messages, tools, profile, effectiveEffort)
   return runTextTurn({
     ...params,
-    protocol: 'chat_completions',
-    initialInput: messages,
-    requestFields,
-    tools,
+    ...request,
+    protocol,
     fallbackInputTokens: estimateTimelineTokens(prunedHistory),
     maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
     request: (body, _requestId, consume) =>
-      fetchTextStream(baseUrl + '/chat/completions', apiKey, params.signal, body, consume)
+      fetchTextStream(url, apiKey, params.signal, body, consume, protocol)
   })
 }
 
@@ -1219,14 +1122,9 @@ async function executeGeminiImageGeneration(
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
   const { params, generatedDir, signal } = req
-  const cleanModel = stripGeminiModelPrefix(params.model) || 'gemini-2.5-flash-image'
-  const endpoint = `${baseUrl}/models/${encodeURIComponent(cleanModel)}:generateContent`
-  const targetCount = Math.max(1, Math.min(10, params.n || 1))
-
+  const endpoint = geminiEndpoint(baseUrl, params.model)
+  const targetCount = Math.max(1, Math.min(10, params.n))
   const parts: Array<Record<string, unknown>> = []
-  if (params.prompt.trim()) {
-    parts.push({ text: params.prompt })
-  }
 
   for (const att of params.attachments || []) {
     if (isLocalOnlyAttachment(att)) continue
@@ -1238,64 +1136,19 @@ async function executeGeminiImageGeneration(
       const buf = fs.readFileSync(imgPath)
       parts.push({
         inlineData: {
-          mimeType: guessMimeType(imgPath),
+          mimeType: getReferenceImageMimeType(att, imgPath) || guessMimeType(imgPath),
           data: buf.toString('base64')
         }
       })
     }
   }
 
-  const imgCfg = sizeToGeminiImageConfig(params.size, params.quality, cleanModel)
-  const isOfficialGoogle = baseUrl.toLowerCase().includes('generativelanguage.googleapis.com')
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'x-goog-api-key': apiKey
-  }
-  if (!isOfficialGoogle) {
-    headers.Authorization = `Bearer ${apiKey}`
-  }
-
+  const headers = geminiHeaders(baseUrl, apiKey)
+  const body = JSON.stringify(geminiImageBody(params, parts))
   const out: GeneratedImageItem[] = []
-  let guard = 0
-  while (out.length < targetCount && guard < targetCount) {
-    guard++
-    const buildBody = (includeImageSize: boolean) => {
-      const generationConfig: Record<string, unknown> = {
-        responseModalities: ['TEXT', 'IMAGE']
-      }
-      const nextImgCfg: Record<string, string> = {}
-      if (imgCfg.aspectRatio) nextImgCfg.aspectRatio = imgCfg.aspectRatio
-      if (includeImageSize && imgCfg.imageSize) nextImgCfg.imageSize = imgCfg.imageSize
-      if (Object.keys(nextImgCfg).length > 0) {
-        generationConfig.imageConfig = nextImgCfg
-      }
-      return {
-        contents: [{ role: 'user', parts }],
-        generationConfig
-      }
-    }
-
-    let res = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(buildBody(Boolean(imgCfg.imageSize))),
-      signal
-    })
-
-    // Some Nano Banana / Gemini models reject imageConfig.imageSize with 400 -> retry with aspectRatio only
-    if (!res.ok && res.status === 400 && imgCfg.imageSize) {
-      res = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(buildBody(false)),
-        signal
-      })
-    }
-
-    if (!res.ok) {
-      throw new Error(await parseErrorResponse(res))
-    }
-
+  while (out.length < targetCount) {
+    const res = await fetch(endpoint, { method: 'POST', headers, body, signal })
+    if (!res.ok) throw new Error(await parseErrorResponse(res))
     const json = (await res.json()) as Record<string, unknown>
     const batch = await extractImagesFromGenericResponse(json, generatedDir, signal)
     if (batch.length === 0) {

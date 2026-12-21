@@ -7,24 +7,7 @@ import {
   getActiveContextSlice
 } from './pure-engine'
 
-interface SummaryResponse {
-  output_text?: string
-  output?: { content?: { text?: string }[] }[]
-  choices?: { message?: { content?: string } }[]
-}
-
-type SendSummaryRequest = (request: {
-  url: string
-  headers: Record<string, string>
-  body: string
-  signal?: AbortSignal
-}) => Promise<SummaryResponse>
-
-const sendWithFetch: SendSummaryRequest = async ({ url, ...init }) => {
-  const response = await fetch(url, { ...init, method: 'POST' })
-  if (!response.ok) throw new Error(`Context compaction failed (HTTP ${response.status})`)
-  return response.json()
-}
+import { requestShortText, type SendShortTextRequest } from './short-text'
 
 export async function runContextCompaction(params: {
   endpoint: { apiKey: string; apiType: TextApiType; baseUrl: string }
@@ -32,7 +15,7 @@ export async function runContextCompaction(params: {
   items: TimelineItem[]
   strategy?: Partial<CompactionStrategy>
   signal?: AbortSignal
-}, send: SendSummaryRequest = sendWithFetch): Promise<NonNullable<TimelineItem['compactionSummary']> | null> {
+}, send?: SendShortTextRequest): Promise<NonNullable<TimelineItem['compactionSummary']> | null> {
   const active = getActiveContextSlice(params.items)
   const tailKeep = Math.max(2, params.strategy?.keepRecentTurns ?? 4)
   if (active.length <= tailKeep) return null
@@ -48,37 +31,16 @@ export async function runContextCompaction(params: {
   const beforeTokens = estimateTimelineTokens(olderItems)
   const transcript = buildTranscriptForCompaction(olderItems)
 
-  const { apiType, apiKey, baseUrl } = params.endpoint
   if (!params.model) throw new Error('Select a text model for context compaction.')
-  const responses = apiType === 'responses'
-  const instruction = `Compact the following conversation history:\n\n${transcript}`
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`
-  const data = await send({
-    url: `${baseUrl}/${responses ? 'responses' : 'chat/completions'}`,
-    headers,
-    body: JSON.stringify(responses ? {
-      model: params.model,
-      input: [
-        { role: 'developer', content: [{ type: 'input_text', text: COMPACTION_SYSTEM_PROMPT }] },
-        { role: 'user', content: [{ type: 'input_text', text: instruction }] }
-      ],
-      max_output_tokens: 2048
-    } : {
-      model: params.model,
-      messages: [
-        { role: 'system', content: COMPACTION_SYSTEM_PROMPT },
-        { role: 'user', content: instruction }
-      ],
-      max_completion_tokens: 2048
-    }),
+  let summary = await requestShortText({
+    endpoint: params.endpoint,
+    model: params.model,
+    system: COMPACTION_SYSTEM_PROMPT,
+    prompt: `Compact the following conversation history:\n\n${transcript}`,
+    maxTokens: 2048,
     signal: params.signal
-  })
-  const content = responses
-    ? data.output_text ?? data.output?.flatMap((item) => item.content?.map((part) => part.text)).filter(Boolean).join('\n')
-    : data.choices?.[0]?.message?.content
-  if (!content?.trim()) throw new Error('Context compaction returned no summary.')
-  let summary = content.trim()
+  }, send)
+  if (!summary) throw new Error('Context compaction returned no summary.')
 
   if (pinnedOlder.length > 0) {
     const pinnedBlock = pinnedOlder

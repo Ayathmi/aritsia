@@ -12,20 +12,17 @@ import {
 } from 'lucide-react'
 import type {
   AuditLogEntry,
+  Locale,
   NetworkAuditEntry,
   SecretProtectionStatus
 } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
-import { NumberInput } from '../ui/NumberInput'
 
-type ExecutionWriteMode = 'dry_run' | 'staging' | 'unleash'
-
-export const SecurityAuditPanel: React.FC = () => {
+export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => {
   const settings = useAppStore((s) => s.settings)!
   const updateSettings = useAppStore((s) => s.updateSettings)
   const showToast = useAppStore((s) => s.showToast)
-  const locale = settings.locale
   const isAndroid = window.aritsia.platform === 'android'
 
   const [secretStatus, setSecretStatus] = useState<SecretProtectionStatus | null>(null)
@@ -36,9 +33,6 @@ export const SecurityAuditPanel: React.FC = () => {
     brokenAtId?: string
   } | null>(null)
   const [netLogs, setNetLogs] = useState<NetworkAuditEntry[]>([])
-  const [allowedDirsText, setAllowedDirsText] = useState(
-    (settings.unrestrictedAllowedDirs || []).join('\n')
-  )
   const [busy, setBusy] = useState(false)
 
   const security = window.aritsia.security
@@ -65,50 +59,6 @@ export const SecurityAuditPanel: React.FC = () => {
   }, [security])
 
   const protectionFailed = secretStatus?.failed === true || (isAndroid && secretStatus?.available === false)
-
-  const compaction = settings.compactionStrategy || {
-    keepRecentTurns: 6,
-    preserveImages: false,
-    preserveCodeBlocks: true,
-    preservePinned: true
-  }
-
-  const activeWriteMode: ExecutionWriteMode = settings.dryRunHighRiskTools
-    ? 'dry_run'
-    : settings.twoPhaseWorkspaceWrites
-      ? 'staging'
-      : 'unleash'
-
-  const handleSelectWriteMode = (mode: ExecutionWriteMode) =>
-    updateSettings({ dryRunHighRiskTools: mode === 'dry_run', twoPhaseWorkspaceWrites: mode === 'staging' })
-
-  const writeModes = {
-    dry_run: {
-      label: locale === 'zh_CN' ? '预演模式' : 'Dry Run',
-      desc: locale === 'zh_CN' ? '执行高风险操作前请求批准。' : 'Ask before running high-risk tools.'
-    },
-    staging: {
-      label: locale === 'zh_CN' ? '暂存区模式' : 'Staging',
-      desc: locale === 'zh_CN' ? '将暂存结果写入工作区前请求批准。' : 'Ask before committing staged files to the workspace.'
-    },
-    unleash: {
-      label: locale === 'zh_CN' ? '解限模式' : 'Unleash',
-      desc: locale === 'zh_CN' ? '直接将结果写入工作区。' : 'Write results directly to the workspace.'
-    }
-  }
-
-  const handleSaveAllowedDirs = async () => {
-    const dirs = allowedDirsText
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-    await updateSettings({ unrestrictedAllowedDirs: dirs })
-    showToast(
-      locale === 'zh_CN'
-        ? `已保存外部路径白名单 (${dirs.length} 项)`
-        : `Saved external path allowlist (${dirs.length})`
-    )
-  }
 
   const handleVerifyChain = async () => {
     const res = await security.verifyAuditChain().catch(reportError)
@@ -161,14 +111,14 @@ export const SecurityAuditPanel: React.FC = () => {
   }
 
   return (
-    <div className="space-y-8">
+    <>
       <section className="space-y-4">
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
+          <h2 className="text-[14px] font-medium text-ag-text flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-ag-secondary" />
             <span>{locale === 'zh_CN' ? '密钥保护与配置迁移' : 'Secret Keystore & Config'}</span>
           </h2>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
               onClick={() => void handleExportSafeConfig()}
@@ -229,14 +179,14 @@ export const SecurityAuditPanel: React.FC = () => {
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-[14px] font-medium text-white">
+        <h2 className="text-[14px] font-medium text-ag-text">
           {locale === 'zh_CN' ? '安全设置' : 'Security Settings'}
         </h2>
 
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <div className="text-[13px] text-white">
+              <div className="text-[13px] text-ag-text">
                 {locale === 'zh_CN' ? '重启后恢复只读' : 'Restore Read-Only on Restart'}
               </div>
               <div className="text-[11.5px] text-ag-muted">
@@ -252,181 +202,16 @@ export const SecurityAuditPanel: React.FC = () => {
             />
           </div>
 
-          <div className="space-y-2">
-            <div className="text-[13px] text-white">
-              {locale === 'zh_CN' ? '文件写入策略' : 'Workspace Write Mode'}
-            </div>
-            <div className="grid grid-cols-3 border-b border-ag-border">
-              {(Object.keys(writeModes) as ExecutionWriteMode[]).map((mode) => {
-                const active = mode === activeWriteMode
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => void handleSelectWriteMode(mode)}
-                    aria-pressed={active}
-                    className={`border-b-2 px-1 py-2 text-[13px] transition ${
-                      active
-                        ? mode === 'unleash'
-                          ? 'border-ag-danger text-ag-danger font-medium'
-                          : 'border-ag-accent text-ag-accent font-medium'
-                        : 'border-transparent text-ag-secondary hover:text-ag-text hover:bg-ag-hover'
-                    }`}
-                  >
-                    {writeModes[mode].label}
-                  </button>
-                )
-              })}
-            </div>
-            <p className="text-xs leading-relaxed text-ag-secondary">
-              {writeModes[activeWriteMode].desc}
-              {settings.enableOfficeTools && activeWriteMode !== 'unleash' && (
-                locale === 'zh_CN'
-                  ? '「自动生成」档位下，内置办公文档工具直接操作工作区副本，无需批准。'
-                  : ' In Auto Generate, built-in Office tools work on workspace copies without approval.'
-              )}
-            </p>
-          </div>
-
-          <div className="flex items-center justify-between gap-4">
-            <div className="text-[13px] text-white">
-              {locale === 'zh_CN' ? '为PNG标注为AI生成' : 'Mark PNG as AI-Generated'}
-            </div>
-            <ToggleSwitch
-              size="sm"
-              checked={Boolean(settings.embedAiProvenanceMetadata)}
-              onChange={(val) => void updateSettings({ embedAiProvenanceMetadata: val })}
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-4">
-            <div className="text-[13px] text-white">
-              {locale === 'zh_CN' ? 'PNG导出附带AI生成水印' : 'Attach AI Watermark on PNG Export'}
-            </div>
-            <ToggleSwitch
-              size="sm"
-              checked={Boolean(settings.watermarkExportedImages)}
-              onChange={(val) => void updateSettings({ watermarkExportedImages: val })}
-            />
-          </div>
         </div>
       </section>
 
-      <section className="space-y-5">
-        <h2 className="text-[14px] font-medium text-white">
-          {locale === 'zh_CN' ? '智能体行为设置' : 'Agent Behavior Settings'}
-        </h2>
-
-        {/* Sub-header A: Context Compaction Strategy */}
-        <div className="space-y-3">
-          <div className="text-[12.5px] font-medium text-ag-text">
-            {locale === 'zh_CN' ? '上下文压缩策略' : 'Context Compaction Strategy'}
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] text-ag-secondary">
-                {locale === 'zh_CN' ? '保留最近消息条数' : 'Keep recent messages'}
-              </span>
-              <NumberInput
-                min={2}
-                max={30}
-                step={1}
-                size="sm"
-                value={compaction.keepRecentTurns}
-                onChange={(v) =>
-                  void updateSettings({
-                    compactionStrategy: { ...compaction, keepRecentTurns: v ?? 6 }
-                  })
-                }
-                className="w-[88px]"
-              />
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] text-ag-secondary">
-                {locale === 'zh_CN' ? '始终保留置顶消息 (Pinned)' : 'Always preserve Pinned messages'}
-              </span>
-              <ToggleSwitch
-                size="sm"
-                checked={compaction.preservePinned}
-                onChange={(val) =>
-                  void updateSettings({
-                    compactionStrategy: { ...compaction, preservePinned: val }
-                  })
-                }
-              />
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] text-ag-secondary">
-                {locale === 'zh_CN' ? '压缩时保留代码块' : 'Preserve fenced code blocks'}
-              </span>
-              <ToggleSwitch
-                size="sm"
-                checked={compaction.preserveCodeBlocks}
-                onChange={(val) =>
-                  void updateSettings({
-                    compactionStrategy: { ...compaction, preserveCodeBlocks: val }
-                  })
-                }
-              />
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] text-ag-secondary">
-                {locale === 'zh_CN' ? '保留历史图像附件' : 'Preserve older image attachments'}
-              </span>
-              <ToggleSwitch
-                size="sm"
-                checked={compaction.preserveImages}
-                onChange={(val) =>
-                  void updateSettings({
-                    compactionStrategy: { ...compaction, preserveImages: val }
-                  })
-                }
-              />
-            </div>
-          </div>
-        </div>
-
-        {!isAndroid && (
-          <div className="space-y-2.5 pt-2">
-            <div className="text-[12.5px] font-medium text-ag-text">
-              {locale === 'zh_CN' ? '解除限制模式设置' : 'Unrestricted Mode Settings'}
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <div className="text-[12.5px] text-white">
-                  {locale === 'zh_CN' ? '外部路径白名单' : 'External Path Allowlist'}
-                </div>
-                <div className="text-[11.5px] text-ag-muted">
-                  {locale === 'zh_CN' ? '用于解除限制模式' : 'Used in Unrestricted Mode'}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleSaveAllowedDirs()}
-                className="ag-toolbar-action shrink-0"
-              >
-                {locale === 'zh_CN' ? '保存白名单' : 'Save List'}
-              </button>
-            </div>
-            <textarea
-              rows={2}
-              value={allowedDirsText}
-              onChange={(e) => setAllowedDirsText(e.target.value)}
-              placeholder="D:\ArtAssets\Shared"
-              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-xs font-mono text-ag-text"
-            />
-          </div>
-        )}
-      </section>
-
-      {/* 4. Network Request Privacy Audit (S13) */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
-            <Globe className="w-4 h-4 text-sky-400" />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-[14px] font-medium text-ag-text flex items-center gap-2">
+            <Globe className="w-4 h-4 text-ag-accent" />
             <span>{locale === 'zh_CN' ? '网络请求隐私审计' : 'Network Privacy Audit'}</span>
           </h2>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
               onClick={() => void refreshAll()}
@@ -460,7 +245,7 @@ export const SecurityAuditPanel: React.FC = () => {
                   <span className="text-ag-muted ml-1.5">· {n.model}</span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0 text-[10.5px]">
-                  <span className={n.status === 'ok' ? 'text-emerald-300' : 'text-red-300'}>
+                  <span className={n.status === 'ok' ? 'text-ag-success' : 'text-ag-danger'}>
                     {n.status === 'ok' ? (locale === 'zh_CN' ? '成功' : 'OK') : (locale === 'zh_CN' ? '失败' : 'Failed')}
                   </span>
                   <span className="text-ag-muted">
@@ -475,27 +260,27 @@ export const SecurityAuditPanel: React.FC = () => {
 
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h2 className="text-[14px] font-medium text-white flex items-center gap-2">
-            <FileSearch className="w-4 h-4 text-amber-300" />
+          <h2 className="text-[14px] font-medium text-ag-text flex items-center gap-2">
+            <FileSearch className="w-4 h-4 text-ag-warn" />
             <span>
               {locale === 'zh_CN'
-                ? `防篡改安全审计日志 (${auditLogs.length})`
-                : `Tamper-Evident Audit Log (${auditLogs.length})`}
+                ? `安全审计日志 (${auditLogs.length})`
+                : `Security Audit Log (${auditLogs.length})`}
             </span>
           </h2>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
               onClick={() => void handleVerifyChain()}
-              className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
+              className="ag-toolbar-action"
             >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <ShieldCheck className="w-3.5 h-3.5 text-ag-success" />
               <span>{locale === 'zh_CN' ? '校验完整性' : 'Verify Chain'}</span>
             </button>
             <button
               type="button"
               onClick={() => void handleExportAudit()}
-              className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[11.5px] text-white flex items-center gap-1"
+              className="ag-toolbar-action"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>{locale === 'zh_CN' ? '导出报告' : 'Export Report'}</span>
@@ -517,10 +302,10 @@ export const SecurityAuditPanel: React.FC = () => {
 
         {chainStatus && (
           <div
-            className={`px-3 py-1.5 rounded-lg text-[11.5px] flex items-center gap-1.5 ${
+            className={`px-3 py-1.5 rounded-lg dark:bg-ag-hover text-[11.5px] flex items-center gap-1.5 ${
               chainStatus.valid
-                ? 'bg-emerald-500/10 text-emerald-300'
-                : 'bg-red-500/15 text-red-300'
+                ? 'bg-ag-success/10 text-ag-success'
+                : 'bg-ag-danger/15 text-ag-danger'
             }`}
           >
             {chainStatus.valid ? (
@@ -545,7 +330,7 @@ export const SecurityAuditPanel: React.FC = () => {
             auditLogs.map((log) => (
               <div key={log.id} className="px-3 py-2 space-y-0.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-white">
+                  <span className="font-medium text-ag-text">
                     [{log.category}] {log.action}
                   </span>
                   <span
@@ -569,6 +354,6 @@ export const SecurityAuditPanel: React.FC = () => {
           )}
         </div>
       </section>
-    </div>
+    </>
   )
 }

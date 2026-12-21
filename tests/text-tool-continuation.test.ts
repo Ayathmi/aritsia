@@ -10,13 +10,15 @@ type Reply = { frames?: Array<Data | '[DONE]'>; json?: Data; status?: number; ho
 
 function createHarness(host: Host, protocol: TextProtocol, reply: (body: Data, index: number) => Reply, official = false) {
   const requests: Data[] = []
+  const endpoints: Array<{ url: string; headers: Headers }> = []
   const next = (body: string) => {
     const payload = JSON.parse(body) as Data
     requests.push(payload)
     return reply(payload, requests.length - 1)
   }
   if (host === 'desktop') {
-    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      endpoints.push({ url, headers: new Headers(init.headers) })
       const result = next(init.body as string)
       if (result.json) return new Response(JSON.stringify(result.json), {
         status: result.status ?? 200, headers: { 'Content-Type': 'application/json' }
@@ -34,7 +36,8 @@ function createHarness(host: Host, protocol: TextProtocol, reply: (body: Data, i
       AritsiaNative: {
         invoke(callId: string, method: string, encoded: string) {
           expect(method).toBe('http.streamSse')
-          const params = JSON.parse(encoded) as { body: string; requestId: string; textProtocol: string }
+          const params = JSON.parse(encoded) as { body: string; requestId: string; textProtocol: string; url: string; headers: Record<string, string> }
+          endpoints.push({ url: params.url, headers: new Headers(params.headers) })
           expect(params.textProtocol).toBe(protocol)
           const result = next(params.body)
           for (const data of result.frames || []) {
@@ -66,7 +69,7 @@ function createHarness(host: Host, protocol: TextProtocol, reply: (body: Data, i
     }], generatedDir: '/test', signal: new AbortController().signal, emit, executeTool
   }
   const run = () => host === 'desktop' ? runTextStreamWithRetry(params) : runTextStreamNativeWithRetry(params)
-  return { requests, executeTool, emit, params, run }
+  return { endpoints, requests, executeTool, emit, params, run }
 }
 
 function calls(protocol: TextProtocol, ids: string[]): Reply {
@@ -111,6 +114,82 @@ const protocols: TextProtocol[] = ['responses', 'chat_completions']
 const combinations = hosts.flatMap((host) => protocols.map((protocol) => ({ host, protocol })))
 
 afterEach(() => vi.unstubAllGlobals())
+
+describe.each(hosts)('%s native Gemini turns', (host) => {
+  it('uses signed parallel function calls, grouped replies, and the native streaming endpoint', async () => {
+    const thought = { thought: true, text: 'Plan.' }
+    const first = { functionCall: { id: 'first', name: 'prepare_image_prompt', args: { prompt: 'A' } }, thoughtSignature: 'first-sig' }
+    const second = { functionCall: { name: 'prepare_image_prompt', args: { prompt: 'B' } } }
+    const signedTail = { thoughtSignature: 'tail-sig' }
+    const system = createHarness(host, 'gemini', (_body, index) => index === 0 ? {
+      frames: [
+        { candidates: [{ content: { parts: [thought, first] } }] },
+        { candidates: [{ content: { parts: [second] }, finishReason: 'STOP' }] },
+        { candidates: [{ content: { parts: [signedTail] } }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50, thoughtsTokenCount: 25 } }
+      ]
+    } : {
+      json: {
+        responseId: 'final-turn',
+        candidates: [{ content: { parts: [{ text: 'Done!' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 10 }
+      }
+    }, true)
+    system.params.model = 'models/gemini-3.1-pro-preview'
+    system.params.reasoningEffort = 'medium'
+    const result = await system.run()
+    expect(system.endpoints[0].url).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse')
+    expect(system.endpoints[0].headers.get('x-goog-api-key')).toBe('test-key')
+    expect(system.endpoints[0].headers.has('authorization')).toBe(false)
+    expect(system.requests[0]).toMatchObject({
+      systemInstruction: { parts: [{ text: expect.any(String) }] },
+      generationConfig: { thinkingConfig: { thinkingLevel: 'MEDIUM', includeThoughts: true } },
+      tools: [{ functionDeclarations: expect.arrayContaining([
+        expect.objectContaining({ name: 'prepare_image_prompt', parametersJsonSchema: expect.any(Object) })
+      ]) }]
+    })
+    expect(system.requests[0]).not.toHaveProperty('messages')
+    expect(system.requests[0]).not.toHaveProperty('stream')
+    const calls = system.executeTool.mock.calls
+    expect(calls).toHaveLength(2)
+    expect(calls[0][0]).toBe('first')
+    expect(calls[1][0]).not.toBe('first')
+    expect((system.requests[1].contents as Data[]).slice(-2)).toEqual([
+      { role: 'model', parts: [thought, first, second, signedTail] },
+      { role: 'user', parts: [
+        { functionResponse: { id: 'first', name: 'prepare_image_prompt', response: { ok: true, id: 'first' } } },
+        { functionResponse: { name: 'prepare_image_prompt', response: { ok: true, id: calls[1][0] } } }
+      ] }
+    ])
+    expect(result).toMatchObject({
+      text: 'Done!', reasoning: 'Plan.', responseId: 'final-turn',
+      usage: { inputTokens: 200, outputTokens: 85, reasoningTokens: 25 }
+    })
+  })
+
+  it('ends tool calls at the task limit and preserves the last function response', async () => {
+    const system = createHarness(host, 'gemini', (_body, index) => ({
+      frames: [{ candidates: [{ finishReason: 'STOP', content: { parts: [
+        index === 0 ? { functionCall: { name: 'prepare_image_prompt' } } : { text: 'Complete' }
+      ] } }] }]
+    }))
+    system.params.maxToolCalls = 1
+    system.params.model = 'gemini-2.5-flash'
+    system.params.reasoningEffort = 'low'
+    expect((await system.run()).text).toBe('Complete')
+    expect(system.requests[0]).toMatchObject({ generationConfig: { thinkingConfig: { thinkingBudget: 1024 } } })
+    expect(system.requests[1]).not.toHaveProperty('tools')
+    expect(JSON.stringify(system.requests[1].systemInstruction)).toContain('final answer')
+    expect(JSON.stringify((system.requests[1].contents as Data[]).at(-1))).toContain('functionResponse')
+    expect(system.executeTool).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a blocked prompt without retrying it or invoking a tool', async () => {
+    const system = createHarness(host, 'gemini', () => ({ frames: [{ promptFeedback: { blockReason: 'SAFETY' } }] }))
+    await expect(system.run()).rejects.toThrow('SAFETY')
+    expect(system.requests).toHaveLength(1)
+    expect(system.executeTool).not.toHaveBeenCalled()
+  })
+})
 
 describe.each(combinations)('$host $protocol text continuation', ({ host, protocol }) => {
   it('completes more than ten tool rounds and retains each provider’s continuation state', async () => {

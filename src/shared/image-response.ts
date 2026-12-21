@@ -20,6 +20,7 @@ export function supportsGptImageStreaming(modelId: string): boolean {
 
 export function isGeminiApiUrlOrKey(baseUrl: string, apiKey?: string): boolean {
   const u = (baseUrl || '').toLowerCase()
+  if (u.endsWith('/openai')) return false
   if (u.includes('generativelanguage.googleapis.com')) return true
   if (apiKey && apiKey.trim().startsWith('AIza') && !u.includes('/v1/')) return true
   return false
@@ -107,6 +108,7 @@ function extractFromGeminiParts(parts: unknown[], out: RawImageCandidate[]): voi
   for (const rawPart of parts) {
     if (!rawPart || typeof rawPart !== 'object') continue
     const part = rawPart as Record<string, unknown>
+    if (part.thought === true) continue
 
     if (typeof part.text === 'string' && part.text.trim()) {
       textNotes.push(part.text.trim())
@@ -420,48 +422,32 @@ export function sizeToGeminiImageConfig(
 ): { aspectRatio?: string; imageSize?: string } {
   const cfg: { aspectRatio?: string; imageSize?: string } = {}
   const raw = (size || '').trim()
-
-  if (raw && raw.toLowerCase() !== 'auto') {
-    if (/^\d+:\d+$/.test(raw)) {
-      cfg.aspectRatio = raw
-    } else {
-      const m = /^(\d+)\s*[xX*×]\s*(\d+)$/.exec(raw)
-      if (m) {
-        const w = Number(m[1])
-        const h = Number(m[2])
-        if (w > 0 && h > 0) {
-          const target = w / h
-          let best = GEMINI_ASPECT_RATIOS[0]
-          let minDiff = Math.abs(target - best.ratio)
-          for (const ar of GEMINI_ASPECT_RATIOS) {
-            const diff = Math.abs(target - ar.ratio)
-            if (diff < minDiff) {
-              minDiff = diff
-              best = ar
-            }
-          }
-          cfg.aspectRatio = best.label
-
-          const maxDim = Math.max(w, h)
-          const modelLower = (modelId || '').toLowerCase()
-          const supportsImageSize =
-            modelLower.includes('gemini-3') || modelLower.includes('nano-banana-pro')
-          if (supportsImageSize) {
-            if (maxDim >= 3200) cfg.imageSize = '4K'
-            else if (maxDim >= 1800) cfg.imageSize = '2K'
-          }
-        }
+  const flash31 = /gemini-3\.1-flash-image/i.test(modelId)
+  const expanded = flash31 || /nano-banana-(?:2\.1|3)/i.test(modelId)
+  const supportsImageSize = expanded || /gemini-3|nano-banana-pro/i.test(modelId)
+  const dimensions = /^(\d+)\s*([xX*×:])\s*(\d+)$/.exec(raw)
+  if (dimensions) {
+    const w = Number(dimensions[1])
+    const h = Number(dimensions[3])
+    if (w && h) {
+      const target = w / h
+      const ratios = expanded ? [
+        ...GEMINI_ASPECT_RATIOS,
+        { label: '1:4', ratio: 1 / 4 }, { label: '4:1', ratio: 4 },
+        { label: '1:8', ratio: 1 / 8 }, { label: '8:1', ratio: 8 }
+      ] : GEMINI_ASPECT_RATIOS
+      cfg.aspectRatio = ratios.reduce((best, ar) =>
+        Math.abs(target - ar.ratio) < Math.abs(target - best.ratio) ? ar : best
+      ).label
+      if (dimensions[2] !== ':' && supportsImageSize) {
+        const maxDim = Math.max(w, h)
+        if (maxDim >= 3200) cfg.imageSize = '4K'
+        else if (maxDim >= 1800) cfg.imageSize = '2K'
+        else if (flash31 && maxDim <= 512) cfg.imageSize = '512'
       }
     }
   }
-
-  const modelLower = (modelId || '').toLowerCase()
-  const supportsImageSize =
-    modelLower.includes('gemini-3') || modelLower.includes('nano-banana-pro')
-  if (!cfg.imageSize && supportsImageSize && quality === 'high') {
-    cfg.imageSize = '2K'
-  }
-
+  if (!cfg.imageSize && supportsImageSize && quality === 'high') cfg.imageSize = '2K'
   return cfg
 }
 

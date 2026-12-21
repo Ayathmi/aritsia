@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Minus, Square, Copy, X, Globe, Folder, Pencil, Menu } from 'lucide-react'
+import { Minus, Square, Copy, X, Globe, Folder, Pencil, Menu, PanelLeft } from 'lucide-react'
 import { MenuSelect } from './ui/MenuSelect'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../store/useAppStore'
@@ -41,7 +41,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
       style={{
         paddingTop: isAndroid ? 'var(--aritsia-inset-top, 0px)' : undefined
       }}
-      className={`shrink-0 bg-ag-sidebar select-none z-40 ${isAndroid ? '' : 'app-drag'} ${
+      className={`ag-titlebar shrink-0 bg-ag-sidebar select-none z-40 ${isAndroid ? '' : 'app-drag'} ${
         isAndroid
           ? 'px-2.5'
           : isMac
@@ -52,7 +52,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
       {/* Strict 3-Zone Non-Crowding Header: Left (Brand/Menu) | Center (Workspace/Session) | Right (Lang/Controls) */}
       <div
         className={`grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 ${
-          isAndroid ? 'h-[42px]' : 'h-[34px]'
+          isAndroid ? 'h-[48px]' : 'h-[40px]'
         }`}
       >
         {/* Left Zone: strictly non-wrapping */}
@@ -61,14 +61,15 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
             <button
               type="button"
               onClick={onToggleMenu}
-              aria-label="Toggle Menu"
-              className="app-no-drag md:hidden p-1.5 -ml-1 rounded-lg text-ag-secondary hover:text-ag-text hover:bg-ag-hover transition shrink-0"
+              aria-label={locale === 'zh_CN' ? '切换侧栏' : 'Toggle sidebar'}
+              className="app-no-drag ag-sidebar-toggle p-1.5 -ml-1 rounded-full text-ag-secondary hover:text-ag-text hover:bg-ag-hover transition shrink-0"
             >
-              <Menu className="w-4 h-4" />
+              <Menu className="size-5 md:hidden" />
+              <PanelLeft className="hidden size-4 md:block" />
             </button>
           )}
           <div className="flex items-center gap-1.5 shrink-0">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" className="text-ag-text shrink-0">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" className="text-ag-accent shrink-0">
               <path
                 d="M2 12C5 6 9 6 12 12C15 18 19 18 22 12"
                 stroke="currentColor"
@@ -83,7 +84,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
                 opacity="0.55"
               />
             </svg>
-            <span className="text-[12.5px] font-medium text-ag-text/90 tracking-wide whitespace-nowrap">
+            <span className="hidden min-[430px]:inline text-[14px] font-medium text-ag-text whitespace-nowrap">
               Aritsia
             </span>
           </div>
@@ -91,8 +92,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
 
         {/* Center Zone: compresses/truncates strictly within its own column */}
         <div className="min-w-0 flex items-center justify-start overflow-hidden">
-          {settings?.onboardingCompleted && activeWs && (
-            <div className="relative flex items-center gap-1 text-[12px] text-ag-secondary pl-2 border-l border-white/[0.08] min-w-0 max-w-full">
+          {showMenuButton && activeWs && (
+            <div className="relative flex items-center gap-1 text-[12px] text-ag-secondary pl-2 border-l border-ag-borderStrong min-w-0 max-w-full">
               {canSwitchWs && workspaces.length > 1 ? (
                 <div className="app-no-drag min-w-0 max-w-[44%] sm:max-w-[180px]">
                   <MenuSelect
