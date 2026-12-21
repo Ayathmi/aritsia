@@ -39,6 +39,7 @@ import {
 import {
   buildOfficeAttachmentContextText,
   estimateTimelineTokens,
+  HttpRequestError,
   isLocalOnlyAttachment,
   pruneHistoryForPrompt,
   resolveEffectiveImageConfig,
@@ -150,7 +151,7 @@ export async function fetchModelsNative(
     const res = await invokeNative<NativeHttpResponse>('http.request', {
       requestId: crypto.randomUUID(), url, method: 'GET', headers
     })
-    if (!res.ok) throw new Error(parseHttpErrorText(res.status, res.text || res.error || ''))
+    if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
     return JSON.parse(res.text || '{}')
   })
 
@@ -771,7 +772,7 @@ async function executeImagesApiNative(
     if (streamErr) throw new Error(streamErr)
     // Fall through cleanly to non-streaming request on 400/422 proxy rejections
     if (!sseRes.ok && sseRes.status !== 400 && sseRes.status !== 422) {
-      throw new Error(parseHttpErrorText(sseRes.status, sseRes.errorText || ''))
+      throw new HttpRequestError(sseRes.status, parseHttpErrorText(sseRes.status, sseRes.errorText || ''))
     }
   }
 
@@ -797,7 +798,7 @@ async function executeImagesApiNative(
     })
   }
 
-  if (!res.ok) throw new Error(parseHttpErrorText(res.status, res.text || res.error || ''))
+  if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
   const json = JSON.parse(res.text || '{}') as Record<string, unknown>
   const out = await extractImagesFromResponseNative(json, generatedDir, req.requestId)
   if (out.length === 0) throw new Error('Image API response did not include base64 or image url')
@@ -888,7 +889,7 @@ async function executeResponsesImageNative(
   )
 
   if (pendingSaves.length > 0) await Promise.all(pendingSaves)
-  if (!res.ok) throw new Error(parseHttpErrorText(res.status, res.errorText || ''))
+  if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.errorText || ''))
   if (streamErr) throw new Error(streamErr)
   if (results.length === 0) throw new Error('Responses API returned no image_generation_call result')
   return results
@@ -927,7 +928,7 @@ async function executeVolcengineImageNative(
       },
       body: JSON.stringify(body)
     })
-    if (!res.ok) throw new Error(parseHttpErrorText(res.status, res.text || res.error || ''))
+    if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
     const json = JSON.parse(res.text || '{}') as Record<string, unknown>
     const batch = await extractImagesFromResponseNative(json, generatedDir, `${req.requestId}_${guard}`)
     if (batch.length === 0) throw new Error('Volcengine Ark returned no image data')
@@ -983,7 +984,7 @@ async function executeBailianImageNative(
     headers,
     body: JSON.stringify(body)
   })
-  if (!res.ok) throw new Error(parseHttpErrorText(res.status, res.text || res.error || ''))
+  if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
 
   let json = JSON.parse(res.text || '{}') as Record<string, unknown>
   const taskId =
@@ -1002,7 +1003,7 @@ async function executeBailianImageNative(
         headers: { Authorization: `Bearer ${apiKey}` }
       })
       if (!pollRes.ok) {
-        throw new Error(parseHttpErrorText(pollRes.status, pollRes.text || pollRes.error || ''))
+        throw new HttpRequestError(pollRes.status, parseHttpErrorText(pollRes.status, pollRes.text || pollRes.error || ''))
       }
       json = JSON.parse(pollRes.text || '{}') as Record<string, unknown>
       const st = String(
@@ -1070,7 +1071,7 @@ async function executeScnetImageNative(
     if (retryRes.ok) res = retryRes
   }
 
-  if (!res.ok) throw new Error(parseHttpErrorText(res.status, res.text || res.error || ''))
+  if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
   const json = JSON.parse(res.text || '{}') as Record<string, unknown>
   const saved = await extractImagesFromResponseNative(json, generatedDir, req.requestId)
   if (saved.length === 0) throw new Error('SCNet image endpoint returned no image data')
@@ -1117,7 +1118,7 @@ async function executeGeminiImageNative(
       requestId: req.requestId, url: endpoint, method: 'POST', headers, body
     })
     if (req.signal.aborted) throw new DOMException('Aborted', 'AbortError')
-    if (!res.ok) throw new Error(parseHttpErrorText(res.status, res.text || res.error || ''))
+    if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
     const json = JSON.parse(res.text || '{}') as Record<string, unknown>
     const batch = await extractImagesFromResponseNative(json, generatedDir, req.requestId)
     if (batch.length === 0) {

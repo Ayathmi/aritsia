@@ -21,6 +21,7 @@ import type { GeneratedImageItem, TimelineItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { ChatImageActions } from './ChatImageActions'
+import { ImageComparison } from './ImageComparison'
 
 interface GeneratedImageCardProps {
   workspaceId: string
@@ -32,7 +33,7 @@ interface GeneratedImageCardProps {
   onAnnotateGenerated?: (image: GeneratedImageItem) => void
 }
 
-const saveAction = 'ag-primary-button inline-flex min-h-10 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-50'
+const saveAction = 'md-button md-filled'
 
 export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
   workspaceId,
@@ -107,7 +108,7 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
         aria-controls={detailsId}
         title={disclosureLabel}
         onClick={() => setExpanded((previous) => !previous)}
-        className="app-no-drag flex min-h-11 w-full items-center gap-2 text-left text-ag-text hover:text-ag-accent"
+        className="app-no-drag ag-menu-item"
       >
         <span className="sr-only">{disclosureLabel}</span>
         <Sparkles className="h-3.5 w-3.5 shrink-0 text-ag-accent" aria-hidden="true" />
@@ -163,47 +164,19 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
         ) : activeImage ? (
           <div className="space-y-3">
             {compareMode && sourceRefPath ? (
-              <div className="relative rounded-lg overflow-hidden bg-checkerboard max-h-[460px] flex items-center justify-center select-none focus-within:ring-2 focus-within:ring-ag-accent">
-                <img
-                  src={window.aritsia.toFileUrl(activeImage.path)}
-                  alt={isZh ? '生成图' : 'Generated image'}
-                  className="max-h-[460px] w-auto object-contain block"
-                />
-                <div
-                  className="absolute inset-0 overflow-hidden flex items-center justify-center pointer-events-none"
-                  style={{ clipPath: `inset(0 ${100 - sliderPos}% 0 0)` }}
-                >
-                  <img
-                    src={window.aritsia.toFileUrl(sourceRefPath)}
-                    alt={isZh ? '原图' : 'Original image'}
-                    className="max-h-[460px] w-auto object-contain block"
-                  />
-                </div>
-                <div
-                  className="absolute top-0 bottom-0 w-0.5 bg-white/90 shadow-[0_0_12px_#fff] pointer-events-none"
-                  style={{ left: `${sliderPos}%` }}
-                />
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  aria-label={isZh ? '对照图分割位置' : 'Comparison divider'}
-                  value={sliderPos}
-                  onChange={(e) => setSliderPos(Number(e.target.value))}
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-ew-resize"
-                />
-                <div className="pointer-events-none absolute top-2 left-2 px-2 py-0.5 rounded bg-black/80 text-[11px] text-white">
-                  {isZh ? '原图' : 'Source'}
-                </div>
-                <div className="pointer-events-none absolute top-2 right-2 px-2 py-0.5 rounded bg-black/80 text-[11px] text-white">
-                  {isZh ? '生成图' : 'Generated'}
-                </div>
-              </div>
+              <ImageComparison
+                before={{ path: sourceRefPath, label: isZh ? '原图' : 'Source' }}
+                after={{ path: activeImage.path, label: isZh ? '生成图' : 'Generated' }}
+                ariaLabel={isZh ? '对照图分割位置' : 'Comparison divider'}
+                position={sliderPos}
+                onChange={setSliderPos}
+                maxHeight={460}
+              />
             ) : (
               <button
                 type="button"
                 onClick={() => onOpenLightbox(activeImage.path)}
-                className="app-no-drag w-full rounded-lg overflow-hidden bg-checkerboard flex items-center justify-center"
+                className="app-no-drag w-full rounded-2xl overflow-hidden bg-checkerboard flex items-center justify-center"
               >
                 <img
                   src={window.aritsia.toFileUrl(activeImage.path)}
@@ -246,7 +219,7 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
                     type="button"
                     onClick={() => window.aritsia.shell.revealPath(m.outputPath)}
                     title={m.outputPath}
-                    className="app-no-drag inline-flex min-h-8 min-w-0 items-center gap-1.5 text-left text-xs text-ag-secondary hover:text-ag-text"
+                    className="app-no-drag md-chip min-w-0 text-left"
                   >
                     <CheckCircle2 className="size-3.5 shrink-0 text-ag-success" />
                     <span className="min-w-0">

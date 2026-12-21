@@ -1,5 +1,5 @@
 import React, { useId, useLayoutEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, Search } from 'lucide-react'
+import { Check, Search } from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore'
 import { AnchoredPopover } from './AnchoredPopover'
 
@@ -38,6 +38,14 @@ interface ComboProps extends FieldProps {
   onSelect?: (value: string) => void
 }
 
+export function MenuIndicator({ size = 16, className = '' }: { size?: number; className?: string }) {
+  return (
+    <svg aria-hidden className={`ag-select-indicator ${className}`} viewBox="0 0 24 24" width={size} height={size}>
+      <path d="M6 9l6 6 6-6z" fill="currentColor" />
+    </svg>
+  )
+}
+
 export function MenuSelect(props: SelectProps) {
   return <MenuField {...props} />
 }
@@ -56,7 +64,7 @@ function MenuSearch({ value, onChange, ...props }: {
   const label = zh ? '搜索选项' : 'Search options'
   return (
     <div className="ag-menu-search">
-      <Search aria-hidden size={14} />
+      <Search aria-hidden size={18} />
       <input
         {...props}
         type="search"
@@ -150,11 +158,10 @@ function MenuField({
   }
 
   const expanded = { 'aria-expanded': open, 'aria-controls': open ? listId : undefined }
-  const chevron = <ChevronDown aria-hidden size={compact ? 12 : 14} className="shrink-0 text-ag-muted" />
   return (
     <>
       {editable ? (
-        <div ref={combo} className={`ag-select ag-combo ${className}`}>
+        <div ref={combo} aria-disabled={disabled} className={`md-field ag-select ag-combo ${className}`}>
           <input
             {...expanded}
             ref={input}
@@ -194,7 +201,7 @@ function MenuField({
               setOpen(!open)
             }}
           >
-            {chevron}
+            <MenuIndicator size={compact ? 16 : 20} />
           </button>
         </div>
       ) : (
@@ -206,7 +213,7 @@ function MenuField({
           title={label + ' · ' + display}
           aria-haspopup="listbox"
           disabled={disabled}
-          className={`ag-select ${compact ? 'ag-toolbar-action' : ''} ${className}`}
+          className={`ag-select ${compact ? 'ag-toolbar-action' : 'md-field'} ${className}`}
           onClick={() => setOpen(!open)}
           onKeyDown={(event) => {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -218,7 +225,7 @@ function MenuField({
           {triggerIcon ?? (!compact && selected?.icon)}
           {compactLabel}
           <span className={valueClassName}>{display}</span>
-          {chevron}
+          <MenuIndicator size={compact ? 16 : 20} />
         </button>
       )}
       {open && (
@@ -250,6 +257,7 @@ function MenuField({
             ref={list}
             role="listbox"
             tabIndex={editable ? -1 : 0}
+            data-editable={editable || undefined}
             data-menu-initial
             aria-label={label}
             aria-activedescendant={activeId}
@@ -272,7 +280,7 @@ function MenuField({
                   {option.label}
                   {option.detail && <span className="ag-menu-detail">{option.detail}</span>}
                 </span>
-                {option.value === value && <Check aria-hidden size={15} className="ag-menu-check" />}
+                {option.value === value && <Check aria-hidden size={18} className="ag-menu-check" />}
               </div>
             ))}
             {!matches.length && (

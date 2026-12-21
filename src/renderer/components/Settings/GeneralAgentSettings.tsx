@@ -46,6 +46,15 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
     }
   }
 
+  const labels = {
+    provenance: locale === 'zh_CN' ? '标注 PNG 为 AI 生成' : 'Mark PNG as AI-Generated',
+    watermark: locale === 'zh_CN' ? '导出 PNG 时添加 AI 水印' : 'Attach AI Watermark on PNG Export',
+    recentMessages: locale === 'zh_CN' ? '保留最近消息条数' : 'Keep recent messages',
+    pinned: locale === 'zh_CN' ? '始终保留置顶消息' : 'Always preserve Pinned messages',
+    codeBlocks: locale === 'zh_CN' ? '压缩时保留代码块' : 'Preserve fenced code blocks',
+    images: locale === 'zh_CN' ? '保留历史图像附件' : 'Preserve older image attachments'
+  }
+
   const handleSaveAllowedDirs = async () => {
     const dirs = allowedDirsText
       .split(/\r?\n/)
@@ -65,10 +74,10 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
         <h2>{locale === 'zh_CN' ? '文件与导出' : 'Files and export'}</h2>
         <div className="space-y-4">
           <div className="space-y-2">
-            <div className="text-[13px] text-ag-text">
+            <div id="workspace-write-mode" className="text-sm text-ag-text">
               {locale === 'zh_CN' ? '文件写入策略' : 'Workspace Write Mode'}
             </div>
-            <div className="grid grid-cols-3 border-b border-ag-border">
+            <div className="md-segmented ag-write-modes" role="group" aria-labelledby="workspace-write-mode">
               {(Object.keys(writeModes) as ExecutionWriteMode[]).map((mode) => {
                 const active = mode === activeWriteMode
                 return (
@@ -77,13 +86,7 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
                     type="button"
                     onClick={() => void handleSelectWriteMode(mode)}
                     aria-pressed={active}
-                    className={`border-b-2 px-1 min-h-11 py-2 text-[13px] transition ${
-                      active
-                        ? mode === 'unleash'
-                          ? 'border-ag-danger text-ag-danger font-medium'
-                          : 'border-ag-accent text-ag-accent font-medium'
-                        : 'border-transparent text-ag-secondary hover:text-ag-text hover:bg-ag-hover'
-                    }`}
+                    className={mode === 'unleash' && active ? 'md-danger' : undefined}
                   >
                     {writeModes[mode].label}
                   </button>
@@ -101,22 +104,22 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
           </div>
 
           <div className="flex items-center justify-between gap-4">
-            <div className="text-[13px] text-ag-text">
-              {locale === 'zh_CN' ? '标注 PNG 为 AI 生成' : 'Mark PNG as AI-Generated'}
+            <div className="text-sm text-ag-text">
+              {labels.provenance}
             </div>
             <ToggleSwitch
-              size="sm"
+              ariaLabel={labels.provenance}
               checked={Boolean(settings.embedAiProvenanceMetadata)}
               onChange={(val) => void updateSettings({ embedAiProvenanceMetadata: val })}
             />
           </div>
 
           <div className="flex items-center justify-between gap-4">
-            <div className="text-[13px] text-ag-text">
-              {locale === 'zh_CN' ? '导出 PNG 时添加 AI 水印' : 'Attach AI Watermark on PNG Export'}
+            <div className="text-sm text-ag-text">
+              {labels.watermark}
             </div>
             <ToggleSwitch
-              size="sm"
+              ariaLabel={labels.watermark}
               checked={Boolean(settings.watermarkExportedImages)}
               onChange={(val) => void updateSettings({ watermarkExportedImages: val })}
             />
@@ -130,18 +133,19 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
         </h2>
 
         <div className="space-y-3">
-          <div className="text-[13px] font-medium text-ag-text">
+          <div className="text-sm font-medium text-ag-text">
             {locale === 'zh_CN' ? '上下文压缩策略' : 'Context Compaction Strategy'}
           </div>
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-x-8 gap-y-4">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[13px] text-ag-secondary">
-                {locale === 'zh_CN' ? '保留最近消息条数' : 'Keep recent messages'}
+              <span className="text-sm text-ag-secondary">
+                {labels.recentMessages}
               </span>
               <NumberInput
                 min={2}
                 max={30}
                 step={1}
+                ariaLabel={labels.recentMessages}
                 size="sm"
                 value={compaction.keepRecentTurns}
                 onChange={(v) =>
@@ -153,11 +157,11 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
               />
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[13px] text-ag-secondary">
-                {locale === 'zh_CN' ? '始终保留置顶消息' : 'Always preserve Pinned messages'}
+              <span className="text-sm text-ag-secondary">
+                {labels.pinned}
               </span>
               <ToggleSwitch
-                size="sm"
+                ariaLabel={labels.pinned}
                 checked={compaction.preservePinned}
                 onChange={(val) =>
                   void updateSettings({
@@ -167,11 +171,11 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
               />
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[13px] text-ag-secondary">
-                {locale === 'zh_CN' ? '压缩时保留代码块' : 'Preserve fenced code blocks'}
+              <span className="text-sm text-ag-secondary">
+                {labels.codeBlocks}
               </span>
               <ToggleSwitch
-                size="sm"
+                ariaLabel={labels.codeBlocks}
                 checked={compaction.preserveCodeBlocks}
                 onChange={(val) =>
                   void updateSettings({
@@ -181,11 +185,11 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
               />
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[13px] text-ag-secondary">
-                {locale === 'zh_CN' ? '保留历史图像附件' : 'Preserve older image attachments'}
+              <span className="text-sm text-ag-secondary">
+                {labels.images}
               </span>
               <ToggleSwitch
-                size="sm"
+                ariaLabel={labels.images}
                 checked={compaction.preserveImages}
                 onChange={(val) =>
                   void updateSettings({
@@ -199,22 +203,22 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
 
         {!isAndroid && (
           <div className="space-y-2.5 pt-2">
-            <div className="text-[13px] font-medium text-ag-text">
+            <div className="text-sm font-medium text-ag-text">
               {locale === 'zh_CN' ? '解除限制模式设置' : 'Unrestricted Mode Settings'}
             </div>
             <div className="flex items-center justify-between gap-2">
               <div>
-                <div className="text-[13px] text-ag-text">
+                <div className="text-sm text-ag-text">
                   {locale === 'zh_CN' ? '外部路径白名单' : 'External Path Allowlist'}
                 </div>
-                <div className="text-[11.5px] text-ag-muted">
+                <div className="text-xs text-ag-muted">
                   {locale === 'zh_CN' ? '用于解除限制模式' : 'Used in Unrestricted Mode'}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => void handleSaveAllowedDirs()}
-                className="ag-toolbar-action shrink-0"
+                className="md-button md-tonal shrink-0"
               >
                 {locale === 'zh_CN' ? '保存白名单' : 'Save List'}
               </button>
@@ -224,7 +228,7 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
               value={allowedDirsText}
               onChange={(e) => setAllowedDirsText(e.target.value)}
               aria-label={locale === 'zh_CN' ? '外部路径白名单' : 'External Path Allowlist'}
-              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-xs font-mono text-ag-text"
+              className="md-field w-full font-mono"
             />
           </div>
         )}

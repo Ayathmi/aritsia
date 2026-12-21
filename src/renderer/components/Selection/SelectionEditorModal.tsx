@@ -65,55 +65,6 @@ const SelectionModeIcon: React.FC<{ mode: SelectionOpMode; className?: string }>
   )
 }
 
-/** Procreate-style smooth vertical brush size rail slider */
-const VerticalBrushSlider: React.FC<{
-  min: number
-  max: number
-  value: number
-  onChange: (v: number) => void
-  onTip?: (v: number) => void
-}> = ({ min, max, value, onChange, onTip }) => {
-  const trackRef = useRef<HTMLDivElement | null>(null)
-  const updateFromClientY = (clientY: number) => {
-    const el = trackRef.current
-    if (!el) return
-    const rect = el.getBoundingClientRect()
-    const ratio = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / Math.max(1, rect.height)))
-    const next = Math.round(min + ratio * (max - min))
-    onChange(next)
-    onTip?.(next)
-  }
-  const pct = Math.max(0, Math.min(100, ((value - min) / Math.max(1, max - min)) * 100))
-
-  return (
-    <div
-      ref={trackRef}
-      onPointerDown={(e) => {
-        e.currentTarget.setPointerCapture(e.pointerId)
-        updateFromClientY(e.clientY)
-      }}
-      onPointerMove={(e) => {
-        if (e.buttons > 0 || e.pressure > 0) updateFromClientY(e.clientY)
-      }}
-      style={{ touchAction: 'none' }}
-      className="relative w-9 h-[168px] flex items-center justify-center cursor-ns-resize select-none"
-    >
-      {/* Background pill rail */}
-      <div className="w-2.5 h-full rounded-full bg-white/[0.12] overflow-hidden relative">
-        <div
-          style={{ height: `${pct}%` }}
-          className="absolute bottom-0 left-0 right-0 rounded-full bg-sky-400/85 dark:bg-ag-accent transition-[height] duration-75"
-        />
-      </div>
-      {/* Thumb indicator */}
-      <div
-        style={{ bottom: `calc(${pct}% - 9px)` }}
-        className="absolute left-1/2 -translate-x-1/2 w-[18px] h-[18px] rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.65)] pointer-events-none"
-      />
-    </div>
-  )
-}
-
 type SelectionTool = 'rect' | 'ellipse' | 'lasso' | 'hard_brush' | 'soft_brush'
 type SelectionOpMode = 'new' | 'add' | 'subtract' | 'intersect'
 
@@ -825,14 +776,14 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
     { id: 'intersect', label: t(locale, 'selModeIntersect') }
   ]
 
-  const renderParamsControls = () => (
-    <div className="space-y-3.5">
+  const parameterControls = (
+    <div className="space-y-4 text-[13px]">
       {editorMode === 'outpaint' ? (
         <div className="space-y-3">
-          <div className="text-[12px] font-medium text-ag-text">
+          <div className="font-medium text-ag-text">
             {locale === 'zh_CN' ? '四边扩展像素 (Outpaint)' : 'Canvas Padding (px)'}
           </div>
-          <div className="grid grid-cols-2 gap-2 text-[11.5px]">
+          <div className="grid grid-cols-2 gap-3">
             <label className="space-y-1">
               <span className="text-ag-muted">{locale === 'zh_CN' ? '左侧' : 'Left'}</span>
               <input
@@ -842,7 +793,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 step={32}
                 value={padLeft}
                 onChange={(e) => setPadLeft(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
+                className="md-field w-full"
               />
             </label>
             <label className="space-y-1">
@@ -854,7 +805,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 step={32}
                 value={padRight}
                 onChange={(e) => setPadRight(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
+                className="md-field w-full"
               />
             </label>
             <label className="space-y-1">
@@ -866,7 +817,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 step={32}
                 value={padTop}
                 onChange={(e) => setPadTop(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
+                className="md-field w-full"
               />
             </label>
             <label className="space-y-1">
@@ -878,7 +829,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 step={32}
                 value={padBottom}
                 onChange={(e) => setPadBottom(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
+                className="md-field w-full"
               />
             </label>
           </div>
@@ -888,7 +839,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               onClick={() => {
                 setPadLeft(256); setPadRight(256); setPadTop(0); setPadBottom(0)
               }}
-              className="px-2 py-1 rounded bg-ag-hover text-[11px] text-ag-secondary"
+              className="md-chip md-compact"
             >
               {locale === 'zh_CN' ? '左右 +256' : 'H +256'}
             </button>
@@ -897,7 +848,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               onClick={() => {
                 setPadLeft(0); setPadRight(0); setPadTop(256); setPadBottom(256)
               }}
-              className="px-2 py-1 rounded bg-ag-hover text-[11px] text-ag-secondary"
+              className="md-chip md-compact"
             >
               {locale === 'zh_CN' ? '上下 +256' : 'V +256'}
             </button>
@@ -906,10 +857,13 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               onClick={() => {
                 setPadLeft(192); setPadRight(192); setPadTop(192); setPadBottom(192)
               }}
-              className="px-2 py-1 rounded bg-ag-hover text-[11px] text-ag-secondary"
+              className="md-chip md-compact"
             >
               {locale === 'zh_CN' ? '四周 +192' : 'All +192'}
             </button>
+          </div>
+          <div className="text-xs text-ag-secondary">
+            {locale === 'zh_CN' ? '输出画布' : 'Output canvas'} {imgSize.w + padLeft + padRight} × {imgSize.h + padTop + padBottom} px
           </div>
         </div>
       ) : (
@@ -917,82 +871,82 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
           {isBrushTool && (
             <div className="space-y-3">
               <div>
-                <div className="flex justify-between text-[12px] mb-1">
+                <div className="flex justify-between mb-1">
                   <span className="text-ag-secondary">{t(locale, 'selBrushSize')}</span>
                   <span className="text-ag-text">{brushSize}px</span>
                 </div>
-                <RangeSlider min={4} max={240} value={brushSize} onChange={setBrushSize} />
+                <RangeSlider ariaLabel={t(locale, 'selBrushSize')} min={4} max={240} value={brushSize} onChange={setBrushSize} />
               </div>
               {tool === 'soft_brush' && (
                 <div>
-                  <div className="flex justify-between text-[12px] mb-1">
+                  <div className="flex justify-between mb-1">
                     <span className="text-ag-secondary">{t(locale, 'selBrushHardness')}</span>
                     <span className="text-ag-text">{softHardness}%</span>
                   </div>
-                  <RangeSlider min={0} max={95} value={softHardness} onChange={setSoftHardness} />
+                  <RangeSlider ariaLabel={t(locale, 'selBrushHardness')} min={0} max={95} value={softHardness} onChange={setSoftHardness} />
                 </div>
               )}
-              <div className="flex items-center justify-between text-[12px] text-ag-text">
+              <div className="flex items-center justify-between gap-2 text-ag-text">
                 <span className="flex items-center gap-1.5">
                   <Activity className="w-3.5 h-3.5 text-ag-secondary" />
                   {t(locale, 'selStabilizer')}
                 </span>
-                <ToggleSwitch size="sm" checked={stabilizerEnabled} onChange={setStabilizerEnabled} />
+                <ToggleSwitch ariaLabel={t(locale, 'selStabilizer')} size="sm" checked={stabilizerEnabled} onChange={setStabilizerEnabled} />
               </div>
               {stabilizerEnabled && (
                 <div>
-                  <div className="flex justify-between text-[11.5px] mb-1">
+                  <div className="flex justify-between mb-1">
                     <span className="text-ag-muted">{t(locale, 'selStabilizerStrength')}</span>
                     <span className="text-ag-text">{stabilizerStrength}%</span>
                   </div>
-                  <RangeSlider min={5} max={95} value={stabilizerStrength} onChange={setStabilizerStrength} />
+                  <RangeSlider ariaLabel={t(locale, 'selStabilizerStrength')} min={5} max={95} value={stabilizerStrength} onChange={setStabilizerStrength} />
                 </div>
               )}
             </div>
           )}
 
-          <div className="space-y-2 pt-2 border-t border-ag-border">
-            <div className="text-[11.5px] font-medium text-ag-secondary">{t(locale, 'selSubmissionMode')}</div>
-            <label className="flex items-start gap-2 text-[12px] text-ag-text cursor-pointer">
+          <div className="space-y-2">
+            <div className="font-medium text-ag-text">{t(locale, 'selSubmissionMode')}</div>
+            <label className="flex items-start gap-2 min-h-7 text-ag-secondary cursor-pointer">
               <input
                 type="radio"
                 checked={submissionMode === 'extract'}
                 onChange={() => setSubmissionMode('extract')}
-                className="mt-0.5 accent-white"
+                name="selection-submission"
               />
               <span>{t(locale, 'selModeExtract')}</span>
             </label>
-            <label className="flex items-start gap-2 text-[12px] text-ag-secondary cursor-pointer">
+            <label className="flex items-start gap-2 min-h-7 text-ag-secondary cursor-pointer">
               <input
                 type="radio"
                 checked={submissionMode === 'inpaint_mask'}
                 onChange={() => setSubmissionMode('inpaint_mask')}
-                className="mt-0.5 accent-white"
+                name="selection-submission"
               />
               <span>{t(locale, 'selModeInpaint')}</span>
             </label>
             {submissionMode === 'extract' && (
-              <div className="flex items-center justify-between text-[11.5px] text-ag-secondary pt-1">
+              <div className="flex items-center justify-between gap-2 text-ag-secondary pt-1">
                 <span>{t(locale, 'selCropTight')}</span>
-                <ToggleSwitch size="sm" checked={cropToSelection} onChange={setCropToSelection} />
+                <ToggleSwitch ariaLabel={t(locale, 'selCropTight')} size="sm" checked={cropToSelection} onChange={setCropToSelection} />
               </div>
             )}
           </div>
 
           <div className="space-y-2.5 pt-2 border-t border-ag-border">
             <div>
-              <div className="flex justify-between text-[11.5px] mb-1">
+              <div className="flex justify-between mb-1">
                 <span className="text-ag-secondary">{locale === 'zh_CN' ? '边缘羽化' : 'Feather'}</span>
                 <span className="text-ag-text">{featherPx}px</span>
               </div>
-              <RangeSlider min={0} max={48} value={featherPx} onChange={setFeatherPx} />
+              <RangeSlider ariaLabel={locale === 'zh_CN' ? '边缘羽化' : 'Feather'} min={0} max={48} value={featherPx} onChange={setFeatherPx} />
             </div>
             <div>
-              <div className="flex justify-between text-[11.5px] mb-1">
+              <div className="flex justify-between mb-1">
                 <span className="text-ag-secondary">{locale === 'zh_CN' ? '选区扩展 / 收缩' : 'Expand / Contract'}</span>
                 <span className="text-ag-text">{expandPx > 0 ? `+${expandPx}` : expandPx}px</span>
               </div>
-              <RangeSlider min={-32} max={32} value={expandPx} onChange={setExpandPx} />
+              <RangeSlider ariaLabel={locale === 'zh_CN' ? '选区扩展 / 收缩' : 'Expand / Contract'} min={-32} max={32} value={expandPx} onChange={setExpandPx} />
             </div>
           </div>
         </>
@@ -1029,182 +983,164 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
     </div>
   )
 
-  // Item #32a: Android Pad — Procreate-inspired distraction-free canvas studio
-  // Top-left borderless icon tools, Top-right borderless icon selection modes (temporary toast pill on tap),
-  // Left-side vertical brush size slider + Undo/Redo/Invert/Clear stack.
+  const drawingButtons = (
+    <>
+      {toolButtons.map((tb) => (
+        <button
+          key={tb.id}
+          type="button"
+          className="md-icon-button md-compact"
+          aria-pressed={editorMode === 'selection' && tool === tb.id}
+          aria-label={tb.label}
+          onClick={() => {
+            setEditorMode('selection')
+            setTool(tb.id)
+            triggerFloatingTip(tb.label)
+          }}
+        >
+          {tb.icon}
+        </button>
+      ))}
+      <button
+        type="button"
+        className="md-icon-button md-compact"
+        aria-pressed={editorMode === 'outpaint'}
+        aria-label={locale === 'zh_CN' ? '画布扩图' : 'Outpaint'}
+        onClick={() => {
+          const outpaint = editorMode !== 'outpaint'
+          setEditorMode(outpaint ? 'outpaint' : 'selection')
+          if (outpaint && isAndroidPhone) setMobileSheetOpen(true)
+          triggerFloatingTip(outpaint
+            ? (locale === 'zh_CN' ? '画布扩图' : 'Outpaint')
+            : (locale === 'zh_CN' ? '选区蒙版' : 'Selection'))
+        }}
+      >
+        <Maximize2 size={18} />
+      </button>
+    </>
+  )
+
+  const operationButtons = opModeButtons.map((m) => (
+    <button
+      key={m.id}
+      type="button"
+      className="md-icon-button md-compact max-[359px]:!size-8"
+      aria-pressed={editorMode === 'selection' && opMode === m.id}
+      aria-label={m.label}
+      onClick={() => {
+        setEditorMode('selection')
+        setOpMode(m.id)
+        triggerFloatingTip(m.label)
+      }}
+    >
+      <SelectionModeIcon mode={m.id} className="size-[18px]" />
+    </button>
+  ))
+
+  const displayButtons = (
+    <>
+      <button
+        type="button"
+        className="md-icon-button md-compact"
+        aria-pressed={showMaskOverlay}
+        aria-label={locale === 'zh_CN' ? '蒙版显示' : 'Mask overlay'}
+        onClick={() => {
+          setShowMaskOverlay(!showMaskOverlay)
+          if (isAndroidPad) triggerFloatingTip(showMaskOverlay
+            ? (locale === 'zh_CN' ? '隐藏蒙版覆盖' : 'Mask overlay off')
+            : (locale === 'zh_CN' ? '显示蒙版覆盖' : 'Mask overlay on'))
+        }}
+      >
+        {showMaskOverlay ? <Eye size={18} /> : <EyeOff size={18} />}
+      </button>
+      <button
+        type="button"
+        className="md-icon-button md-compact"
+        aria-expanded={mobileSheetOpen}
+        aria-label={locale === 'zh_CN' ? '参数' : 'Parameters'}
+        onClick={() => setMobileSheetOpen((v) => !v)}
+      >
+        <SlidersHorizontal size={18} />
+      </button>
+    </>
+  )
+
   if (isAndroidPad) {
     return (
       <div className="fixed inset-0 z-50 bg-ag-bg flex flex-col overflow-hidden select-none">
-        {/* Top Floating Procreate Header: Left = Borderless Tools | Right = Borderless Modes & Apply */}
         <div
           style={{
             paddingTop: 'max(0.6rem, var(--aritsia-inset-top, 0px))',
             paddingLeft: 'max(0.9rem, var(--aritsia-inset-left, 0px))',
             paddingRight: 'max(0.9rem, var(--aritsia-inset-right, 0px))'
           }}
-          className="relative z-20 flex items-center justify-between gap-3 pb-2 bg-ag-surface/90 backdrop-blur-md"
+          className="relative z-20 flex flex-wrap items-center justify-between gap-1 pb-2 bg-ag-surface"
         >
-          {/* Top-Left: Close + Borderless, textless Tool icons */}
-          <div className="flex items-center gap-1">
+          <div className="flex items-center lg:gap-1">
             <button
               type="button"
               onClick={handleClosePreserveDraft}
-              className="p-2 text-ag-secondary hover:text-ag-text active:scale-95 transition"
-              aria-label="Close"
+              className="md-icon-button md-compact"
+              aria-label={t(locale, 'close')}
             >
               <X className="w-5 h-5" />
             </button>
             <div className="w-px h-4 bg-ag-active mx-1" />
-            {toolButtons.map((tb) => {
-              const active = editorMode === 'selection' && tool === tb.id
-              return (
-                <button
-                  key={tb.id}
-                  type="button"
-                  onClick={() => {
-                    setEditorMode('selection')
-                    setTool(tb.id)
-                    triggerFloatingTip(tb.label)
-                  }}
-                  className={`p-2.5 transition active:scale-90 ${
-                    active ? 'text-ag-accent drop-shadow-[0_0_8px_rgba(56,189,248,0.55)]' : 'text-ag-secondary hover:text-ag-text'
-                  }`}
-                  aria-label={tb.label}
-                >
-                  {tb.icon}
-                </button>
-              )
-            })}
-            <button
-              type="button"
-              onClick={() => {
-                const next = editorMode === 'outpaint' ? 'selection' : 'outpaint'
-                setEditorMode(next)
-                triggerFloatingTip(
-                  next === 'outpaint'
-                    ? locale === 'zh_CN'
-                      ? '画布扩图'
-                      : 'Outpaint'
-                    : locale === 'zh_CN'
-                      ? '选区蒙版'
-                      : 'Selection'
-                )
-              }}
-              className={`p-2.5 transition active:scale-90 ${
-                editorMode === 'outpaint'
-                  ? 'text-ag-accent drop-shadow-[0_0_8px_rgba(56,189,248,0.55)]'
-                  : 'text-ag-secondary hover:text-ag-text'
-              }`}
-              aria-label="Outpaint"
-            >
-              <Maximize2 className="w-4 h-4" />
-            </button>
+            {drawingButtons}
           </div>
 
-          {/* Top-Right: Borderless, textless Mode icons + Overlay + Params + Apply */}
-          <div className="flex items-center gap-1">
-            {opModeButtons.map((m) => {
-              const active = opMode === m.id
-              const activeColor =
-                m.id === 'subtract'
-                  ? 'text-ag-danger drop-shadow-[0_0_8px_rgba(248,113,113,0.55)]'
-                  : m.id === 'intersect'
-                    ? 'text-ag-warn drop-shadow-[0_0_8px_rgba(251,191,36,0.55)]'
-                    : 'text-ag-accent drop-shadow-[0_0_8px_rgba(56,189,248,0.55)]'
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    setEditorMode('selection')
-                    setOpMode(m.id)
-                    triggerFloatingTip(m.label)
-                  }}
-                  className={`p-2.5 transition active:scale-90 ${
-                    active ? activeColor : 'text-ag-secondary hover:text-ag-text'
-                  }`}
-                  aria-label={m.label}
-                >
-                  <SelectionModeIcon mode={m.id} className="w-[19px] h-[19px]" />
-                </button>
-              )
-            })}
-
+          <div className="flex items-center lg:gap-1">
+            {operationButtons}
             <div className="w-px h-4 bg-ag-active mx-1" />
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowMaskOverlay((v) => {
-                  const next = !v
-                  triggerFloatingTip(
-                    next
-                      ? locale === 'zh_CN'
-                        ? '显示蒙版覆盖'
-                        : 'Mask overlay on'
-                      : locale === 'zh_CN'
-                        ? '隐藏蒙版覆盖'
-                        : 'Mask overlay off'
-                  )
-                  return next
-                })
-              }}
-              className={`p-2 transition ${showMaskOverlay ? 'text-ag-text' : 'text-ag-muted'}`}
-              aria-label="Overlay"
-            >
-              {showMaskOverlay ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setMobileSheetOpen((v) => !v)}
-              className={`p-2 transition ${mobileSheetOpen ? 'text-ag-accent' : 'text-ag-secondary hover:text-ag-text'}`}
-              aria-label="Parameters"
-            >
-              <SlidersHorizontal className="w-4 h-4" />
-            </button>
-
+            {displayButtons}
             <button
               type="button"
               disabled={applying}
               onClick={handleApply}
-              className="ml-1.5 h-8 px-4 rounded-full bg-ag-text text-ag-bg font-medium text-[12.5px] flex items-center gap-1.5 disabled:opacity-50"
+              className="md-button md-filled md-compact ml-1"
+              aria-label={t(locale, 'selApply')}
             >
               {applying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-              <span>{t(locale, 'selApply')}</span>
+              <span className="hidden md:inline">{t(locale, 'selApply')}</span>
             </button>
           </div>
         </div>
 
         {/* Temporary Floating Pill Notification on Tool / Mode / Slider tap */}
         {floatingTip && (
-          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-4 py-1.5 rounded-full bg-ag-elevated backdrop-blur-md text-ag-text text-[12.5px] font-medium shadow-panel animate-ag-fade-up">
+          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-4 py-2 rounded-xl bg-ag-text text-ag-bg text-sm shadow-panel">
             {floatingTip}
           </div>
         )}
 
-        {/* Fullscreen Canvas + Procreate Left Floating Brush Size Rail */}
+        {/* Drawing surface and floating tool rail */}
         <div className="flex-1 relative flex items-center justify-center overflow-auto p-6">
           {interactiveCanvas}
 
-          {/* Procreate Left-Side Vertical Brush Size Slider + Undo/Redo/Invert/Clear Rail */}
           <div
             style={{ left: 'max(0.75rem, var(--aritsia-inset-left, 0px))' }}
-            className="fixed top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 py-3 px-1.5 rounded-2xl bg-ag-elevated/90 backdrop-blur-md shadow-panel"
+            className="fixed top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-1 py-3 px-1.5 rounded-full bg-ag-elevated shadow-panel"
           >
-            <VerticalBrushSlider
-              min={4}
-              max={240}
-              value={brushSize}
-              onChange={setBrushSize}
-              onTip={(v) => triggerFloatingTip(`${t(locale, 'selBrushSize')}: ${v}px`)}
-            />
-            <div className="w-5 h-px bg-white/12 my-0.5" />
+            <div className="flex items-center justify-center h-[min(168px,30dvh)] w-10 mb-2">
+              <RangeSlider
+                ariaLabel={t(locale, 'selBrushSize')}
+                className="-rotate-90 !w-[min(168px,30dvh)] shrink-0 touch-none"
+                min={4}
+                max={240}
+                value={brushSize}
+                onChange={(value) => {
+                  setBrushSize(value)
+                  triggerFloatingTip(`${t(locale, 'selBrushSize')}: ${value}px`)
+                }}
+              />
+            </div>
+            <div className="w-5 h-px bg-ag-borderStrong my-0.5" />
             <button
               type="button"
               onClick={handleUndo}
               disabled={!canUndo}
-              className="p-2 text-ag-text hover:text-ag-text disabled:opacity-25 active:scale-90 transition"
+              className="md-icon-button md-compact"
               aria-label={t(locale, 'selUndo')}
             >
               <Undo2 className="w-4 h-4" />
@@ -1213,7 +1149,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               type="button"
               onClick={handleRedo}
               disabled={!canRedo}
-              className="p-2 text-ag-text hover:text-ag-text disabled:opacity-25 active:scale-90 transition"
+              className="md-icon-button md-compact"
               aria-label={t(locale, 'selRedo')}
             >
               <Redo2 className="w-4 h-4" />
@@ -1224,7 +1160,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 handleInvert()
                 triggerFloatingTip(t(locale, 'selInvert'))
               }}
-              className="p-2 text-ag-secondary hover:text-ag-text active:scale-90 transition"
+              className="md-icon-button md-compact"
               aria-label={t(locale, 'selInvert')}
             >
               <Contrast className="w-4 h-4" />
@@ -1235,7 +1171,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
                 handleClear()
                 triggerFloatingTip(t(locale, 'selClear'))
               }}
-              className="p-2 text-ag-secondary hover:text-ag-danger active:scale-90 transition"
+              className="md-icon-button md-compact md-danger"
               aria-label={t(locale, 'selClear')}
             >
               <Trash2 className="w-4 h-4" />
@@ -1243,11 +1179,12 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
           </div>
 
           {/* Bottom-Right Subtle Zoom Pill */}
-          <div className="fixed bottom-5 right-5 z-30 flex items-center gap-1 px-2 py-1 rounded-full bg-ag-elevated/90 backdrop-blur-md text-ag-text">
+          <div className="fixed bottom-5 right-5 z-30 flex items-center gap-1 p-1 rounded-full bg-ag-elevated text-ag-text shadow-panel">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.15).toFixed(2))))}
-              className="p-1 hover:text-ag-text"
+              aria-label={locale === 'zh_CN' ? '缩小' : 'Zoom out'}
+              className="md-icon-button md-compact"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
@@ -1255,19 +1192,19 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(3, Number((z + 0.15).toFixed(2))))}
-              className="p-1 hover:text-ag-text"
+              aria-label={locale === 'zh_CN' ? '放大' : 'Zoom in'}
+              className="md-icon-button md-compact"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
 
-        {/* Procreate Floating Params Popover (Hardness / Feather / Expand / Outpaint) */}
         {mobileSheetOpen && (
           <>
             <div className="fixed inset-0 z-30" onClick={() => setMobileSheetOpen(false)} />
-            <div className="fixed top-16 right-5 z-40 w-[300px] max-h-[72vh] overflow-y-auto rounded-2xl bg-ag-elevated/95 backdrop-blur-md border border-ag-borderStrong p-4 shadow-panel animate-ag-fade-up">
-              {renderParamsControls()}
+            <div className="fixed top-16 right-5 z-40 w-[300px] max-h-[72dvh] overflow-y-auto rounded-[28px] bg-ag-elevated p-5 shadow-panel animate-ag-fade-up">
+              {parameterControls}
             </div>
           </>
         )}
@@ -1275,22 +1212,19 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
     )
   }
 
-  // Item #32b: Android Phone — Huashijie (画世界)-inspired mobile drawing layout
-  // Slim top action strip, maximized touch canvas, inline brush size quick-slider, bottom tool dock & slide-up sheet.
   if (isAndroidPhone) {
     return (
       <div className="fixed inset-0 z-50 bg-ag-bg flex flex-col overflow-hidden select-none">
-        {/* Slim Huashijie Top Header */}
         <div
           style={{ paddingTop: 'max(0.5rem, var(--aritsia-inset-top, 0px))' }}
-          className="px-2.5 pb-2 bg-ag-surface/95 border-b border-ag-border grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 shrink-0"
+          className="px-2 pb-2 bg-ag-surface flex items-center justify-between gap-0.5 shrink-0"
         >
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center">
             <button
               type="button"
               onClick={handleClosePreserveDraft}
-              className="p-2 rounded-lg text-ag-text hover:text-ag-text"
-              aria-label="Close"
+              className="md-icon-button max-[399px]:!size-9"
+              aria-label={t(locale, 'close')}
             >
               <X className="w-4 h-4" />
             </button>
@@ -1298,7 +1232,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               type="button"
               onClick={handleUndo}
               disabled={!canUndo}
-              className="p-2 rounded-lg text-ag-text disabled:opacity-25"
+              className="md-icon-button max-[399px]:!size-9"
               aria-label={t(locale, 'selUndo')}
             >
               <Undo2 className="w-4 h-4" />
@@ -1307,29 +1241,29 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               type="button"
               onClick={handleRedo}
               disabled={!canRedo}
-              className="p-2 rounded-lg text-ag-text disabled:opacity-25"
+              className="md-icon-button max-[399px]:!size-9"
               aria-label={t(locale, 'selRedo')}
             >
               <Redo2 className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="flex items-center justify-center gap-0.5">
+          <div className="flex items-center">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.15).toFixed(2))))}
-              className="p-1.5 max-[359px]:px-1 text-ag-secondary"
+              className="md-icon-button max-[399px]:!size-9"
               aria-label={locale === 'zh_CN' ? '缩小' : 'Zoom Out'}
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
-            <span className="text-[11px] tabular-nums text-ag-secondary min-w-[36px] max-[359px]:min-w-[30px] text-center">
+            <span className="text-xs tabular-nums text-ag-secondary min-w-[34px] text-center">
               {Math.round(zoom * 100)}%
             </span>
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(3, Number((z + 0.15).toFixed(2))))}
-              className="p-1.5 max-[359px]:px-1 text-ag-secondary"
+              className="md-icon-button max-[399px]:!size-9"
               aria-label={locale === 'zh_CN' ? '放大' : 'Zoom In'}
             >
               <ZoomIn className="w-3.5 h-3.5" />
@@ -1342,18 +1276,18 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               disabled={applying}
               onClick={handleApply}
               aria-label={t(locale, 'selApply')}
-              className="px-3 py-1.5 rounded-full bg-ag-text text-ag-bg font-medium text-[12px] flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+              className="md-button md-filled md-compact whitespace-nowrap max-[359px]:!size-9 max-[359px]:!p-0"
             >
               {applying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-              <span className="hidden min-[360px]:inline">{t(locale, 'selApply')}</span>
-              <span className="min-[360px]:hidden">{locale === 'zh_CN' ? '附加' : 'Attach'}</span>
+              <span className="hidden min-[440px]:inline">{t(locale, 'selApply')}</span>
+              <span className="hidden min-[360px]:inline min-[440px]:hidden">{locale === 'zh_CN' ? '附加' : 'Attach'}</span>
             </button>
           </div>
         </div>
 
         {/* Floating Toast Tip */}
         {floatingTip && (
-          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-3.5 py-1 rounded-full bg-ag-elevated text-ag-text text-[12px] shadow-panel">
+          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-4 py-2 rounded-xl bg-ag-text text-ag-bg text-sm shadow-panel">
             {floatingTip}
           </div>
         )}
@@ -1364,16 +1298,16 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
         </div>
 
         {/* Selection actions directly above the drawing tool dock. */}
-        <div className="px-3 py-1.5 bg-ag-surface/95 border-t border-ag-border flex items-center justify-between gap-2 shrink-0">
+        <div className="px-2 py-1.5 bg-ag-surface flex items-center justify-between gap-2 shrink-0 max-[399px]:flex-wrap max-[399px]:gap-y-0">
           {editorMode === 'selection' && isBrushTool ? (
-            <div className="flex items-center gap-2 flex-1 min-w-0">
+            <div className="flex items-center gap-2 flex-1 min-w-0 max-[399px]:basis-full">
               <span className="text-[11px] text-ag-muted shrink-0 tabular-nums w-9">{brushSize}px</span>
-              <div className="flex-1">
-                <RangeSlider min={4} max={240} value={brushSize} onChange={setBrushSize} />
+              <div className="flex-1 min-w-0">
+                <RangeSlider ariaLabel={t(locale, 'selBrushSize')} min={4} max={240} value={brushSize} onChange={setBrushSize} />
               </div>
             </div>
           ) : (
-            <span className="text-[11px] text-ag-muted truncate">
+            <span className="text-xs text-ag-muted truncate max-[399px]:basis-full max-[399px]:py-2">
               {editorMode === 'outpaint'
                 ? locale === 'zh_CN'
                   ? '扩图模式 · 点击右下参数调节边距'
@@ -1382,35 +1316,13 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             </span>
           )}
 
-          <div className="flex items-center gap-0.5 shrink-0">
-            {opModeButtons.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => {
-                  setEditorMode('selection')
-                  setOpMode(m.id)
-                  triggerFloatingTip(m.label)
-                }}
-                className={`p-1.5 rounded-lg transition ${
-                  opMode === m.id
-                    ? m.id === 'subtract'
-                      ? 'bg-rose-500/20 text-ag-danger'
-                      : m.id === 'intersect'
-                        ? 'bg-amber-400/20 text-ag-warn'
-                        : 'bg-sky-500/20 dark:bg-ag-active text-ag-accent'
-                    : 'text-ag-muted'
-                }`}
-                aria-label={m.label}
-              >
-                <SelectionModeIcon mode={m.id} className="w-4 h-4" />
-              </button>
-            ))}
+          <div className="flex items-center gap-0.5 shrink-0 max-[399px]:w-full max-[399px]:justify-around">
+            {operationButtons}
             <div className="w-px h-4 bg-ag-active mx-1" />
             <button
               type="button"
               onClick={handleInvert}
-              className="p-2 rounded-lg text-ag-secondary hover:text-ag-text"
+              className="md-icon-button md-compact"
               aria-label={t(locale, 'selInvert')}
             >
               <Contrast className="w-4 h-4" />
@@ -1418,7 +1330,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             <button
               type="button"
               onClick={handleClear}
-              className="p-2 rounded-lg text-ag-secondary hover:text-ag-danger"
+              className="md-icon-button md-compact md-danger"
               aria-label={t(locale, 'selClear')}
             >
               <Trash2 className="w-4 h-4" />
@@ -1426,62 +1338,13 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
           </div>
         </div>
 
-        {/* Bottom Huashijie Tool Dock */}
+        {/* Drawing toolbar */}
         <div
           style={{ paddingBottom: 'max(0.5rem, var(--aritsia-inset-bottom, 0px))' }}
-          className="px-2 pt-1.5 bg-ag-elevated border-t border-ag-border flex items-center justify-around gap-1 shrink-0"
+          className="px-2 pt-1.5 bg-ag-surface grid grid-cols-8 justify-items-center shrink-0"
         >
-          {toolButtons.map((tb) => {
-            const active = editorMode === 'selection' && tool === tb.id
-            return (
-              <button
-                key={tb.id}
-                type="button"
-                onClick={() => {
-                  setEditorMode('selection')
-                  setTool(tb.id)
-                  triggerFloatingTip(tb.label)
-                }}
-                className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
-                  active ? 'text-ag-accent bg-sky-500/12 dark:bg-ag-active' : 'text-ag-secondary'
-                }`}
-              >
-                {tb.icon}
-              </button>
-            )
-          })}
-          <button
-            type="button"
-            onClick={() => {
-              const next = editorMode === 'outpaint' ? 'selection' : 'outpaint'
-              setEditorMode(next)
-              if (next === 'outpaint') setMobileSheetOpen(true)
-              triggerFloatingTip(next === 'outpaint' ? (locale === 'zh_CN' ? '画布扩图' : 'Outpaint') : (locale === 'zh_CN' ? '选区蒙版' : 'Selection'))
-            }}
-            className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
-              editorMode === 'outpaint' ? 'text-ag-accent bg-sky-500/12 dark:bg-ag-active' : 'text-ag-secondary'
-            }`}
-          >
-            <Maximize2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowMaskOverlay((v) => !v)}
-            className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
-              showMaskOverlay ? 'text-ag-text' : 'text-ag-muted'
-            }`}
-          >
-            {showMaskOverlay ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => setMobileSheetOpen((v) => !v)}
-            className={`flex flex-col items-center justify-center px-2 py-1 rounded-xl transition ${
-              mobileSheetOpen ? 'text-ag-accent bg-sky-500/12 dark:bg-ag-active' : 'text-ag-secondary'
-            }`}
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-          </button>
+          {drawingButtons}
+          {displayButtons}
         </div>
 
         {/* Slide-up Bottom Parameter Sheet */}
@@ -1490,10 +1353,10 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             <div className="fixed inset-0 z-30 bg-black/45" onClick={() => setMobileSheetOpen(false)} />
             <div
               style={{ paddingBottom: 'max(1rem, var(--aritsia-inset-bottom, 0px))' }}
-              className="fixed bottom-0 left-0 right-0 z-40 max-h-[65vh] overflow-y-auto rounded-t-2xl bg-ag-elevated border-t border-ag-borderStrong px-4 pt-3.5 shadow-panel animate-ag-fade-up"
+              className="fixed bottom-0 left-0 right-0 z-40 max-h-[70dvh] overflow-y-auto rounded-t-[28px] bg-ag-elevated px-5 pt-3 shadow-panel animate-ag-fade-up"
             >
-              <div className="w-10 h-1 rounded-full bg-ag-active mx-auto mb-3" />
-              {renderParamsControls()}
+              <div className="w-8 h-1 rounded-full bg-ag-secondary/50 mx-auto mb-4" />
+              {parameterControls}
             </div>
           </>
         )}
@@ -1507,20 +1370,20 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
         paddingTop: 'max(0.75rem, var(--aritsia-inset-top, 0px))',
         paddingBottom: 'max(0.75rem, var(--aritsia-inset-bottom, 0px))'
       }}
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center px-2.5 sm:px-4"
+      className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center px-2.5 sm:px-4"
     >
-      <div className="w-full max-w-[1120px] h-full max-h-[90vh] rounded-2xl bg-ag-surface border border-ag-borderStrong shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
+      <div className="md-dialog w-full max-w-[1120px] h-full max-h-[90dvh] flex flex-col overflow-hidden animate-ag-fade-up">
         {/* Strict 3-Zone Non-Crowding Header: Left (Title) | Center (Truncated File Name) | Right (Zoom & Actions) */}
-        <div className="px-3 sm:px-4 py-2.5 border-b border-ag-border grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 shrink-0">
+        <div className="px-4 sm:px-5 py-3 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 shrink-0">
           {/* Left Zone */}
-          <h3 className="text-[14px] sm:text-[15.5px] font-medium text-ag-text whitespace-nowrap shrink-0">
+          <h3 className="text-base sm:text-lg font-medium text-ag-text shrink-0">
             {t(locale, 'selTitle')}
           </h3>
 
           {/* Center Zone: compresses strictly inside center without pushing left or right */}
           <div className="min-w-0 px-1 text-center sm:text-left">
             <div
-              className="text-[11.5px] sm:text-[12px] text-ag-muted truncate"
+              className="text-xs text-ag-secondary truncate"
               title={`${attachment.name} (${imgSize.w}×${imgSize.h})`}
             >
               {attachment.name} ({imgSize.w}×{imgSize.h})
@@ -1531,8 +1394,8 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
           <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0 whitespace-nowrap">
             <button
               onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.15).toFixed(2))))}
-              className="p-1.5 rounded-lg text-ag-secondary hover:text-ag-text hover:bg-ag-hover shrink-0"
-              aria-label="Zoom Out"
+              className="md-icon-button md-compact"
+              aria-label={locale === 'zh_CN' ? '缩小' : 'Zoom out'}
             >
               <ZoomOut className="w-4 h-4" />
             </button>
@@ -1541,8 +1404,8 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             </span>
             <button
               onClick={() => setZoom((z) => Math.min(3, Number((z + 0.15).toFixed(2))))}
-              className="p-1.5 rounded-lg text-ag-secondary hover:text-ag-text hover:bg-ag-hover shrink-0"
-              aria-label="Zoom In"
+              className="md-icon-button md-compact"
+              aria-label={locale === 'zh_CN' ? '放大' : 'Zoom in'}
             >
               <ZoomIn className="w-4 h-4" />
             </button>
@@ -1552,7 +1415,7 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               <button
                 onClick={handleUndo}
                 disabled={!canUndo}
-                className="p-1.5 rounded-lg text-ag-secondary hover:text-ag-text hover:bg-ag-hover disabled:opacity-30"
+                className="md-icon-button md-compact"
                 title={t(locale, 'selUndo')}
               >
                 <Undo2 className="w-4 h-4" />
@@ -1560,21 +1423,21 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
               <button
                 onClick={handleRedo}
                 disabled={!canRedo}
-                className="p-1.5 rounded-lg text-ag-secondary hover:text-ag-text hover:bg-ag-hover disabled:opacity-30"
+                className="md-icon-button md-compact"
                 title={t(locale, 'selRedo')}
               >
                 <Redo2 className="w-4 h-4" />
               </button>
               <button
                 onClick={handleInvert}
-                className="p-1.5 rounded-lg text-ag-secondary hover:text-ag-text hover:bg-ag-hover"
+                className="md-icon-button md-compact"
                 title={t(locale, 'selInvert')}
               >
                 <Contrast className="w-4 h-4" />
               </button>
               <button
                 onClick={handleClear}
-                className="p-1.5 rounded-lg text-ag-secondary hover:text-red-400 hover:bg-ag-hover"
+                className="md-icon-button md-compact md-danger"
                 title={t(locale, 'selClear')}
               >
                 <Trash2 className="w-4 h-4" />
@@ -1584,8 +1447,8 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
             <div className="w-px h-4 bg-ag-border mx-0.5 sm:mx-1 shrink-0" />
             <button
               onClick={handleClosePreserveDraft}
-              className="p-1.5 rounded-lg text-ag-muted hover:text-ag-text hover:bg-ag-hover shrink-0"
-              aria-label="Close"
+              className="md-icon-button md-compact"
+              aria-label={t(locale, 'close')}
             >
               <X className="w-4 h-4" />
             </button>
@@ -1593,11 +1456,11 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
         </div>
 
         {/* Mobile Secondary Quick-Actions Bar so Undo/Redo/Invert/Clear never crowd the 3-zone header */}
-        <div className="flex sm:hidden items-center justify-around px-3 py-1.5 border-b border-ag-border bg-ag-sidebar shrink-0">
+        <div className="flex sm:hidden flex-wrap items-center justify-evenly px-2 py-1.5 border-b border-ag-border shrink-0">
           <button
             onClick={handleUndo}
             disabled={!canUndo}
-            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-ag-text hover:bg-ag-hover disabled:opacity-30 flex items-center gap-1 whitespace-nowrap"
+            className="md-button md-compact !px-1.5"
           >
             <Undo2 className="w-3.5 h-3.5" />
             <span>{t(locale, 'selUndo')}</span>
@@ -1605,21 +1468,21 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
           <button
             onClick={handleRedo}
             disabled={!canRedo}
-            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-ag-text hover:bg-ag-hover disabled:opacity-30 flex items-center gap-1 whitespace-nowrap"
+            className="md-button md-compact !px-1.5"
           >
             <Redo2 className="w-3.5 h-3.5" />
             <span>{t(locale, 'selRedo')}</span>
           </button>
           <button
             onClick={handleInvert}
-            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-ag-text hover:bg-ag-hover flex items-center gap-1 whitespace-nowrap"
+            className="md-button md-compact !px-1.5"
           >
             <Contrast className="w-3.5 h-3.5" />
             <span>{t(locale, 'selInvert')}</span>
           </button>
           <button
             onClick={handleClear}
-            className="px-2.5 py-1 rounded-lg text-[11.5px] text-ag-secondary hover:text-red-400 hover:bg-ag-hover flex items-center gap-1 whitespace-nowrap"
+            className="md-button md-compact md-danger !px-1.5"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{t(locale, 'selClear')}</span>
@@ -1629,343 +1492,94 @@ export const SelectionEditorModal: React.FC<SelectionEditorModalProps> = ({
         {/* Body */}
         <div className="flex-1 flex flex-col md:flex-row min-h-0">
           {/* Left / Top Tool Controls */}
-          <div className="w-full md:w-[266px] max-h-[34vh] md:max-h-none shrink-0 border-b md:border-b-0 md:border-r border-ag-border bg-ag-sidebar p-3.5 overflow-y-auto no-scrollbar space-y-4">
-            {/* F03: Selection Inpaint vs Canvas Outpaint Mode Switch */}
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-ag-bg border border-ag-border">
+          <div className="w-full md:w-[276px] max-h-[34dvh] md:max-h-none shrink-0 border-b md:border-b-0 md:border-r border-ag-border p-4 overflow-y-auto space-y-4">
+            <div role="group" aria-label={locale === 'zh_CN' ? '编辑模式' : 'Edit mode'} className="md-segmented md-compact w-full">
               <button
                 type="button"
                 onClick={() => setEditorMode('selection')}
-                className={`py-1.5 rounded-lg text-[12px] transition ${
-                  editorMode === 'selection'
-                    ? 'bg-ag-active text-ag-text font-medium'
-                    : 'text-ag-muted hover:text-ag-text'
-                }`}
+                aria-pressed={editorMode === 'selection'}
+                className="flex-auto"
               >
                 {locale === 'zh_CN' ? '局部选区 / 蒙版' : 'Selection / Mask'}
               </button>
               <button
                 type="button"
                 onClick={() => setEditorMode('outpaint')}
-                className={`py-1.5 rounded-lg text-[12px] flex items-center justify-center gap-1 transition ${
-                  editorMode === 'outpaint'
-                    ? 'bg-ag-accent/25 dark:bg-ag-active text-ag-accent font-medium'
-                    : 'text-ag-muted hover:text-ag-text'
-                }`}
+                aria-pressed={editorMode === 'outpaint'}
+                className="flex-auto"
               >
                 <Maximize2 className="w-3 h-3" />
                 <span>{locale === 'zh_CN' ? '画布扩图' : 'Outpaint'}</span>
               </button>
             </div>
 
-            {editorMode === 'outpaint' ? (
-              <div className="space-y-3 p-3 rounded-xl bg-ag-bg/70 border border-ag-border">
-                <div className="text-[12px] font-medium text-ag-text">
-                  {locale === 'zh_CN' ? '四边扩展像素 (Outpaint)' : 'Canvas Padding (px)'}
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-[11.5px]">
-                  <label className="space-y-1">
-                    <span className="text-ag-muted">{locale === 'zh_CN' ? '左侧' : 'Left'}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={2048}
-                      step={32}
-                      value={padLeft}
-                      onChange={(e) => setPadLeft(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-ag-muted">{locale === 'zh_CN' ? '右侧' : 'Right'}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={2048}
-                      step={32}
-                      value={padRight}
-                      onChange={(e) => setPadRight(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-ag-muted">{locale === 'zh_CN' ? '顶部' : 'Top'}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={2048}
-                      step={32}
-                      value={padTop}
-                      onChange={(e) => setPadTop(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-ag-muted">{locale === 'zh_CN' ? '底部' : 'Bottom'}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={2048}
-                      step={32}
-                      value={padBottom}
-                      onChange={(e) => setPadBottom(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-2 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-ag-text"
-                    />
-                  </label>
-                </div>
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPadLeft(256); setPadRight(256); setPadTop(0); setPadBottom(0)
-                    }}
-                    className="px-2 py-1 rounded bg-ag-hover hover:bg-white/[0.12] text-[11px] text-ag-secondary"
-                  >
-                    {locale === 'zh_CN' ? '左右 +256' : 'H +256'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPadLeft(0); setPadRight(0); setPadTop(256); setPadBottom(256)
-                    }}
-                    className="px-2 py-1 rounded bg-ag-hover hover:bg-white/[0.12] text-[11px] text-ag-secondary"
-                  >
-                    {locale === 'zh_CN' ? '上下 +256' : 'V +256'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPadLeft(192); setPadRight(192); setPadTop(192); setPadBottom(192)
-                    }}
-                    className="px-2 py-1 rounded bg-ag-hover hover:bg-white/[0.12] text-[11px] text-ag-secondary"
-                  >
-                    {locale === 'zh_CN' ? '四周 +192' : 'All +192'}
-                  </button>
-                </div>
-                <div className="text-[11px] text-ag-muted">
-                  {locale === 'zh_CN'
-                    ? `输出画布：${imgSize.w + padLeft + padRight} × ${imgSize.h + padTop + padBottom} px`
-                    : `Output Canvas: ${imgSize.w + padLeft + padRight} × ${imgSize.h + padTop + padBottom} px`}
-                </div>
-              </div>
-            ) : (
-            <>
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <div className="text-[11px] uppercase tracking-wider text-ag-muted">Tools</div>
-                <button
-                  type="button"
-                  onClick={() => setShowMaskOverlay((v) => !v)}
-                  className="text-[11px] text-ag-secondary hover:text-ag-text flex items-center gap-1"
-                  title={locale === 'zh_CN' ? '切换蒙版叠加显示' : 'Toggle mask overlay'}
-                >
-                  {showMaskOverlay ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                  <span>{locale === 'zh_CN' ? '蒙版显示' : 'Overlay'}</span>
-                </button>
-              </div>
-              <div className="space-y-1">
-                {toolButtons.map((tb) => (
-                  <button
-                    key={tb.id}
-                    onClick={() => setTool(tb.id)}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] transition ${
-                      tool === tb.id
-                        ? 'bg-ag-active text-ag-text border border-ag-borderStrong font-medium'
-                        : 'text-ag-secondary hover:bg-ag-hover hover:text-ag-text border border-transparent'
-                    }`}
-                  >
-                    {tb.icon}
-                    <span>{tb.label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* 4 Selection Boolean Modes: 新选区 / 添加 / 减去 / 交集 */}
-            <div>
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-ag-bg border border-ag-border">
-                {opModeButtons.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setOpMode(m.id)}
-                    className={`py-1.5 px-2 rounded-lg text-[12px] transition ${
-                      opMode === m.id
-                        ? m.id === 'subtract'
-                          ? 'bg-red-500/20 text-red-300 font-medium'
-                          : m.id === 'intersect'
-                            ? 'bg-amber-400/20 text-amber-200 font-medium'
-                            : 'bg-ag-active text-ag-text font-medium'
-                        : 'text-ag-muted hover:text-ag-text'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Brush Settings */}
-            {isBrushTool && (
-              <div className="space-y-3.5 p-3 rounded-xl bg-ag-bg/70 border border-ag-border">
+            {editorMode === 'selection' && (
+              <>
                 <div>
-                  <div className="flex justify-between text-[12px] mb-1">
-                    <span className="text-ag-secondary">{t(locale, 'selBrushSize')}</span>
-                    <span className="text-ag-text">{brushSize}px</span>
+                  <div className="flex items-center justify-between mb-2">
+                    <h4 className="text-sm font-medium">{locale === 'zh_CN' ? '工具' : 'Tools'}</h4>
+                    <button
+                      type="button"
+                      onClick={() => setShowMaskOverlay((v) => !v)}
+                      aria-pressed={showMaskOverlay}
+                      className="md-chip"
+                      title={locale === 'zh_CN' ? '切换蒙版叠加显示' : 'Toggle mask overlay'}
+                    >
+                      {showMaskOverlay ? <Eye size={16} /> : <EyeOff size={16} />}
+                      {locale === 'zh_CN' ? '蒙版显示' : 'Overlay'}
+                    </button>
                   </div>
-                  <RangeSlider
-                    min={4}
-                    max={240}
-                    value={brushSize}
-                    onChange={setBrushSize}
-                  />
+                  {toolButtons.map((tb) => (
+                    <button
+                      key={tb.id}
+                      type="button"
+                      onClick={() => setTool(tb.id)}
+                      aria-pressed={tool === tb.id}
+                      className="ag-toolbar-action w-full !justify-start !min-h-10"
+                    >
+                      {tb.icon}
+                      <span>{tb.label}</span>
+                    </button>
+                  ))}
                 </div>
 
-                {tool === 'soft_brush' && (
-                  <div>
-                    <div className="flex justify-between text-[12px] mb-1">
-                      <span className="text-ag-secondary">{t(locale, 'selBrushHardness')}</span>
-                      <span className="text-ag-text">{softHardness}%</span>
-                    </div>
-                    <RangeSlider
-                      min={0}
-                      max={95}
-                      value={softHardness}
-                      onChange={setSoftHardness}
-                    />
-                  </div>
-                )}
-
-                <div className="pt-2 border-t border-ag-border space-y-2">
-                  <div className="flex items-center justify-between text-[12px] text-ag-text">
-                    <span className="flex items-center gap-1.5">
-                      <Activity className="w-3.5 h-3.5 text-ag-secondary" />
-                      {t(locale, 'selStabilizer')}
-                    </span>
-                    <ToggleSwitch
-                      size="sm"
-                      checked={stabilizerEnabled}
-                      onChange={setStabilizerEnabled}
-                    />
-                  </div>
-
-                  {stabilizerEnabled && (
-                    <div>
-                      <div className="flex justify-between text-[11.5px] mb-1">
-                        <span className="text-ag-muted">{t(locale, 'selStabilizerStrength')}</span>
-                        <span className="text-ag-text">{stabilizerStrength}%</span>
-                      </div>
-                      <RangeSlider
-                        min={5}
-                        max={95}
-                        value={stabilizerStrength}
-                        onChange={setStabilizerStrength}
-                      />
-                    </div>
-                  )}
+                <div className="grid grid-cols-2 gap-2">
+                  {opModeButtons.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setOpMode(m.id)}
+                      aria-pressed={opMode === m.id}
+                      className="md-chip !px-1"
+                    >
+                      <SelectionModeIcon mode={m.id} className="size-4" />
+                      {m.label}
+                    </button>
+                  ))}
                 </div>
-              </div>
+              </>
             )}
-
-            {/* Extraction / Submission Options */}
-            <div className="space-y-2.5 p-3 rounded-xl bg-ag-bg/70 border border-ag-border">
-              <div className="text-[11.5px] font-medium text-ag-secondary">
-                {t(locale, 'selSubmissionMode')}
-              </div>
-              <label className="flex items-start gap-2 text-[12px] text-ag-text cursor-pointer">
-                <input
-                  type="radio"
-                  checked={submissionMode === 'extract'}
-                  onChange={() => setSubmissionMode('extract')}
-                  className="mt-0.5 accent-white"
-                />
-                <span>{t(locale, 'selModeExtract')}</span>
-              </label>
-              <label className="flex items-start gap-2 text-[12px] text-ag-secondary cursor-pointer">
-                <input
-                  type="radio"
-                  checked={submissionMode === 'inpaint_mask'}
-                  onChange={() => setSubmissionMode('inpaint_mask')}
-                  className="mt-0.5 accent-white"
-                />
-                <span>{t(locale, 'selModeInpaint')}</span>
-              </label>
-
-              {submissionMode === 'extract' && (
-                <div className="flex items-center justify-between text-[11.5px] text-ag-secondary pt-2 border-t border-ag-border">
-                  <span>{t(locale, 'selCropTight')}</span>
-                  <ToggleSwitch
-                    size="sm"
-                    checked={cropToSelection}
-                    onChange={setCropToSelection}
-                  />
-                </div>
-              )}
-
-              {/* F03: Mask Feather & Expand/Contract controls */}
-              <div className="pt-2 border-t border-ag-border space-y-2.5">
-                <div>
-                  <div className="flex justify-between text-[11.5px] mb-1">
-                    <span className="text-ag-secondary">{locale === 'zh_CN' ? '边缘羽化' : 'Feather'}</span>
-                    <span className="text-ag-text">{featherPx}px</span>
-                  </div>
-                  <RangeSlider min={0} max={48} value={featherPx} onChange={setFeatherPx} />
-                </div>
-                <div>
-                  <div className="flex justify-between text-[11.5px] mb-1">
-                    <span className="text-ag-secondary">{locale === 'zh_CN' ? '选区扩展 / 收缩' : 'Expand / Contract'}</span>
-                    <span className="text-ag-text">{expandPx > 0 ? `+${expandPx}` : expandPx}px</span>
-                  </div>
-                  <RangeSlider min={-32} max={32} value={expandPx} onChange={setExpandPx} />
-                </div>
-              </div>
-            </div>
-            </>
-            )}
+            {parameterControls}
           </div>
 
           {/* Interactive Canvas */}
           <div className="flex-1 bg-ag-bg overflow-auto flex items-center justify-center p-6">
-            <div
-              className="relative bg-checkerboard rounded-lg ring-1 ring-ag-borderStrong overflow-hidden"
-              style={{
-                width: `${imgSize.w * zoom}px`,
-                height: `${imgSize.h * zoom}px`
-              }}
-            >
-              <canvas
-                ref={displayCanvasRef}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onPointerLeave={() => {
-                  if (!drawingRef.current) {
-                    currentPtRef.current = null
-                    redrawDisplay()
-                  }
-                }}
-                style={{
-                  width: `${imgSize.w * zoom}px`,
-                  height: `${imgSize.h * zoom}px`,
-                  touchAction: 'none'
-                }}
-                className="block cursor-crosshair"
-              />
-            </div>
+            {interactiveCanvas}
           </div>
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 border-t border-ag-border flex items-center justify-end gap-2.5 shrink-0">
+        <div className="px-4 py-3 flex flex-wrap items-center justify-end gap-2 shrink-0">
           <button
             onClick={handleClosePreserveDraft}
-            className="px-4 py-2 rounded-lg text-[13px] text-ag-secondary hover:text-ag-text hover:bg-ag-hover"
+            className="md-button"
           >
             {t(locale, 'selCancel')}
           </button>
           <button
             onClick={handleApply}
             disabled={applying}
-            className="px-5 py-2 rounded-full bg-ag-text text-ag-bg font-medium text-[13px] hover:bg-ag-text/90 disabled:opacity-50 flex items-center gap-2 transition"
+            className="md-button md-filled"
           >
             {applying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             <span>{t(locale, 'selApply')}</span>

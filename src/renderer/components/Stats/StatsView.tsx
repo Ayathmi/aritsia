@@ -153,7 +153,7 @@ export const StatsView: React.FC = () => {
             {t(locale, 'statsTitle')}
           </h1>
           <div
-            className="order-last flex w-full flex-wrap items-center gap-1 sm:order-none sm:w-auto"
+            className="md-segmented md-compact order-last w-full sm:order-none sm:w-auto"
             role="group"
             aria-label={isZh ? '统计时段' : 'Time range'}
           >
@@ -163,7 +163,7 @@ export const StatsView: React.FC = () => {
                 type="button"
                 aria-pressed={range === id}
                 onClick={() => setRange(id)}
-                className="ag-toolbar-action flex-1 whitespace-nowrap sm:flex-none"
+                className="flex-1 whitespace-nowrap sm:flex-none"
               >
                 {label}
               </button>
@@ -174,7 +174,7 @@ export const StatsView: React.FC = () => {
               type="button"
               onClick={handleExportCsv}
               disabled={!data}
-              className="ag-toolbar-action"
+              className="md-button md-tonal md-compact"
               aria-label={isZh ? '导出 CSV' : 'Export CSV'}
             >
               <Download className="h-4 w-4" />
@@ -183,7 +183,7 @@ export const StatsView: React.FC = () => {
             <button
               type="button"
               onClick={() => void load(range)}
-              className="ag-toolbar-action"
+              className="md-icon-button"
               title={isZh ? '刷新' : 'Refresh'}
               disabled={loading}
             >
@@ -242,8 +242,9 @@ export const StatsView: React.FC = () => {
                     <Tooltip
                       contentStyle={{
                         backgroundColor: 'rgb(var(--ag-elevated-rgb))',
-                        border: '1px solid var(--ag-border-strong)',
-                        borderRadius: '10px',
+                        border: 'none',
+                        borderRadius: '12px',
+                        boxShadow: 'var(--ag-shadow-panel)',
                         fontSize: '12px',
                         color: 'rgb(var(--ag-text-rgb))'
                       }}

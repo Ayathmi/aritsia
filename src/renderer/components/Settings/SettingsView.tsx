@@ -78,6 +78,7 @@ import { NumberInput } from '../ui/NumberInput'
 import { MenuCombo, MenuSelect } from '../ui/MenuSelect'
 import { SecurityAuditPanel } from './SecurityAuditPanel'
 import { GeneralAgentSettings } from './GeneralAgentSettings'
+import '../Sidebar/sidebar.css'
 import './settings.css'
 
 type SettingsTab = 'general' | 'providers' | 'extensions' | 'security' | 'storage'
@@ -101,9 +102,10 @@ function BuiltInTools({
           {title}
         </h2>
         <p className="mt-1 text-[13px] text-ag-secondary">{description}</p>
-        <details className="mt-1 text-xs text-ag-secondary">
-          <summary className="cursor-pointer w-fit py-1.5 hover:text-ag-text">
+        <details className="ag-settings-tools mt-1 text-xs text-ag-secondary">
+          <summary className="md-button md-compact cursor-pointer">
             {locale === 'zh_CN' ? `查看工具（${tools.length}）` : `View tools (${tools.length})`}
+            <ChevronDown size={16} aria-hidden />
           </summary>
           <ul className="grid sm:grid-cols-2 gap-x-5 gap-y-1 py-1 font-mono [overflow-wrap:anywhere]">
             {tools.map((name) => <li key={name}>{name}</li>)}
@@ -280,7 +282,7 @@ function DefaultModelFields({
               value={model}
               onChange={(e) => onModelChange(e.target.value)}
               placeholder={locale === 'zh_CN' ? '输入模型 ID' : 'Enter a model ID'}
-              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text"
+              className="md-field w-full"
             />
           )}
         </div>
@@ -995,25 +997,25 @@ export const SettingsView: React.FC = () => {
 
   const allTabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode; detail: string }> = [
     {
-      id: 'general', label: t(locale, 'settingsTabApi'), icon: <Sliders className="size-4" />,
+      id: 'general', label: t(locale, 'settingsTabApi'), icon: <Sliders className="size-5" />,
       detail: locale === 'zh_CN' ? '模型、界面、绘制与智能体行为' : 'Models, appearance, drawing and agent behavior'
     },
     {
-      id: 'providers', label: t(locale, 'settingsTabModels'), icon: <Server className="size-4" />,
+      id: 'providers', label: t(locale, 'settingsTabModels'), icon: <Server className="size-5" />,
       detail: locale === 'zh_CN' ? 'API 密钥、协议与可用模型' : 'API keys, protocols and available models'
     },
     {
-      id: 'extensions', label: t(locale, 'settingsTabMcp'), icon: <Plug className="size-4" />,
+      id: 'extensions', label: t(locale, 'settingsTabMcp'), icon: <Plug className="size-5" />,
       detail: isAndroid
         ? locale === 'zh_CN' ? '办公自动化与工作流' : 'Office automation and workflows'
         : locale === 'zh_CN' ? '自动化工具、工作流与 MCP' : 'Automation, workflows and MCP'
     },
     {
-      id: 'security', label: t(locale, 'settingsTabSecurity'), icon: <ShieldCheck className="size-4" />,
+      id: 'security', label: t(locale, 'settingsTabSecurity'), icon: <ShieldCheck className="size-5" />,
       detail: locale === 'zh_CN' ? '密钥保护、配置迁移与审计日志' : 'Key protection, migration and audit logs'
     },
     {
-      id: 'storage', label: t(locale, 'settingsTabStorage'), icon: <HardDrive className="size-4" />,
+      id: 'storage', label: t(locale, 'settingsTabStorage'), icon: <HardDrive className="size-5" />,
       detail: locale === 'zh_CN' ? '存储位置、缓存与备份' : 'Storage, cache and backups'
     }
   ]
@@ -1021,23 +1023,29 @@ export const SettingsView: React.FC = () => {
 
   const activeTabMeta = tabs.find((tb) => tb.id === tab)!
 
+  const isDetail = isMobileViewport && mobileDetailOpen
+  const backHeader = (
+    <header className="flex gap-3 items-center shrink-0 select-none bg-ag-bg px-3 py-2 md:bg-ag-sidebar md:p-0">
+      <button
+        type="button"
+        className="md-icon-button"
+        onClick={() => void (isDetail ? leaveDetail() : saveAndClose())}
+        disabled={saving}
+        aria-label={t(locale, 'settingsBack')}
+        title={t(locale, 'settingsBack')}
+      >
+        <ArrowLeft size={22} aria-hidden />
+      </button>
+      <span className="truncate text-xl text-ag-text">{isDetail ? activeTabMeta.label : t(locale, 'settingsTitle')}</span>
+    </header>
+  )
+
   if (isMobileViewport && !mobileDetailOpen) {
     return (
       <div className="ag-settings flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-ag-bg" inert={saving} aria-busy={saving}>
-        <div className="px-3 py-2 border-b border-ag-border bg-ag-bg flex items-center gap-2 shrink-0 select-none">
-          <button
-            type="button"
-            onClick={() => void saveAndClose()}
-            disabled={saving}
-            className="ag-toolbar-action"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>{t(locale, 'settingsBack')}</span>
-          </button>
-          <span className="text-[15px] font-medium text-ag-text">{t(locale, 'settingsTitle')}</span>
-        </div>
+        {backHeader}
 
-        <div className="flex-1 overflow-y-auto px-3 py-3 divide-y divide-ag-border">
+        <div className="flex-1 overflow-y-auto px-2 py-1">
           {tabs.map((tb) => (
             <button
               key={tb.id}
@@ -1046,13 +1054,13 @@ export const SettingsView: React.FC = () => {
                 setTab(tb.id)
                 setMobileDetailOpen(true)
               }}
-              className="w-full py-3.5 px-2 flex items-center justify-between gap-3 text-left active:bg-ag-active transition"
+              className="ag-settings-destination"
             >
-              <span className="flex items-center gap-3 text-ag-text">
-                <span className="shrink-0 text-ag-accent">{tb.icon}</span>
+              <span className="flex items-center gap-4 text-ag-text">
+                <span className="shrink-0 text-ag-secondary">{tb.icon}</span>
                 <span>
-                  <span className="block font-medium text-[15px]">{tb.label}</span>
-                  <span className="block mt-1 text-[12.5px] text-ag-secondary">{tb.detail}</span>
+                  <span className="block font-medium text-base">{tb.label}</span>
+                  <span className="block mt-0.5 text-sm text-ag-secondary">{tb.detail}</span>
                 </span>
               </span>
               <ChevronRight className="w-4 h-4 text-ag-muted shrink-0" />
@@ -1065,39 +1073,9 @@ export const SettingsView: React.FC = () => {
 
   return (
     <div className="ag-settings flex-1 flex flex-col md:flex-row min-w-0 min-h-0 overflow-hidden bg-ag-sidebar" inert={saving} aria-busy={saving}>
-      {isMobileViewport && (
-        <div className="px-3 py-2 border-b border-ag-border bg-ag-bg flex items-center gap-2 shrink-0 select-none">
-          <button
-            type="button"
-            onClick={() => void leaveDetail()}
-            className="ag-toolbar-action"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span className="sr-only">{t(locale, 'settingsTitle')}</span>
-          </button>
-          <span className="text-[16px] font-medium text-ag-text truncate">
-            {activeTabMeta.label}
-          </span>
-        </div>
-      )}
-
-      {/* Left Flat Navigation Sidebar (Desktop & Tablet >= 768px) */}
-      <aside className="hidden md:flex w-[215px] lg:w-[248px] shrink-0 flex-col bg-ag-sidebar px-3 pt-3 pb-3 select-none">
-        <div className="flex items-center gap-2 px-1 pb-4">
-          <button
-            type="button"
-            onClick={() => void saveAndClose()}
-            disabled={saving}
-            className="ag-toolbar-action"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>{t(locale, 'settingsBack')}</span>
-          </button>
-          <span className="text-[14px] font-medium text-ag-text ml-1">
-            {t(locale, 'settingsTitle')}
-          </span>
-        </div>
-
+      {isMobileViewport && backHeader}
+      <aside className="hidden md:flex w-[256px] shrink-0 flex-col bg-ag-sidebar p-3 select-none gap-3">
+        {backHeader}
         <nav className="flex flex-col gap-1 overflow-y-auto no-scrollbar flex-1">
           {tabs.map((tb) => (
             <button
@@ -1105,7 +1083,7 @@ export const SettingsView: React.FC = () => {
               type="button"
               onClick={() => void leaveDetail(tb.id)}
               aria-current={tab === tb.id ? 'page' : undefined}
-              className="ag-settings-tab"
+              className="ag-nav-item"
             >
               {tb.icon}
               <span>{tb.label}</span>
@@ -1114,7 +1092,7 @@ export const SettingsView: React.FC = () => {
         </nav>
       </aside>
 
-      <main key={tab} className="flex-1 min-w-0 min-h-0 bg-ag-bg md:border-l border-ag-border overflow-y-auto">
+      <main key={tab} className="ag-workspace flex-1 min-w-0 min-h-0 bg-ag-bg overflow-y-auto">
           <div className="ag-settings-content max-w-[880px] w-full mx-auto px-5 md:px-7 lg:px-10 py-5 md:py-8 [overflow-wrap:anywhere]">
             {!isMobileViewport && (
               <h1 className="text-[26px] font-medium tracking-tight text-ag-text">
@@ -1140,7 +1118,7 @@ export const SettingsView: React.FC = () => {
 
                 <section className="space-y-4">
                   <h2>{locale === 'zh_CN' ? '绘制与图层' : 'Drawing and layers'}</h2>
-                  <div className="flex items-center justify-between gap-3 text-[13.5px] text-ag-text">
+                  <div className="flex items-center justify-between gap-3 text-sm text-ag-text">
                     <span>{t(locale, 'selStabilizer')}</span>
                     <ToggleSwitch ariaLabel={t(locale, 'selStabilizer')} checked={stabEnabled} onChange={setStabEnabled} />
                   </div>
@@ -1150,6 +1128,7 @@ export const SettingsView: React.FC = () => {
                       <span>{stabStrength}%</span>
                     </div>
                     <RangeSlider
+                      ariaLabel={t(locale, 'selStabilizerStrength')}
                       min={5}
                       max={95}
                       value={stabStrength}
@@ -1157,7 +1136,7 @@ export const SettingsView: React.FC = () => {
                     />
                   </div>
 
-                  <div className="flex items-center justify-between gap-3 text-[13.5px] text-ag-text">
+                  <div className="flex items-center justify-between gap-3 text-sm text-ag-text">
                     <span>{t(locale, 'psdApplyStyles')}</span>
                     <ToggleSwitch ariaLabel={t(locale, 'psdApplyStyles')} checked={applyStylesDefault} onChange={setApplyStylesDefault} />
                   </div>
@@ -1166,12 +1145,12 @@ export const SettingsView: React.FC = () => {
                 <section className="space-y-4">
                   <h2>{locale === 'zh_CN' ? '应用行为' : 'App behavior'}</h2>
                   {!isAndroid && (
-                    <div className="flex items-center justify-between gap-3 text-[13.5px] text-ag-text">
+                    <div className="flex items-center justify-between gap-3 text-sm text-ag-text">
                       <span>{t(locale, 'minimizeToTrayLabel')}</span>
                       <ToggleSwitch ariaLabel={t(locale, 'minimizeToTrayLabel')} checked={minimizeToTray} onChange={setMinimizeToTray} />
                     </div>
                   )}
-                  <div className="flex items-center justify-between gap-3 text-[13.5px] text-ag-text">
+                  <div className="flex items-center justify-between gap-3 text-sm text-ag-text">
                     <span>{t(locale, 'enableNotificationsLabel')}</span>
                     <ToggleSwitch
                       ariaLabel={t(locale, 'enableNotificationsLabel')} checked={enableSystemNotifications}
@@ -1204,7 +1183,7 @@ export const SettingsView: React.FC = () => {
                   {!isAndroid && (
                     <div className="flex items-center justify-between gap-4">
                       <div className="space-y-1">
-                        <div className="text-[13.5px] font-medium text-ag-text">
+                        <div className="text-sm font-medium text-ag-text">
                           {t(locale, 'autoMergePsdToggle')}
                         </div>
                         <p className="text-[12px] text-ag-muted">{t(locale, 'autoMergePsdDesc')}</p>
@@ -1218,7 +1197,7 @@ export const SettingsView: React.FC = () => {
 
                   <div className="space-y-3 pt-2">
                     <div className="flex items-center justify-between gap-4">
-                      <span className="text-[13.5px] font-medium text-ag-text">
+                      <span className="text-sm font-medium text-ag-text">
                         {t(locale, 'autoCompactionToggle')}
                       </span>
                       <ToggleSwitch
@@ -1228,10 +1207,11 @@ export const SettingsView: React.FC = () => {
                     </div>
                     {autoCompactionEnabled && (
                       <div className="flex items-center justify-between gap-4 pt-1">
-                        <label className="text-[12.5px] text-ag-secondary">
+                        <label className="text-sm text-ag-secondary">
                           {t(locale, 'compactionThresholdLabel')}
                         </label>
                         <NumberInput
+                          ariaLabel={t(locale, 'compactionThresholdLabel')}
                           value={compactionThresholdPercent}
                           min={30}
                           max={99}
@@ -1264,14 +1244,14 @@ export const SettingsView: React.FC = () => {
                     return (
                       <div key={kind} className="space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
-                          <h3 className="text-[13px] font-medium text-ag-text">{backupLabel}</h3>
+                          <h3 className="text-sm font-medium text-ag-text">{backupLabel}</h3>
                           <button
                             type="button"
                             onClick={() => addFailoverEntry(kind)}
                             aria-label={`${locale === 'zh_CN' ? '添加' : 'Add '}${backupLabel}`}
-                            className="ag-toolbar-action"
+                            className="md-button"
                           >
-                            <Plus className="w-3.5 h-3.5" />
+                            <Plus className="size-[18px]" />
                             <span>{locale === 'zh_CN' ? '添加' : 'Add'}</span>
                           </button>
                         </div>
@@ -1312,27 +1292,27 @@ export const SettingsView: React.FC = () => {
                                       type="button"
                                       disabled={idx === 0}
                                       onClick={() => moveFailoverEntry(kind, idx, -1)}
-                                      className="ag-toolbar-action"
+                                      className="md-icon-button md-compact"
                                       title={locale === 'zh_CN' ? '上移顺位' : 'Move up'}
                                     >
-                                      <ChevronUp className="w-3.5 h-3.5" />
+                                      <ChevronUp className="size-[18px]" />
                                     </button>
                                     <button
                                       type="button"
                                       disabled={idx === list.length - 1}
                                       onClick={() => moveFailoverEntry(kind, idx, 1)}
-                                      className="ag-toolbar-action"
+                                      className="md-icon-button md-compact"
                                       title={locale === 'zh_CN' ? '下移顺位' : 'Move down'}
                                     >
-                                      <ChevronDown className="w-3.5 h-3.5" />
+                                      <ChevronDown className="size-[18px]" />
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => removeFailoverEntry(kind, idx)}
-                                      className="ag-toolbar-action"
+                                      className="md-icon-button md-compact md-danger"
                                       title={t(locale, 'delete')}
                                     >
-                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <Trash2 className="size-[18px]" />
                                     </button>
                                   </div>
                                 </div>
@@ -1357,7 +1337,7 @@ export const SettingsView: React.FC = () => {
                       <span className="ml-2 text-[12px] tabular-nums text-ag-secondary">{providers.length}</span>
                     </h2>
                     <div className="flex flex-wrap gap-1">
-                      <button type="button" onClick={handleAddProvider} className="ag-toolbar-action">
+                      <button type="button" onClick={handleAddProvider} className="md-button">
                         <Plus className="size-4" aria-hidden />
                         <span>{t(locale, 'addProviderBtn')}</span>
                       </button>
@@ -1365,7 +1345,7 @@ export const SettingsView: React.FC = () => {
                         type="button"
                         onClick={async () => { if (await saveDraft()) showToast(t(locale, 'savedToast')) }}
                         disabled={saving || !providers.length}
-                        className="ag-toolbar-action ag-settings-highlight"
+                        className="md-button md-filled"
                       >
                         <Save className="size-4" aria-hidden />
                         <span>{locale === 'zh_CN' ? '保存' : 'Save'}</span>
@@ -1392,7 +1372,7 @@ export const SettingsView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleDeleteProvider(selectedProvider.id)}
-                        className="ag-toolbar-action shrink-0"
+                        className="md-icon-button md-danger"
                         title={t(locale, 'providerDeleteConfirm')}
                       >
                         <Trash2 className="w-4 h-4" />
@@ -1436,7 +1416,7 @@ export const SettingsView: React.FC = () => {
                               updateSelectedProvider((p) => ({ ...p, apiKey }))
                             }}
                             placeholder={t(locale, 'apiKeyPlaceholder')}
-                            className="w-full px-3 py-1.5 rounded-lg bg-ag-surface border border-ag-borderStrong text-[13px] text-ag-text"
+                            className="md-field w-full"
                           />
                         </label>
                       </div>
@@ -1444,7 +1424,7 @@ export const SettingsView: React.FC = () => {
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
                         <div className="min-w-0 space-y-2.5">
                           <div className="flex items-center justify-between">
-                            <span className="text-[13px] text-ag-text">
+                            <span className="text-sm text-ag-text">
                               {t(locale, 'providerEnableTextLabel')}
                             </span>
                             <ToggleSwitch
@@ -1471,7 +1451,7 @@ export const SettingsView: React.FC = () => {
 
                         <div className="min-w-0 space-y-2.5">
                           <div className="flex items-center justify-between">
-                            <span className="text-[13px] text-ag-text">
+                            <span className="text-sm text-ag-text">
                               {t(locale, 'providerEnableImageLabel')}
                             </span>
                             <ToggleSwitch
@@ -1499,8 +1479,8 @@ export const SettingsView: React.FC = () => {
 
                       <div className="space-y-2.5 pt-1">
                         <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2 text-[12.5px] text-ag-secondary">
-                            <Globe className="w-3.5 h-3.5" />
+                          <div className="flex items-center gap-2 text-sm text-ag-secondary">
+                            <Globe className="size-[18px]" />
                             <span>{t(locale, 'customBaseUrlToggle')}</span>
                           </div>
                           <ToggleSwitch
@@ -1522,21 +1502,21 @@ export const SettingsView: React.FC = () => {
                                 const customBaseUrl = e.target.value
                                 updateSelectedProvider((p) => ({ ...p, customBaseUrl }))
                               }}
-                              className="w-full px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-ag-text"
+                              className="md-field w-full"
                             />
                             {selectedProvider.customBaseUrl.trim() && (() => {
                               const check = validateEndpointBaseUrl(selectedProvider.customBaseUrl.trim())
                               if (!check.ok) {
                                 return (
-                                  <div className="text-[11.5px] text-ag-danger flex items-center gap-1.5">
-                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                  <div className="text-xs text-ag-danger flex items-center gap-1.5">
+                                    <AlertTriangle className="size-[18px] shrink-0" />
                                     <span>{check.error}</span>
                                   </div>
                                 )
                               }
                               if (check.isLocalLoopback) {
                                 return (
-                                  <div className="text-[11px] text-ag-success">
+                                  <div className="text-xs text-ag-success">
                                     {locale === 'zh_CN'
                                       ? '本地回环地址（允许 HTTP 离线直连，数据不出本机）'
                                       : 'Local loopback endpoint (offline HTTP permitted, zero cloud upload)'}
@@ -1544,7 +1524,7 @@ export const SettingsView: React.FC = () => {
                                 )
                               }
                               return (
-                                <div className="text-[11px] text-ag-warn">
+                                <div className="text-xs text-ag-warn">
                                   {locale === 'zh_CN'
                                     ? '自定义端点不由Aritsia负责，请确保仅填写您信任的服务商链接'
                                     : 'Custom endpoints are not maintained by Aritsia. Make sure you only enter URLs from providers you trust.'}
@@ -1566,9 +1546,9 @@ export const SettingsView: React.FC = () => {
                             type="button"
                             disabled={checkingHealth}
                             onClick={() => void handleCheckProviderHealth(selectedProvider)}
-                            className="ag-toolbar-action"
+                            className="md-button"
                           >
-                            <Activity className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-pulse text-ag-accent' : ''}`} />
+                            <Activity className={`size-[18px] ${checkingHealth ? 'animate-pulse text-ag-accent' : ''}`} />
                             <span>{locale === 'zh_CN' ? '连接健康体检' : 'Health Check'}</span>
                           </button>
                           <button
@@ -1581,9 +1561,9 @@ export const SettingsView: React.FC = () => {
                                 !validateEndpointBaseUrl(selectedProvider.customBaseUrl || '').isLocalLoopback)
                             }
                             onClick={() => handleFetchProviderModels(selectedProvider)}
-                            className="ag-toolbar-action"
+                            className="md-button md-tonal"
                           >
-                            <RefreshCw className={`w-3.5 h-3.5 ${fetching ? 'animate-spin' : ''}`} />
+                            <RefreshCw className={`size-[18px] ${fetching ? 'animate-spin' : ''}`} />
                             <span>{t(locale, 'providerFetchAllBtn')}</span>
                           </button>
                         </div>
@@ -1611,7 +1591,7 @@ export const SettingsView: React.FC = () => {
                             if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleManualAddModel()
                           }}
                           placeholder={t(locale, 'providerAddModelPlaceholder')}
-                          className="col-span-2 sm:col-span-1 min-w-0 px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted"
+                          className="md-field col-span-2 sm:col-span-1 min-w-0"
                         />
                         <MenuSelect
                           compact
@@ -1624,9 +1604,9 @@ export const SettingsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={handleManualAddModel}
-                          className="ag-toolbar-action"
+                          className="md-button md-tonal"
                         >
-                          <Plus className="w-3.5 h-3.5" />
+                          <Plus className="size-[18px]" />
                           <span>{t(locale, 'modelMgmtAddBtn')}</span>
                         </button>
                       </div>
@@ -1656,11 +1636,11 @@ export const SettingsView: React.FC = () => {
                                     disabled={!canConfigure}
                                     aria-expanded={canConfigure ? isExpanded : undefined}
                                     title={entry.id}
-                                    className="col-span-2 sm:col-span-1 flex min-w-0 items-center gap-2.5 text-left disabled:cursor-default"
+                                    className="ag-settings-disclosure col-span-2 sm:col-span-1"
                                   >
                                     <VendorIcon modelId={entry.id} isImage={entry.kind === 'image'} />
                                     <span
-                                      className={`text-[13px] sm:truncate ${
+                                      className={`text-sm sm:truncate ${
                                         entry.enabled ? 'text-ag-text' : 'text-ag-muted line-through'
                                       }`}
                                     >
@@ -1690,10 +1670,10 @@ export const SettingsView: React.FC = () => {
                                         type="button"
                                         onClick={toggleModel}
                                         aria-expanded={isExpanded}
-                                        className="ag-toolbar-action"
+                                        className="md-icon-button"
                                         title={t(locale, 'modelMgmtTitle')}
                                       >
-                                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                                        <SlidersHorizontal className="size-[18px]" />
                                       </button>
                                     )}
 
@@ -1720,23 +1700,23 @@ export const SettingsView: React.FC = () => {
                                         }))
                                         if (expandedModelId === entry.id) setExpandedModelId('')
                                       }}
-                                      className="ag-toolbar-action"
+                                      className="md-icon-button md-danger"
                                       title={t(locale, 'delete')}
                                     >
-                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <Trash2 className="size-[18px]" />
                                     </button>
                                   </div>
                                 </div>
 
-                                {/* Click-to-open Inline Context & Reasoning Settings Panel + Dedicated Save Button */}
                                 {isExpanded && profile && (
-                                  <div className="mt-2 mb-1 border-l-2 border-ag-borderStrong pl-3 sm:pl-5 py-2 space-y-4">
+                                  <div className="mt-2 mb-1 px-1 sm:px-3 py-2 space-y-4">
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                       <div className="space-y-2">
                                         <label className="block text-[12px] text-ag-secondary">
                                           {t(locale, 'contextLengthLabel')} (tokens)
                                         </label>
                                         <NumberInput
+                                          ariaLabel={t(locale, 'contextLengthLabel')}
                                           value={profile.contextLength}
                                           allowEmpty
                                           placeholder={t(locale, 'contextLengthPlaceholder')}
@@ -1762,11 +1742,8 @@ export const SettingsView: React.FC = () => {
                                                   contextLength: preset.value
                                                 }))
                                               }
-                                              className={`px-2 py-0.5 rounded text-[11px] transition ${
-                                                profile.contextLength === preset.value
-                                                  ? 'bg-ag-active text-ag-accent font-medium'
-                                                  : 'bg-ag-surface hover:bg-ag-hover text-ag-secondary hover:text-ag-text'
-                                              }`}
+                                              className="md-chip"
+                                              aria-pressed={profile.contextLength === preset.value}
                                             >
                                               {preset.label}
                                             </button>
@@ -1779,6 +1756,7 @@ export const SettingsView: React.FC = () => {
                                           {t(locale, 'maxOutputLengthLabel')} (tokens)
                                         </label>
                                         <NumberInput
+                                          ariaLabel={t(locale, 'maxOutputLengthLabel')}
                                           value={profile.maxOutputTokens}
                                           min={256}
                                           step={1024}
@@ -1801,11 +1779,8 @@ export const SettingsView: React.FC = () => {
                                                   maxOutputTokens: preset.value
                                                 }))
                                               }
-                                              className={`px-2 py-0.5 rounded text-[11px] transition ${
-                                                profile.maxOutputTokens === preset.value
-                                                  ? 'bg-ag-active text-ag-accent font-medium'
-                                                  : 'bg-ag-surface hover:bg-ag-hover text-ag-secondary hover:text-ag-text'
-                                              }`}
+                                              className="md-chip"
+                                              aria-pressed={profile.maxOutputTokens === preset.value}
                                             >
                                               {preset.label}
                                             </button>
@@ -1816,10 +1791,10 @@ export const SettingsView: React.FC = () => {
 
                                     <div className="pt-3 border-t border-ag-border space-y-3">
                                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                                        <div>
-                                          <label className="block text-[11px] text-ag-muted mb-1">
+                                        <label>
+                                          <span className="block text-xs text-ag-muted mb-1">
                                             {locale === 'zh_CN' ? '输入单价 ($/1M tok)' : 'Input ($/1M tok)'}
-                                          </label>
+                                          </span>
                                           <input
                                             type="number"
                                             step="0.01"
@@ -1833,13 +1808,13 @@ export const SettingsView: React.FC = () => {
                                               }))
                                             }}
                                             placeholder="0.00"
-                                            className="w-full px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
+                                            className="md-field w-full"
                                           />
-                                        </div>
-                                        <div>
-                                          <label className="block text-[11px] text-ag-muted mb-1">
+                                        </label>
+                                        <label>
+                                          <span className="block text-xs text-ag-muted mb-1">
                                             {locale === 'zh_CN' ? '输出单价 ($/1M tok)' : 'Output ($/1M tok)'}
-                                          </label>
+                                          </span>
                                           <input
                                             type="number"
                                             step="0.01"
@@ -1853,13 +1828,13 @@ export const SettingsView: React.FC = () => {
                                               }))
                                             }}
                                             placeholder="0.00"
-                                            className="w-full px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
+                                            className="md-field w-full"
                                           />
-                                        </div>
-                                        <div>
-                                          <label className="block text-[11px] text-ag-muted mb-1">
+                                        </label>
+                                        <label>
+                                          <span className="block text-xs text-ag-muted mb-1">
                                             {locale === 'zh_CN' ? 'RPM 限流（次/分）' : 'Rate Limit (RPM)'}
-                                          </label>
+                                          </span>
                                           <input
                                             type="number"
                                             min="1"
@@ -1872,16 +1847,17 @@ export const SettingsView: React.FC = () => {
                                               }))
                                             }}
                                             placeholder="Unlimited"
-                                            className="w-full px-2.5 py-1 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
+                                            className="md-field w-full"
                                           />
-                                        </div>
+                                        </label>
                                       </div>
 
                                       <div className="flex items-center justify-between">
-                                        <span className="text-[12.5px] text-ag-text">
+                                        <span className="text-sm text-ag-text">
                                           {t(locale, 'supportsReasoningLabel')}
                                         </span>
                                         <ToggleSwitch
+                                          ariaLabel={t(locale, 'supportsReasoningLabel')}
                                           size="sm"
                                           checked={profile.supportsReasoning}
                                           onChange={(val) =>
@@ -1914,9 +1890,9 @@ export const SettingsView: React.FC = () => {
                                                   ]
                                                 }))
                                               }
-                                              className="ag-toolbar-action"
+                                              className="md-button"
                                             >
-                                              <Plus className="w-3 h-3" />
+                                              <Plus className="size-[18px]" />
                                               <span>{t(locale, 'reasoningTierAdd')}</span>
                                             </button>
                                           </div>
@@ -1925,10 +1901,11 @@ export const SettingsView: React.FC = () => {
                                             {profile.reasoningLevels.map((lvl, idx) => (
                                               <div
                                                 key={lvl.id}
-                                                className="grid grid-cols-12 gap-2 items-center"
+                                                className="grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)_auto] items-center gap-2"
                                               >
                                                 <input
                                                   type="text"
+                                                  aria-label={locale === 'zh_CN' ? `档位 ${idx + 1} 名称` : `Tier ${idx + 1} name`}
                                                   value={lvl.label}
                                                   onChange={(e) =>
                                                     updateModelProfileById(entry.id, (p) => {
@@ -1940,10 +1917,11 @@ export const SettingsView: React.FC = () => {
                                                       return { ...p, reasoningLevels: next }
                                                     })
                                                   }
-                                                  className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text"
+                                                  className="md-field min-w-0"
                                                 />
                                                 <input
                                                   type="text"
+                                                  aria-label={locale === 'zh_CN' ? `档位 ${idx + 1} 的 API 值` : `Tier ${idx + 1} API value`}
                                                   value={lvl.apiValue}
                                                   onChange={(e) =>
                                                     updateModelProfileById(entry.id, (p) => {
@@ -1955,7 +1933,7 @@ export const SettingsView: React.FC = () => {
                                                       return { ...p, reasoningLevels: next }
                                                     })
                                                   }
-                                                  className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text font-mono"
+                                                  className="md-field min-w-0 font-mono"
                                                 />
                                                 <button
                                                   type="button"
@@ -1968,9 +1946,10 @@ export const SettingsView: React.FC = () => {
                                                       )
                                                     }))
                                                   }
-                                                  className="col-span-1 p-1.5 rounded-lg text-ag-muted hover:text-ag-danger hover:bg-ag-hover disabled:opacity-25 flex justify-center"
+                                                  aria-label={t(locale, 'delete')}
+                                                  className="md-icon-button md-danger"
                                                 >
-                                                  <Trash2 className="w-3.5 h-3.5" />
+                                                  <Trash2 className="size-[18px]" />
                                                 </button>
                                               </div>
                                             ))}
@@ -1983,9 +1962,9 @@ export const SettingsView: React.FC = () => {
                                       <button
                                         type="button"
                                         onClick={() => void handleSaveModelProfile(entry.id)}
-                                        className="px-3.5 py-1.5 rounded-lg ag-primary-button font-medium text-[13px] flex items-center gap-1.5 transition"
+                                        className="md-button md-filled"
                                       >
-                                        <Save className="w-3.5 h-3.5" />
+                                        <Save className="size-[18px]" />
                                         <span>{t(locale, 'saveBtn')}</span>
                                       </button>
                                     </div>
@@ -2041,7 +2020,7 @@ export const SettingsView: React.FC = () => {
                     <div className="flex items-center gap-1 flex-wrap">
                       <button
                         type="button"
-                        className="ag-toolbar-action"
+                        className="md-button"
                         onClick={() => workflowImport.current!.click()}
                       >
                         <Upload className="size-4" aria-hidden />
@@ -2052,7 +2031,7 @@ export const SettingsView: React.FC = () => {
                         type="button"
                         onClick={handleExportAllWorkflows}
                         disabled={!customWorkflows.length}
-                        className="ag-toolbar-action"
+                        className="md-button"
                       >
                         <Download className="size-4" aria-hidden />
                         {locale === 'zh_CN' ? '导出 JSON' : 'Export JSON'}
@@ -2061,7 +2040,7 @@ export const SettingsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void editWorkflow(null)}
-                          className="ag-toolbar-action ag-settings-highlight"
+                          className="md-button md-filled"
                         >
                           <Plus className="size-4" aria-hidden />
                           {locale === 'zh_CN' ? '新建工作流' : 'New Workflow'}
@@ -2070,7 +2049,7 @@ export const SettingsView: React.FC = () => {
                     </div>
                   </div>
                   {!customWorkflows.length && (
-                    <p className="text-[13px] text-ag-secondary">
+                    <p className="text-sm text-ag-secondary">
                       {isAndroidPhone
                         ? locale === 'zh_CN' ? '导入工作流，即可在会话中使用。' : 'Import a workflow to use it in chat.'
                         : locale === 'zh_CN' ? '新建或导入工作流，即可在会话中使用。' : 'Create or import a workflow to use it in chat.'}
@@ -2095,7 +2074,7 @@ export const SettingsView: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => void editWorkflow(wf.id)}
-                                className="ag-toolbar-action"
+                                className="md-button md-tonal"
                               >
                                 <Pencil className="size-3.5" aria-hidden />
                                 {locale === 'zh_CN' ? '节点编辑' : 'Edit Nodes'}
@@ -2104,7 +2083,7 @@ export const SettingsView: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => void handleDeleteWorkflow(wf.id)}
-                              className="ag-toolbar-action"
+                              className="md-icon-button md-danger"
                               title={t(locale, 'delete')}
                               aria-label={t(locale, 'delete') + ' ' + wf.name}
                             >
@@ -2126,28 +2105,28 @@ export const SettingsView: React.FC = () => {
                         type="button"
                         disabled={importingMcpb}
                         onClick={handleImportMcpb}
-                        className="ag-toolbar-action"
+                        className="md-button"
                       >
                         {importingMcpb ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <Loader2 className="size-[18px] animate-spin" />
                         ) : (
-                          <Package className="w-3.5 h-3.5" />
+                          <Package className="size-[18px]" />
                         )}
                         <span>{t(locale, 'mcpImportMcpb')}</span>
                       </button>
                       <button
                         type="button"
                         onClick={handleAddCustomMcp}
-                        className="ag-toolbar-action ag-settings-highlight"
+                        className="md-button md-filled"
                       >
-                        <Plus className="w-3.5 h-3.5" />
+                        <Plus className="size-[18px]" />
                         <span>{t(locale, 'mcpAddCustom')}</span>
                       </button>
                     </div>
                   </div>
 
                   {mcpServers.length === 0 ? (
-                    <div className="py-8 text-center text-[12.5px] text-ag-muted">
+                    <div className="py-8 text-center text-sm text-ag-muted">
                       {t(locale, 'mcpNoServers')}
                     </div>
                   ) : (
@@ -2161,12 +2140,14 @@ export const SettingsView: React.FC = () => {
 
                         return (
                           <div key={srv.id} className="py-2">
-                            <div className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:bg-ag-hover transition">
-                              <div
+                            <div className="flex items-center justify-between gap-2">
+                              <button
+                                type="button"
                                 onClick={() =>
                                   setExpandedMcpId((cur) => (cur === srv.id ? '' : srv.id))
                                 }
-                                className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer"
+                                aria-expanded={isExpanded}
+                                className="ag-settings-disclosure flex-1"
                               >
                                 <span
                                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -2177,25 +2158,21 @@ export const SettingsView: React.FC = () => {
                                         : 'bg-ag-muted'
                                   }`}
                                 />
-                                <span
-                                  className={`text-[13px] truncate ${
-                                    srv.enabled ? 'text-ag-text' : 'text-ag-muted line-through'
-                                  }`}
-                                >
-                                  {srv.displayName || srv.name}
-                                </span>
-                                <span className="px-1.5 py-0.5 rounded bg-ag-surface text-[10.5px] text-ag-secondary border border-ag-border uppercase shrink-0">
-                                  {srv.source}
-                                </span>
-                                <span className="text-[11px] text-ag-muted font-mono shrink-0">
-                                  {srv.terminalShell || defaultPlatformShell}
-                                </span>
-                                {rt?.connected && (
-                                  <span className="text-[11px] text-ag-success shrink-0">
-                                    · {rt.tools.length} tools
+                                <span className="min-w-0">
+                                  <span className={`block text-sm truncate ${srv.enabled ? 'text-ag-text' : 'text-ag-muted line-through'}`}>
+                                    {srv.displayName || srv.name}
                                   </span>
-                                )}
-                              </div>
+                                  <span className="flex flex-wrap gap-x-2 text-xs text-ag-secondary">
+                                    <span className="uppercase">{srv.source}</span>
+                                    <span className="font-mono">{srv.terminalShell || defaultPlatformShell}</span>
+                                    {rt?.connected && (
+                                      <span className="text-ag-success">
+                                        {locale === 'zh_CN' ? `${rt.tools.length} 个工具` : `${rt.tools.length} tools`}
+                                      </span>
+                                    )}
+                                  </span>
+                                </span>
+                              </button>
 
                               <div className="flex items-center gap-2.5 shrink-0">
                                 <button
@@ -2203,17 +2180,15 @@ export const SettingsView: React.FC = () => {
                                   onClick={() =>
                                     setExpandedMcpId((cur) => (cur === srv.id ? '' : srv.id))
                                   }
-                                  className={`p-1 rounded-md transition ${
-                                    isExpanded
-                                      ? 'bg-ag-surface text-ag-text'
-                                      : 'text-ag-muted hover:text-ag-text hover:bg-ag-hover'
-                                  }`}
+                                  aria-expanded={isExpanded}
+                                  className="md-icon-button"
                                   title={t(locale, 'mcpTitle')}
                                 >
-                                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                                  <SlidersHorizontal className="size-[18px]" />
                                 </button>
 
                                 <ToggleSwitch
+                                  ariaLabel={srv.displayName || srv.name}
                                   size="sm"
                                   checked={srv.enabled}
                                   onChange={(val) =>
@@ -2224,22 +2199,21 @@ export const SettingsView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteMcp(srv.id)}
-                                  className="p-1 text-ag-muted hover:text-ag-danger transition"
+                                  className="md-icon-button md-danger"
                                   title={t(locale, 'delete')}
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Trash2 className="size-[18px]" />
                                 </button>
                               </div>
                             </div>
 
-                            {/* Identical click-to-open inline panel + dedicated Save button */}
                             {isExpanded && (
-                              <div className="mt-2 mb-1 border-l-2 border-ag-borderStrong pl-3 sm:pl-5 py-2 space-y-4">
+                              <div className="mt-2 mb-1 px-1 sm:px-3 py-2 space-y-4">
                                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                                  <div>
-                                    <label className="block text-[11.5px] text-ag-secondary mb-1">
+                                  <label>
+                                    <span className="block text-xs text-ag-secondary mb-1">
                                       {t(locale, 'mcpServerName')}
-                                    </label>
+                                    </span>
                                     <input
                                       type="text"
                                       value={srv.displayName || srv.name}
@@ -2250,13 +2224,13 @@ export const SettingsView: React.FC = () => {
                                           displayName: e.target.value
                                         }))
                                       }
-                                      className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-ag-text"
+                                      className="md-field w-full"
                                     />
-                                  </div>
-                                  <div>
-                                    <label className="block text-[11.5px] text-ag-secondary mb-1">
+                                  </label>
+                                  <label>
+                                    <span className="block text-xs text-ag-secondary mb-1">
                                       {t(locale, 'mcpCommandLabel')}
-                                    </label>
+                                    </span>
                                     <input
                                       type="text"
                                       value={srv.command}
@@ -2267,11 +2241,11 @@ export const SettingsView: React.FC = () => {
                                         }))
                                       }
                                       placeholder="npx / node / python / uvx"
-                                      className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-ag-text font-mono"
+                                      className="md-field w-full font-mono"
                                     />
-                                  </div>
+                                  </label>
                                   <div className="min-w-0">
-                                    <div className="text-[11.5px] text-ag-secondary mb-1">
+                                    <div className="text-xs text-ag-secondary mb-1">
                                       {t(locale, 'mcpTerminalLabel')}
                                     </div>
                                     <MenuSelect
@@ -2326,13 +2300,13 @@ export const SettingsView: React.FC = () => {
                                       {t(locale, 'mcpUserConfigLabel')}
                                     </div>
                                     {srv.userConfigSchema.map((field) => (
-                                      <div key={field.key} className="space-y-1">
-                                        <label className="block text-[11.5px] text-ag-secondary">
+                                      <label key={field.key} className="block space-y-1">
+                                        <span className="block text-xs text-ag-secondary">
                                           {field.title}
                                           {field.required && (
                                             <span className="text-ag-danger ml-1">*</span>
                                           )}
-                                        </label>
+                                        </span>
                                         <input
                                           type={field.sensitive ? 'password' : 'text'}
                                           value={srv.userConfigValues?.[field.key] ?? ''}
@@ -2348,9 +2322,9 @@ export const SettingsView: React.FC = () => {
                                           placeholder={
                                             field.description || field.defaultValue || ''
                                           }
-                                          className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-ag-text"
+                                          className="md-field w-full"
                                         />
-                                      </div>
+                                      </label>
                                     ))}
                                   </div>
                                 )}
@@ -2375,18 +2349,19 @@ export const SettingsView: React.FC = () => {
                                           ]
                                         }))
                                       }
-                                      className="px-2 py-1 rounded-md bg-ag-surface hover:bg-ag-hover text-[11.5px] text-ag-text flex items-center gap-1"
+                                      className="md-button"
                                     >
-                                      <Plus className="w-3 h-3" />
+                                      <Plus className="size-[18px]" />
                                       <span>{t(locale, 'mcpAddArg')}</span>
                                     </button>
                                   </div>
                                   {srv.args.map((arg, idx) => (
                                     <div
                                       key={arg.id}
-                                      className="grid grid-cols-12 gap-2 items-center"
+                                      className="grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)_auto] items-center gap-2"
                                     >
                                       <input
+                                        aria-label={t(locale, 'mcpArgOptionPlaceholder')}
                                         type="text"
                                         value={arg.option}
                                         onChange={(e) =>
@@ -2397,9 +2372,10 @@ export const SettingsView: React.FC = () => {
                                           })
                                         }
                                         placeholder={t(locale, 'mcpArgOptionPlaceholder')}
-                                        className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text font-mono placeholder:text-ag-muted"
+                                        className="md-field min-w-0 font-mono"
                                       />
                                       <input
+                                        aria-label={t(locale, 'mcpArgValuePlaceholder')}
                                         type="text"
                                         value={arg.value}
                                         onChange={(e) =>
@@ -2410,7 +2386,7 @@ export const SettingsView: React.FC = () => {
                                           })
                                         }
                                         placeholder={t(locale, 'mcpArgValuePlaceholder')}
-                                        className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text font-mono placeholder:text-ag-muted"
+                                        className="md-field min-w-0 font-mono"
                                       />
                                       <button
                                         type="button"
@@ -2420,9 +2396,10 @@ export const SettingsView: React.FC = () => {
                                             args: s.args.filter((_, i) => i !== idx)
                                           }))
                                         }
-                                        className="col-span-1 p-1 text-ag-muted hover:text-ag-danger flex justify-center"
+                                        aria-label={t(locale, 'delete')}
+                                        className="md-icon-button md-danger"
                                       >
-                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <Trash2 className="size-[18px]" />
                                       </button>
                                     </div>
                                   ))}
@@ -2448,18 +2425,19 @@ export const SettingsView: React.FC = () => {
                                           ]
                                         }))
                                       }
-                                      className="px-2 py-1 rounded-md bg-ag-surface hover:bg-ag-hover text-[11.5px] text-ag-text flex items-center gap-1"
+                                      className="md-button"
                                     >
-                                      <Plus className="w-3 h-3" />
+                                      <Plus className="size-[18px]" />
                                       <span>{t(locale, 'mcpAddEnv')}</span>
                                     </button>
                                   </div>
                                   {srv.env.map((pair, idx) => (
                                     <div
                                       key={pair.id}
-                                      className="grid grid-cols-12 gap-2 items-center"
+                                      className="grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)_auto] items-center gap-2"
                                     >
                                       <input
+                                        aria-label={t(locale, 'mcpEnvKeyPlaceholder')}
                                         type="text"
                                         value={pair.key}
                                         onChange={(e) =>
@@ -2470,9 +2448,10 @@ export const SettingsView: React.FC = () => {
                                           })
                                         }
                                         placeholder={t(locale, 'mcpEnvKeyPlaceholder')}
-                                        className="col-span-5 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text font-mono placeholder:text-ag-muted"
+                                        className="md-field min-w-0 font-mono"
                                       />
                                       <input
+                                        aria-label={t(locale, 'mcpEnvValuePlaceholder')}
                                         type="text"
                                         value={pair.value}
                                         onChange={(e) =>
@@ -2483,7 +2462,7 @@ export const SettingsView: React.FC = () => {
                                           })
                                         }
                                         placeholder={t(locale, 'mcpEnvValuePlaceholder')}
-                                        className="col-span-6 px-2.5 py-1.5 rounded-lg bg-ag-bg border border-ag-border text-[12px] text-ag-text font-mono placeholder:text-ag-muted"
+                                        className="md-field min-w-0 font-mono"
                                       />
                                       <button
                                         type="button"
@@ -2493,9 +2472,10 @@ export const SettingsView: React.FC = () => {
                                             env: s.env.filter((_, i) => i !== idx)
                                           }))
                                         }
-                                        className="col-span-1 p-1 text-ag-muted hover:text-ag-danger flex justify-center"
+                                        aria-label={t(locale, 'delete')}
+                                        className="md-icon-button md-danger"
                                       >
-                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <Trash2 className="size-[18px]" />
                                       </button>
                                     </div>
                                   ))}
@@ -2509,21 +2489,22 @@ export const SettingsView: React.FC = () => {
                                     <button
                                       type="button"
                                       onClick={() => handleCopyCmd(srv.id, previewCmd)}
-                                      className="px-2 py-0.5 rounded bg-ag-surface hover:bg-ag-hover text-[11px] text-ag-secondary hover:text-ag-text flex items-center gap-1"
+                                      className="md-button"
                                     >
                                       {copiedCmdId === srv.id ? (
-                                        <Check className="w-3 h-3 text-ag-success" />
+                                        <Check className="size-[18px] text-ag-success" />
                                       ) : (
-                                        <Copy className="w-3 h-3" />
+                                        <Copy className="size-[18px]" />
                                       )}
                                       <span>{t(locale, 'copy')}</span>
                                     </button>
                                   </div>
                                   <textarea
+                                    aria-label={t(locale, 'mcpPwshPreviewLabel')}
                                     readOnly
                                     rows={Math.min(6, Math.max(2, previewCmd.split('\n').length))}
                                     value={previewCmd}
-                                    className="w-full bg-ag-surface px-3 py-2 text-xs font-mono text-ag-text whitespace-pre-wrap [overflow-wrap:anywhere] select-text resize-y"
+                                    className="md-field w-full font-mono whitespace-pre-wrap [overflow-wrap:anywhere] select-text resize-y"
                                   />
                                 </div>
 
@@ -2533,12 +2514,12 @@ export const SettingsView: React.FC = () => {
                                       type="button"
                                       disabled={testingMcpId === srv.id}
                                       onClick={() => handleTestMcp(srv)}
-                                      className="px-3.5 py-1.5 rounded-lg bg-ag-surface hover:bg-ag-hover text-[12px] text-ag-text flex items-center gap-1.5 transition"
+                                      className="md-button md-tonal"
                                     >
                                       {testingMcpId === srv.id ? (
-                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                        <Loader2 className="size-[18px] animate-spin" />
                                       ) : (
-                                        <RefreshCw className="w-3.5 h-3.5" />
+                                        <RefreshCw className="size-[18px]" />
                                       )}
                                       <span>
                                         {testingMcpId === srv.id
@@ -2565,9 +2546,9 @@ export const SettingsView: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => void handleSaveMcpServer()}
-                                    className="px-3.5 py-1.5 rounded-lg ag-primary-button font-medium text-[13px] flex items-center gap-1.5 transition"
+                                    className="md-button md-filled"
                                   >
-                                    <Save className="w-3.5 h-3.5" />
+                                    <Save className="size-[18px]" />
                                     <span>{t(locale, 'saveBtn')}</span>
                                   </button>
                                 </div>
@@ -2589,30 +2570,31 @@ export const SettingsView: React.FC = () => {
                   <h2 className="text-[14px] font-medium text-ag-text">
                     {t(locale, 'storageLocationLabel')}
                   </h2>
-                  <p className="text-[12.5px] text-ag-secondary leading-relaxed">
+                  <p className="text-sm text-ag-secondary leading-relaxed">
                     {t(locale, 'storageLocationDesc')}
                   </p>
-                  <p className="text-[12.5px] text-ag-warn leading-relaxed">
+                  <p className="text-sm text-ag-warn leading-relaxed">
                     {t(locale, 'storageLocationWarning')}
                   </p>
 
                   <div className="flex items-center gap-2 pt-2">
                     <input
+                      aria-label={t(locale, 'storageLocationLabel')}
                       type="text"
                       readOnly
                       value={settings.storageRoot}
-                      className="flex-1 min-w-0 px-3 py-2 rounded-md bg-ag-surface border border-ag-border text-[12.5px] text-ag-text font-mono"
+                      className="md-field flex-1 min-w-0 font-mono"
                     />
                     <button
                       type="button"
                       disabled={migrating}
                       onClick={handleChangeStorage}
-                      className="px-3.5 py-2 rounded-[10px] ag-primary-button font-medium text-[13px] disabled:opacity-50 flex items-center gap-1.5 shrink-0"
+                      className="md-button md-filled shrink-0"
                     >
                       {migrating ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <Loader2 className="size-[18px] animate-spin" />
                       ) : (
-                        <FolderOpen className="w-3.5 h-3.5" />
+                        <FolderOpen className="size-[18px]" />
                       )}
                       <span>{t(locale, 'storageChangeBtn')}</span>
                     </button>
@@ -2624,7 +2606,7 @@ export const SettingsView: React.FC = () => {
                     </div>
                   )}
 
-                  <div className="pt-2 text-[11.5px] font-mono text-ag-muted space-y-1">
+                  <div className="pt-2 text-xs font-mono text-ag-muted space-y-1">
                     <div>
                       {settings.storageRoot}
                       {pathSep}chat{pathSep}&lt;Workspace&gt;{pathSep}&lt;Session&gt;
@@ -2643,21 +2625,21 @@ export const SettingsView: React.FC = () => {
                         <HardDrive className="w-4 h-4 text-ag-accent" />
                         <span>{locale === 'zh_CN' ? '缓存与备份' : 'Cache & Backups'}</span>
                       </h2>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <button
                           type="button"
                           onClick={() => window.aritsia.shell.revealPath(cacheStats.cacheDir)}
-                          className="ag-toolbar-action"
+                          className="md-button"
                         >
-                          <FolderOpen className="w-3.5 h-3.5" />
+                          <FolderOpen className="size-[18px]" />
                           <span>{locale === 'zh_CN' ? '打开缓存目录' : 'Open Folder'}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleClearCache(false)}
-                          className="ag-toolbar-action"
+                          className="md-button md-danger"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="size-[18px]" />
                           <span>{locale === 'zh_CN' ? '清理缓存（保留 PSD 备份）' : 'Clear Cache'}</span>
                         </button>
                       </div>
@@ -2683,6 +2665,7 @@ export const SettingsView: React.FC = () => {
                           {locale === 'zh_CN' ? '缓存 LRU 上限 (MB)' : 'Max Cache Quota (MB)'}
                         </span>
                         <NumberInput
+                          ariaLabel={locale === 'zh_CN' ? '缓存 LRU 上限 (MB)' : 'Max Cache Quota (MB)'}
                           min={100}
                           max={20480}
                           step={128}
@@ -2697,6 +2680,7 @@ export const SettingsView: React.FC = () => {
                           {locale === 'zh_CN' ? '每个 PSD 保留备份份数' : 'PSD Backup Retention Count'}
                         </span>
                         <NumberInput
+                          ariaLabel={locale === 'zh_CN' ? '每个 PSD 保留备份份数' : 'PSD Backup Retention Count'}
                           min={1}
                           max={20}
                           step={1}
@@ -2711,7 +2695,7 @@ export const SettingsView: React.FC = () => {
                 )}
 
                 <section className="space-y-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-2 text-[14px] font-medium text-ag-text">
                       {pythonStatus?.ready ? (
                         <CheckCircle2 className="w-4 h-4 text-ag-success" />
@@ -2727,9 +2711,9 @@ export const SettingsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={refreshPythonStatus}
-                      className="px-3 py-1.5 rounded-lg bg-ag-surface hover:bg-ag-hover text-[12px] text-ag-text flex items-center gap-1.5"
+                      className="md-button"
                     >
-                      <RefreshCw className="w-3.5 h-3.5" />
+                      <RefreshCw className="size-[18px]" />
                       <span>{locale === 'zh_CN' ? '刷新' : 'Refresh'}</span>
                     </button>
                   </div>
@@ -2755,11 +2739,11 @@ export const SettingsView: React.FC = () => {
 
       {/* S08: Pre-Import .mcpb Security Inspection Modal */}
       {pendingMcpbInspect && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-[520px] max-h-[85dvh] overflow-y-auto [overflow-wrap:anywhere] rounded-xl bg-ag-elevated shadow-panel p-5 space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="mcp-inspection-title" className="md-dialog w-full max-w-[520px] max-h-[85dvh] overflow-y-auto [overflow-wrap:anywhere] p-6 space-y-4">
             <div className="flex items-center gap-2 text-ag-text">
               <ShieldCheck className="w-4 h-4 text-ag-warn" />
-              <h3 className="text-[15px] font-medium">
+              <h3 id="mcp-inspection-title" className="text-xl">
                 {locale === 'zh_CN' ? '导入 MCP 包前安全审查' : 'Pre-Import MCP Bundle Inspection'}
               </h3>
             </div>
@@ -2769,10 +2753,10 @@ export const SettingsView: React.FC = () => {
                 <span className="text-ag-text font-medium">{pendingMcpbInspect.info.displayName}</span>
                 <span className="text-ag-muted"> ({pendingMcpbInspect.info.fileName})</span>
               </div>
-              <div className="font-mono text-[11px] break-all">
+              <div className="font-mono text-xs break-all">
                 SHA-256: {pendingMcpbInspect.info.sha256}
               </div>
-              <div className="p-2.5 rounded-lg bg-ag-bg border border-ag-border font-mono text-[11.5px] text-ag-text break-all">
+              <div className="p-2.5 rounded-lg bg-ag-bg border border-ag-border font-mono text-xs text-ag-text break-all">
                 $ {pendingMcpbInspect.info.command} {pendingMcpbInspect.info.args.join(' ')}
               </div>
               {pendingMcpbInspect.info.envKeys.length > 0 && (
@@ -2786,24 +2770,24 @@ export const SettingsView: React.FC = () => {
                   {pendingMcpbInspect.info.dangerousWarning}
                 </div>
               )}
-              <div className="text-[11px] text-ag-warn">
+              <div className="text-xs text-ag-warn">
                 {locale === 'zh_CN'
                   ? '导入后默认标记为「需要批准」信任等级，敏感调用将要求审批。'
                   : 'Imported bundles default to Approval Required trust level until elevated.'}
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setPendingMcpbInspect(null)}
-                className="px-4 py-1.5 rounded-lg text-[12.5px] text-ag-secondary hover:text-ag-text hover:bg-ag-hover"
+                className="md-button"
               >
                 {t(locale, 'cancel')}
               </button>
               <button
                 type="button"
                 onClick={() => void confirmImportMcpb(pendingMcpbInspect.filePath)}
-                className="px-4 py-1.5 rounded-full ag-primary-button font-medium text-[13px]"
+                className="md-button md-filled"
               >
                 {locale === 'zh_CN' ? '确认安全并导入' : 'Confirm & Import'}
               </button>

@@ -332,7 +332,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                   contextPct >= (settings.compactionThresholdPercent || 90)
                     ? 'bg-red-400'
                     : contextPct > 65
-                      ? 'bg-amber-300'
+                      ? 'bg-ag-warn'
                       : 'bg-ag-accent'
                 }`}
                 style={{ width: `${Math.max(2, contextPct)}%` }}
@@ -364,8 +364,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       {/* F15: Two-Phase Staging Commit Review Bar (shown when workspace writes are staged) */}
       {stagedItems.length > 0 && (
         <div className="px-4 pt-2 shrink-0">
-          <div className="w-full max-w-[896px] mx-auto border-l-2 border-ag-warn pl-3 py-1 space-y-2 max-h-[30dvh] overflow-y-auto">
-            <div className="flex items-center justify-between gap-2 text-[12px] text-amber-200">
+          <div className="w-full max-w-[896px] mx-auto rounded-2xl bg-ag-surface px-4 py-3 space-y-2 max-h-[30dvh] overflow-y-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-ag-warn">
               <span className="flex items-center gap-1.5 font-medium">
                 <FileDiff className="w-3.5 h-3.5" />
                 <span>
@@ -380,19 +380,19 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                   await window.aritsia.staging?.discardAll(session.id)
                   setStagedItems([])
                 }}
-                className="text-[11px] text-amber-200/80 hover:text-white"
+                className="md-button md-danger md-compact"
               >
                 {locale === 'zh_CN' ? '全部放弃' : 'Discard All'}
               </button>
             </div>
-            <div className="space-y-1">
+            <div className="divide-y divide-ag-border">
               {stagedItems.map((st) => (
                 <div
                   key={st.id}
-                  className="flex items-start flex-wrap justify-between gap-2 text-xs py-1.5"
+                  className="flex items-center flex-wrap justify-between gap-2 text-[13px] py-2"
                 >
                   <span className="min-w-0 text-ag-text whitespace-pre-wrap [overflow-wrap:anywhere]">{st.summary}</span>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="ml-auto flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={async () => {
@@ -406,7 +406,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                           )
                         }
                       }}
-                      className="px-2 py-0.5 rounded bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-200 flex items-center gap-1"
+                      className="md-button md-compact md-filled"
                     >
                       <Check className="w-3 h-3" />
                       <span>{locale === 'zh_CN' ? '提交' : 'Commit'}</span>
@@ -417,7 +417,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                         await window.aritsia.staging?.discard(st.id)
                         setStagedItems((prev) => prev.filter((x) => x.id !== st.id))
                       }}
-                      className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-red-500/25 text-ag-secondary hover:text-red-200"
+                      className="md-button md-compact md-danger"
                     >
                       {locale === 'zh_CN' ? '放弃' : 'Discard'}
                     </button>
@@ -450,9 +450,9 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                 <span
                   className={`text-[11.5px] ${
                     session.iterationGoal.status === 'ended'
-                      ? 'text-emerald-300'
+                      ? 'text-ag-success'
                       : session.iterationGoal.status === 'awaiting_review'
-                        ? 'text-amber-200'
+                        ? 'text-ag-warn'
                         : 'text-ag-accent'
                   }`}
                 >
@@ -597,7 +597,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
               </div>
 
               {activeImageTask.partialImagePath ? (
-                <div className="relative rounded-md overflow-hidden bg-checkerboard flex justify-center">
+                <div className="relative rounded-2xl overflow-hidden bg-checkerboard flex justify-center">
                   <img
                     src={window.aritsia.toFileUrl(activeImageTask.partialImagePath)}
                     alt="Partial preview"
@@ -650,7 +650,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
               window.getSelection()?.removeAllRanges()
               setTouchSelectionText('')
             }}
-            className="px-4 py-2 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] shadow-panel flex items-center gap-1.5"
+            className="md-button md-tonal shadow-panel"
           >
             <Wand2 className="w-3.5 h-3.5" />
             <span>{t(locale, 'ctxExtractPrompt')}</span>
@@ -716,7 +716,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
           <button
             type="button"
             onClick={() => setLightboxPath(null)}
-            className="absolute top-4 right-4 sm:top-12 sm:right-6 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white"
+            aria-label={t(locale, 'close')}
+            className="absolute top-4 right-4 sm:top-12 sm:right-6 md-icon-button bg-ag-elevated"
           >
             <X className="w-5 h-5" />
           </button>

@@ -202,7 +202,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
   const modelHint = locale === 'zh_CN' ? '输入模型 ID' : 'Enter a model ID'
 
   return (
-    <div className="ag-settings flex-1 w-full overflow-y-auto bg-ag-bg flex flex-col">
+    <div className="flex-1 w-full overflow-y-auto bg-ag-bg flex flex-col">
       <div className="w-full max-w-[760px] m-auto px-5 sm:px-8 py-7 sm:py-10">
         <div className="mb-4">
           <h2 className="text-[24px] sm:text-[28px] font-medium text-ag-text tracking-tight">
@@ -218,7 +218,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[12.5px] text-ag-secondary mb-1.5">
+                <label className="block text-[13px] text-ag-secondary mb-1.5">
                   {t(locale, 'apiKeyLabel')}
                 </label>
                 <input
@@ -226,12 +226,12 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                   value={textKey}
                   onChange={(e) => setTextKey(e.target.value)}
                   aria-label={t(locale, 'apiKeyLabel')}
-                  className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
+                  className="md-field w-full"
                 />
               </div>
 
               <div className="min-w-0">
-                <span className="block text-[12.5px] text-ag-secondary mb-1.5">
+                <span className="block text-[13px] text-ag-secondary mb-1.5">
                   {t(locale, 'apiTypeLabel')}
                 </span>
                 <MenuSelect
@@ -259,7 +259,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                   value={textCustomUrl}
                   onChange={(e) => setTextCustomUrl(e.target.value)}
                   aria-label={t(locale, 'customBaseUrlToggle')}
-                  className="flex-1 min-w-[160px] px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
+                  className="md-field flex-1 min-w-[160px]"
                 />
               )}
             </div>
@@ -289,7 +289,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {!useSameApiKey && (
                 <div>
-                  <label className="block text-[12.5px] text-ag-secondary mb-1.5">
+                  <label className="block text-[13px] text-ag-secondary mb-1.5">
                     {t(locale, 'apiKeyLabel')}
                   </label>
                   <input
@@ -297,13 +297,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                     value={imageKey}
                     onChange={(e) => setImageKey(e.target.value)}
                     aria-label={t(locale, 'apiKeyLabel')}
-                    className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
+                    className="md-field w-full"
                   />
                 </div>
               )}
 
               <div className={`min-w-0 ${useSameApiKey ? 'md:col-span-2' : ''}`}>
-                <span className="block text-[12.5px] text-ag-secondary mb-1.5">
+                <span className="block text-[13px] text-ag-secondary mb-1.5">
                   {t(locale, 'apiTypeLabel')}
                 </span>
                 <MenuSelect
@@ -337,7 +337,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                     value={imageCustomUrl}
                     onChange={(e) => setImageCustomUrl(e.target.value)}
                     aria-label={t(locale, 'customBaseUrlToggle')}
-                    className="flex-1 min-w-[160px] px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
+                    className="md-field flex-1 min-w-[160px]"
                   />
                 )}
               </div>
@@ -346,13 +346,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
 
           <div className="py-5 space-y-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
-              <span className="text-[12.5px] font-medium text-ag-text">
+              <span className="text-base font-medium text-ag-text">
                 {t(locale, 'defaultModelsSection')}
               </span>
               <button
                 onClick={handleFetchModels}
                 disabled={fetching}
-                className="ag-toolbar-action"
+                className="md-button md-tonal"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${fetching ? 'animate-spin' : ''}`} />
                 <span>{fetching ? t(locale, 'fetchingModels') : t(locale, 'fetchModelsBtn')}</span>
@@ -378,7 +378,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="min-w-0">
-                <span className="block text-[12.5px] text-ag-secondary mb-1.5">
+                <span className="block text-[13px] text-ag-secondary mb-1.5">
                   {t(locale, 'defaultTextModel')}
                 </span>
                 {textModels.length > 0 ? (
@@ -396,13 +396,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                     value={defaultTextModel}
                     onChange={(e) => setDefaultTextModel(e.target.value)}
                     placeholder={modelHint}
-                    className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
+                    className="md-field w-full"
                   />
                 )}
               </div>
 
               <div className="min-w-0">
-                <span className="block text-[12.5px] text-ag-secondary mb-1.5">
+                <span className="block text-[13px] text-ag-secondary mb-1.5">
                   {t(locale, 'defaultImageModel')}
                 </span>
                 {imageModels.length > 0 ? (
@@ -420,7 +420,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                     value={defaultImageModel}
                     onChange={(e) => setDefaultImageModel(e.target.value)}
                     placeholder={modelHint}
-                    className="w-full px-3 py-1.5 rounded-md bg-ag-surface border border-ag-border text-[13px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
+                    className="md-field w-full"
                   />
                 )}
               </div>
@@ -438,7 +438,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
         <div className="mt-1 flex flex-wrap gap-2 items-center justify-between pt-4 border-t border-ag-border">
           <button
             onClick={onBack}
-            className="ag-toolbar-action"
+            className="md-button"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>{t(locale, 'wizardBack')}</span>
@@ -446,7 +446,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
 
           <button
             onClick={handleSubmit}
-            className="ag-primary-button min-h-11 px-6 py-2 rounded-full font-medium text-sm"
+            className="md-button md-filled"
           >
             {t(locale, 'wizardComplete')}
           </button>

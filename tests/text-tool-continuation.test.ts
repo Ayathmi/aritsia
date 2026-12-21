@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { executeSafeAgentTool, type AgentToolContext } from '../src/main/agent-executor'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runTextStreamNativeWithRetry } from '../src/core/android-openai'
 import { createDefaultSettings } from '../src/core/pure-engine'
@@ -114,6 +118,60 @@ const protocols: TextProtocol[] = ['responses', 'chat_completions']
 const combinations = hosts.flatMap((host) => protocols.map((protocol) => ({ host, protocol })))
 
 afterEach(() => vi.unstubAllGlobals())
+
+describe('desktop chat → generate_image → native Gemini', () => {
+  it.each([200, 403, 503])('routes the selected image provider and handles HTTP %i', async (status) => {
+    const dir = mkdtempSync(join(tmpdir(), 'aritsia-image-tool-'))
+    const prompt = '水墨风格的江南小镇，清晨薄雾'
+    let attempts = 0
+    const harness = createHarness('desktop', 'chat_completions', (body, index) => {
+      if (index === 0) return { frames: [{ choices: [{ delta: { tool_calls: [{
+        index: 0, id: 'draw', type: 'function',
+        function: { name: 'generate_image', arguments: JSON.stringify({ prompt, size: '16:9', quality: 'high' }) }
+      }] }, finish_reason: 'tool_calls' }] }] }
+      if (!body.contents) return answer('chat_completions')
+      // A second POST would succeed, exposing any unintended replay after a 403.
+      if (++attempts === 1 && status !== 200) return { status, json: { error: { message: '服务拥挤请重试' } } }
+      return { json: { candidates: [{ finishReason: 'STOP', content: { parts: [
+        { inlineData: { mimeType: 'image/jpeg', data: '/9j/2Q==' } }
+      ] } }] } }
+    })
+    const { params, endpoints, requests } = harness
+    params.settings.providers = [{
+      id: 'chat', name: 'Chat', apiKey: 'text-key', textApiType: 'chat_completions',
+      imageApiType: 'images', useCustomBaseUrl: true, customBaseUrl: 'https://text.example/v1', models: []
+    }, {
+      id: 'art', name: 'Art', apiKey: 'art-key', textApiType: 'gemini',
+      imageApiType: 'gemini', useCustomBaseUrl: true, customBaseUrl: 'https://creative.tokenfree.dev', models: []
+    }]
+    params.providerId = params.settings.defaultImageProviderId = 'chat'
+    params.controlMode = 'auto_generate'
+    const ctx = {
+      ...params, generatedDir: dir, generatedCountThisTurn: 0, generatedImages: new Map(),
+      imageProviderId: 'art', imageModel: 'gemini-3-pro-image',
+      imageDefaults: { n: 1, size: 'auto', quality: 'auto', background: 'auto' },
+      storage: { getWorkspace: () => null, getStorageRoot: () => dir, getPsdLayerCacheDir: () => dir },
+      emitText: params.emit, usageStore: { record: vi.fn() }, python: { call: async () => ({ width: 2048, height: 1152 }) }
+    } as unknown as AgentToolContext
+    params.executeTool = (id, name, args) => executeSafeAgentTool(id, name, args, ctx)
+    try {
+      expect((await harness.run()).text).toBe('Final answer.')
+      expect(attempts).toBe(status === 503 ? 2 : 1)
+      expect(endpoints[1].url).toBe('https://creative.tokenfree.dev/v1beta/models/gemini-3-pro-image:generateContent')
+      expect(endpoints[1].headers.get('authorization')).toBe('Bearer art-key')
+      expect(endpoints[1].headers.get('content-type')).toBe('application/json')
+      expect(requests[1]).toMatchObject({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: '16:9', imageSize: '2K' } }
+      })
+      expect(endpoints.at(-1)?.url).toBe('https://text.example/v1/chat/completions')
+      expect(ctx.generatedImages.size).toBe(status === 403 ? 0 : 1)
+      if (status === 403) expect(JSON.stringify(requests.at(-1))).toContain('服务拥挤请重试')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe.each(hosts)('%s native Gemini turns', (host) => {
   it('uses signed parallel function calls, grouped replies, and the native streaming endpoint', async () => {

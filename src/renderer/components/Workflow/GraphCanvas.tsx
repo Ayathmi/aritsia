@@ -112,8 +112,19 @@ export function GraphCanvas({
     }
   }))
 
-  // Each graph level mounts a fresh canvas. Subsequent edits should never reset the camera.
-  useLayoutEffect(() => { fit() }, [])
+  // Keep the same graph point centered when the inspector opens or the tablet rotates.
+  useLayoutEffect(() => {
+    fit()
+    let previous = center()
+    const observer = new ResizeObserver(() => {
+      const next = center()
+      const delta = minus(next, previous)
+      previous = next
+      if (delta.x || delta.y) setCam((c) => ({ ...c, x: c.x + delta.x, y: c.y + delta.y }))
+    })
+    observer.observe(surface.current!)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     const target = surface.current!
@@ -308,7 +319,7 @@ export function GraphCanvas({
                   <style.icon size={16} />
                   <span className="truncate">{item.title}</span>
                   {grouped ? (
-                    <button type="button" data-control className="wf-tool" aria-label={zh ? '进入子图' : 'Enter subgraph'} onClick={() => onOpen(item.id)}>
+                    <button type="button" data-control className="md-icon-button md-compact" aria-label={zh ? '进入子图' : 'Enter subgraph'} onClick={() => onOpen(item.id)}>
                       <ArrowUpRight size={17} />
                     </button>
                   ) : item.title !== style[zh ? 'zh' : 'en'] && (
@@ -366,7 +377,7 @@ export function GraphCanvas({
       )}
       <div className="wf-float wf-zoom">
         <Tool label={zh ? '缩小' : 'Zoom out'} icon={Minus} onClick={() => zoom(0.8)} />
-        <button type="button" className="wf-tool tabular-nums" title="100%" onClick={() => zoom(1 / cam.zoom)}>{Math.round(cam.zoom * 100)}%</button>
+        <button type="button" className="md-button md-compact tabular-nums" title="100%" onClick={() => zoom(1 / cam.zoom)}>{Math.round(cam.zoom * 100)}%</button>
         <Tool label={zh ? '放大' : 'Zoom in'} icon={Plus} onClick={() => zoom(1.25)} />
         <Tool label={zh ? '适应画布' : 'Fit graph'} icon={Maximize} shortcut="." onClick={() => fit()} />
       </div>

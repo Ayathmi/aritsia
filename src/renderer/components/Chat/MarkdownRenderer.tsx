@@ -64,7 +64,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
       const addAction = (label: string, perform: () => Promise<void>) => {
         const button = document.createElement('button')
         button.type = 'button'
-        button.className = 'ag-code-copy'
+        button.className = 'ag-code-copy md-button md-compact'
         button.textContent = label
         button.addEventListener('click', (event) => {
           event.preventDefault()

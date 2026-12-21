@@ -32,6 +32,16 @@ import { validateEndpointBaseUrl, wrapUntrustedContent } from '@shared/security'
 // --- Auto Retry ---
 export const AUTO_RETRY_DELAYS_MS = [0, 1000, 5000, 10000, 30000] as const
 
+export class HttpRequestError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+
+  get retryable(): boolean {
+    return [0, 408, 409, 425, 429].includes(this.status) || this.status >= 500
+  }
+}
+
 export function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false
   const { name, code, message } = err as { name?: string; code?: string; message?: string }
@@ -80,7 +90,7 @@ export async function withAutoRetry<T>(
       const result = await operation(attempt)
       return { result, retriesUsed: attempt }
     } catch (err) {
-      if (isAbortError(err)) throw err
+      if (isAbortError(err) || (err instanceof HttpRequestError && !err.retryable)) throw err
       const lastError = err instanceof Error ? err : new Error(String(err))
       if (options.signal?.aborted || attempt >= delays.length || options.shouldRetry?.(lastError) === false) {
         throw lastError

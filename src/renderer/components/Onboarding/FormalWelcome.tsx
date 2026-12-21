@@ -39,7 +39,7 @@ export const FormalWelcome: React.FC<FormalWelcomeProps> = ({ onEnter }) => {
         <button
           onClick={onEnter}
           aria-label={locale === 'zh_CN' ? '进入 Aritsia' : 'Enter Aritsia'}
-          className="ag-primary-button group w-14 h-14 rounded-full flex items-center justify-center transition-all shadow-glow active:scale-95"
+          className="md-icon-button md-filled group !size-14"
         >
           <svg
             width="22"

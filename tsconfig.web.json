@@ -20,6 +20,7 @@
     }
   },
   "include": [
+    "tests/**/*.tsx",
     "src/renderer/**/*",
     "src/shared/**/*",
     "src/core/**/*",

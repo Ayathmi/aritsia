@@ -175,7 +175,7 @@ function createMarkdownParser(copyLabel: string): Marked {
           ? hljs.highlight(text, { language: cleanLang, ignoreIllegals: true }).value
           : hljs.highlightAuto(text).value
         const displayLang = escapeMarkdownHtml(cleanLang || 'text')
-        return `<div class="ag-code-block"><div class="ag-code-header"><span class="ag-code-lang">${displayLang}</span><button type="button" class="ag-code-copy" data-copy-code="">${escapeMarkdownHtml(copyLabel)}</button></div><pre><code class="hljs language-${displayLang}">${highlighted}</code></pre></div>`
+        return `<div class="ag-code-block"><div class="ag-code-header"><span class="ag-code-lang">${displayLang}</span><button type="button" class="ag-code-copy md-button md-compact" data-copy-code="">${escapeMarkdownHtml(copyLabel)}</button></div><pre><code class="hljs language-${displayLang}">${highlighted}</code></pre></div>`
       },
       table(token) {
         let headerHtml = ''

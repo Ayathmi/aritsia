@@ -5,6 +5,7 @@ import { toCanvas } from 'html-to-image'
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs'
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -34,6 +35,7 @@ import type {
   OfficeRenderResult
 } from '@shared/types'
 import { t } from '@shared/i18n'
+import { AnchoredPopover } from '../ui/AnchoredPopover'
 import { useAppStore } from '../../store/useAppStore'
 import {
   buildSelectiveDocumentSlice,
@@ -71,27 +73,27 @@ function getCategoryMeta(category: OfficeDocInfo['category']) {
   if (category === 'excel') {
     return {
       Icon: FileSpreadsheet,
-      badgeBg: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+      badgeClass: 'text-ag-success',
       unitKey: 'officeUnitSheets' as const
     }
   }
   if (category === 'powerpoint') {
     return {
       Icon: Presentation,
-      badgeBg: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
+      badgeClass: 'text-ag-warn',
       unitKey: 'officeUnitSlides' as const
     }
   }
   if (category === 'pdf') {
     return {
       Icon: FileText,
-      badgeBg: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+      badgeClass: 'text-ag-danger',
       unitKey: 'officeUnitPages' as const
     }
   }
   return {
     Icon: FileText,
-    badgeBg: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
+    badgeClass: 'text-ag-accent',
     unitKey: 'officeUnitPages' as const
   }
 }
@@ -273,6 +275,74 @@ const OfficeSheetCard: React.FC<{
         </tbody>
       </table>
     </div>
+  )
+}
+
+function DocumentActions({ label, actions, disabled = false }: {
+  label: string
+  actions: Array<{ label: string; Icon: typeof Download; run: () => void; tonal?: boolean }>
+  disabled?: boolean
+}) {
+  const anchor = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState(false)
+
+  return (
+    <>
+      <div className="hidden lg:flex items-center gap-1.5 shrink-0">
+        {actions.map(({ label, Icon, run, tonal }) => (
+          <button
+            key={label}
+            type="button"
+            disabled={disabled}
+            onClick={run}
+            className={tonal ? 'md-button md-tonal md-compact' : 'md-button md-outlined md-compact'}
+          >
+            <Icon size={16} />
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="lg:hidden shrink-0">
+        <button
+          ref={anchor}
+          type="button"
+          disabled={disabled}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="md-button md-tonal md-compact"
+        >
+          {label}
+          <ChevronDown size={16} />
+        </button>
+        {open && (
+          <AnchoredPopover
+            role="menu" label={label} anchorRef={anchor} align="end"
+            onClose={() => setOpen(false)} className="ag-menu-frame"
+          >
+            <div className="ag-menu-list">
+              {actions.map(({ label, Icon, run }) => (
+                <button
+                  key={label}
+                  type="button"
+                  role="menuitem"
+                  data-menu-row
+                  onClick={() => {
+                    setOpen(false)
+                    anchor.current?.focus()
+                    run()
+                  }}
+                  className="ag-menu-item"
+                >
+                  <Icon size={18} />
+                  {label}
+                </button>
+              ))}
+            </div>
+          </AnchoredPopover>
+        )}
+      </div>
+    </>
   )
 }
 
@@ -891,7 +961,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
 
   if (!open || !attachment || !docInfo) return null
 
-  const { Icon: CatIcon, badgeBg, unitKey } = getCategoryMeta(docCategory)
+  const { Icon: CatIcon, badgeClass, unitKey } = getCategoryMeta(docCategory)
   const excelSheets = docInfo.excel?.sheets || []
   const effectivePages = Math.max(1, totalPages)
   const safePageIdx = Math.min(pageIdx, effectivePages - 1)
@@ -900,26 +970,32 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
     docCategory === 'powerpoint' ? docInfo.powerpoint?.slides?.[safePageIdx]?.notes?.trim() || '' : ''
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
-      <div className="relative flex flex-col w-full max-w-6xl h-[92dvh] max-h-[880px] rounded-2xl ag-dialog-surface border border-white/10 shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 sm:p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t(locale, 'officeStudioTitle')}
+        className="md-dialog relative flex flex-col w-full max-w-6xl h-dvh sm:h-[92dvh] sm:max-h-[880px] max-sm:!rounded-none overflow-hidden"
+        style={{ paddingBlock: 'var(--aritsia-inset-top) var(--aritsia-inset-bottom)' }}
+      >
         {/* Strict 3-Zone Header (Left: Badge, Center: Filename, Right: Close) */}
-        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 sm:gap-3 px-3 sm:px-5 py-3 border-b border-white/[0.08] shrink-0">
+        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 sm:gap-3 px-3 sm:px-5 py-3 shrink-0">
           <div className="flex items-center gap-1.5 shrink-0">
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border ${badgeBg}`}
+              className={`inline-flex items-center gap-1.5 text-sm font-medium ${badgeClass}`}
             >
               <CatIcon className="w-3.5 h-3.5 shrink-0" />
               <span className="uppercase">{docInfo.format}</span>
             </span>
-            <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-white/[0.06] text-white/65 border border-white/[0.08]">
+            <span className="hidden sm:inline-flex items-center gap-1 px-2 text-xs text-ag-secondary">
               <Eye className="w-3 h-3" />
               <span>{t(locale, 'officeReadOnlyBadge')}</span>
             </span>
           </div>
 
           <div className="min-w-0 flex flex-col">
-            <span className="text-sm font-medium text-white truncate">{docInfo.name}</span>
-            <span className="text-[11px] text-white/45 truncate">
+            <span className="text-base font-medium text-ag-text truncate">{docInfo.name}</span>
+            <span className="text-xs text-ag-secondary truncate">
               {t(locale, 'officeStudioTitle')} · {unitLabel}
             </span>
           </div>
@@ -927,7 +1003,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-white/60 hover:text-white hover:bg-white/[0.08] transition shrink-0"
+            className="md-icon-button shrink-0"
             title={t(locale, 'close')}
           >
             <X className="w-4 h-4" />
@@ -935,8 +1011,8 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
         </div>
 
         {/* 2-Tab Bar (Strictly Read-Only: Document View + Extracted Text) */}
-        <div className="flex items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-white/[0.06] shrink-0 overflow-x-auto">
-          <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 pb-2 shrink-0">
+          <div role="group" aria-label={t(locale, 'officeStudioTitle')} className="md-segmented md-compact shrink-0">
             {[
               { id: 'document' as StudioTab, label: t(locale, 'officeTabDocument'), Icon: Eye },
               { id: 'text' as StudioTab, label: t(locale, 'officeTabText'), Icon: ScrollText }
@@ -947,11 +1023,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                   key={id}
                   type="button"
                   onClick={() => setTab(id)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition ${
-                    active
-                      ? 'bg-white/[0.12] text-white'
-                      : 'text-white/55 hover:text-white/90 hover:bg-white/[0.05]'
-                  }`}
+                  aria-pressed={active}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span>{label}</span>
@@ -962,37 +1034,29 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
 
           {/* Right: Zoom & View Mode controls */}
           {tab === 'document' && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              <div className="flex items-center rounded-lg bg-white/[0.05] p-0.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div role="group" aria-label={locale === 'zh_CN' ? '视图模式' : 'View mode'} className="md-segmented md-compact">
                 <button
                   type="button"
                   onClick={() => setViewMode('paginated')}
-                  className={`px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition ${
-                    viewMode === 'paginated'
-                      ? 'bg-white/[0.14] text-white font-medium'
-                      : 'text-white/55 hover:text-white'
-                  }`}
+                  aria-pressed={viewMode === 'paginated'}
                 >
                   {t(locale, 'officeViewPaginated')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setViewMode('long')}
-                  className={`px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition ${
-                    viewMode === 'long'
-                      ? 'bg-white/[0.14] text-white font-medium'
-                      : 'text-white/55 hover:text-white'
-                  }`}
+                  aria-pressed={viewMode === 'long'}
                 >
                   {t(locale, 'officeViewLong')}
                 </button>
               </div>
 
-              <div className="hidden sm:flex items-center gap-1 rounded-lg bg-white/[0.05] px-1.5 py-0.5">
+              <div className="hidden sm:flex items-center">
                 <button
                   type="button"
                   onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.15).toFixed(2))))}
-                  className="p-1 text-white/60 hover:text-white transition"
+                  className="md-icon-button md-compact"
                   title="-15%"
                 >
                   <ZoomOut className="w-3.5 h-3.5" />
@@ -1000,7 +1064,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setZoom(1)}
-                  className="px-1.5 text-[11px] font-mono text-white/75 hover:text-white transition"
+                  className="md-button md-compact tabular-nums"
                   title="100%"
                 >
                   {Math.round(zoom * 100)}%
@@ -1008,7 +1072,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))}
-                  className="p-1 text-white/60 hover:text-white transition"
+                  className="md-icon-button md-compact"
                   title="+15%"
                 >
                   <ZoomIn className="w-3.5 h-3.5" />
@@ -1023,86 +1087,58 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
           {tab === 'document' && (
             <div className="flex-1 min-h-0 flex flex-col">
               {/* Action Toolbar: Pagination + High-Fidelity Export & Attach to AI */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-white/[0.05] bg-white/[0.02] shrink-0">
-                <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between gap-2 px-3 sm:px-5 py-2 border-t border-ag-border shrink-0">
+                <div className="min-w-0 flex items-center gap-2">
                   {viewMode === 'paginated' && effectivePages > 1 ? (
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
                         disabled={safePageIdx <= 0}
                         onClick={() => setPageIdx((i) => Math.max(0, i - 1))}
-                        className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-30 text-white/80 transition"
+                        aria-label={locale === 'zh_CN' ? '上一页' : 'Previous page'}
+                        className="md-icon-button md-compact"
                       >
                         <ChevronLeft className="w-3.5 h-3.5" />
                       </button>
-                      <span className="px-2 text-xs font-mono text-white/75">
+                      <span className="px-2 text-xs tabular-nums text-ag-secondary">
                         {safePageIdx + 1} / {effectivePages}
                       </span>
                       <button
                         type="button"
                         disabled={safePageIdx >= effectivePages - 1}
                         onClick={() => setPageIdx((i) => Math.min(effectivePages - 1, i + 1))}
-                        className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-30 text-white/80 transition"
+                        aria-label={locale === 'zh_CN' ? '下一页' : 'Next page'}
+                        className="md-icon-button md-compact"
                       >
                         <ChevronRight className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   ) : (
-                    <span className="text-xs text-white/50 flex items-center gap-1.5">
+                    <span className="text-xs text-ag-secondary flex items-center gap-1.5">
                       <Layers className="w-3.5 h-3.5" />
                       <span>{unitLabel}</span>
                     </span>
                   )}
 
                   {engineMode === 'python_fallback' && !rendering && (
-                    <span className="hidden md:inline text-[11px] text-white/45">
+                    <span className="hidden md:inline text-xs text-ag-secondary truncate">
                       · {t(locale, 'officeFallbackRenderNotice')}
                     </span>
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={rendering || capturing}
-                    onClick={() => void handleExportOrAttach('export', 'page')}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-xs text-white/85 whitespace-nowrap transition"
-                  >
-                    <Download className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t(locale, 'officeExportPageBtn')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={rendering || capturing}
-                    onClick={() => void handleExportOrAttach('export', 'long')}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-xs text-white/85 whitespace-nowrap transition"
-                  >
-                    <Download className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t(locale, 'officeExportLongBtn')}</span>
-                  </button>
-                  {onAttachScreenshot && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={rendering || capturing}
-                        onClick={() => void handleExportOrAttach('attach', 'page')}
-                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/30 disabled:opacity-40 text-xs text-blue-200 whitespace-nowrap transition"
-                      >
-                        <Paperclip className="w-3.5 h-3.5 shrink-0" />
-                        <span>{t(locale, 'officeAttachPageBtn')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={rendering || capturing}
-                        onClick={() => void handleExportOrAttach('attach', 'long')}
-                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/30 disabled:opacity-40 text-xs text-blue-200 whitespace-nowrap transition"
-                      >
-                        <Paperclip className="w-3.5 h-3.5 shrink-0" />
-                        <span>{t(locale, 'officeAttachLongBtn')}</span>
-                      </button>
-                    </>
-                  )}
-                </div>
+                <DocumentActions
+                  label={locale === 'zh_CN' ? '操作' : 'Actions'}
+                  disabled={rendering || capturing}
+                  actions={[
+                    { label: t(locale, 'officeExportPageBtn'), Icon: Download, run: () => handleExportOrAttach('export', 'page') },
+                    { label: t(locale, 'officeExportLongBtn'), Icon: Download, run: () => handleExportOrAttach('export', 'long') },
+                    ...(onAttachScreenshot ? [
+                      { label: t(locale, 'officeAttachPageBtn'), Icon: Paperclip, run: () => handleExportOrAttach('attach', 'page'), tonal: true },
+                      { label: t(locale, 'officeAttachLongBtn'), Icon: Paperclip, run: () => handleExportOrAttach('attach', 'long'), tonal: true }
+                    ] : [])
+                  ]}
+                />
               </div>
 
               {/* Main Document Viewport */}
@@ -1113,8 +1149,8 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                 {/* Loading / Capturing Overlay */}
                 {(rendering || capturing) && (
                   <div className="sticky top-0 left-0 right-0 z-20 flex items-center justify-center py-6">
-                    <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl ag-progress-surface border border-white/10 shadow-xl text-xs text-white/85">
-                      <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
+                    <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-full ag-progress-surface shadow-panel text-sm text-ag-text">
+                      <Loader2 className="w-4 h-4 animate-spin text-ag-accent shrink-0" />
                       <span>
                         {capturing
                           ? t(locale, 'officeCapturingHint')
@@ -1125,12 +1161,12 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                 )}
 
                 {renderError && !rendering && (
-                  <div className="h-full flex flex-col items-center justify-center gap-3 text-red-400 py-12">
+                  <div className="h-full flex flex-col items-center justify-center gap-3 text-ag-danger py-12">
                     <p className="text-xs text-center max-w-md">{renderError}</p>
                     <button
                       type="button"
                       onClick={() => void loadPythonFallback()}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.08] text-xs text-white"
+                      className="md-button md-tonal"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       <span>Retry</span>
@@ -1189,12 +1225,12 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                               alt={`PDF Page ${idx + 1}`}
                               className="max-w-full rounded-lg shadow-2xl border border-white/10 bg-white"
                             />
-                            <div className="text-[11px] text-white/45 flex items-center gap-2">
+                            <div className="text-xs text-ag-secondary flex items-center gap-2">
                               <span>
                                 Page {idx + 1} / {pdfPageDataUrls.length}
                               </span>
                               {pageTxt.length < 15 && (
-                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">
+                                <span className="px-1.5 text-xs text-ag-warn">
                                   {locale === 'zh_CN'
                                     ? '疑似扫描件：建议直接附加页面截图给视觉模型'
                                     : 'Scanned page: attach screenshot to a vision model'}
@@ -1226,7 +1262,7 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                                 alt={pg.label}
                                 className="max-w-full rounded-lg shadow-2xl border border-white/10 bg-white"
                               />
-                              <span className="text-[11px] text-white/45">
+                              <span className="text-xs text-ag-secondary">
                                 {pg.label} ({pg.width}×{pg.height})
                               </span>
                             </div>
@@ -1240,8 +1276,8 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
 
               {/* F08: PowerPoint Speaker Notes Bar when viewing a slide with notes */}
               {activeSlideNotes && (
-                <div className="px-4 py-2 border-t border-white/[0.08] bg-amber-500/[0.06] dark:bg-ag-hover text-xs text-amber-200/90 flex items-start gap-2 shrink-0 max-h-[92px] overflow-y-auto">
-                  <StickyNote className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
+                <div className="px-4 py-2 border-t border-ag-border text-xs text-ag-secondary flex items-start gap-2 shrink-0 max-h-[92px] overflow-y-auto">
+                  <StickyNote className="w-3.5 h-3.5 text-ag-warn shrink-0 mt-0.5" />
                   <div>
                     <span className="font-medium mr-1.5">
                       {locale === 'zh_CN' ? `第 ${safePageIdx + 1} 页演讲者备注：` : `Slide ${safePageIdx + 1} Notes:`}
@@ -1253,17 +1289,14 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
 
               {/* Bottom Univer-Style Sheet / Slide Navigation Bar */}
               {engineMode === 'excel_univer' && excelSheets.length > 1 && viewMode === 'paginated' && (
-                <div className="flex items-center gap-1.5 px-3 sm:px-5 py-2 border-t border-white/[0.08] ag-dialog-surface overflow-x-auto shrink-0">
+                <div className="flex items-center gap-2 px-3 sm:px-5 py-2 overflow-x-auto shrink-0">
                   {excelSheets.map((sh, idx) => (
                     <button
                       key={`${sh.name}_${idx}`}
                       type="button"
                       onClick={() => setPageIdx(idx)}
-                      className={`px-3 py-1 rounded-md text-xs whitespace-nowrap transition ${
-                        idx === safePageIdx
-                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35 dark:bg-ag-active dark:text-ag-accent dark:border-ag-borderStrong font-medium'
-                          : 'bg-white/[0.04] text-white/60 hover:text-white hover:bg-white/[0.08]'
-                      }`}
+                      aria-pressed={idx === safePageIdx}
+                      className="md-chip shrink-0"
                     >
                       {sh.name}
                     </button>
@@ -1277,9 +1310,9 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
           {tab === 'text' && (
             <div className="flex-1 min-h-0 flex flex-col">
               {/* Selective Range Injection Bar with Citation Anchor & Token Estimate */}
-              <div className="px-4 py-2.5 border-b border-white/[0.08] bg-white/[0.025] flex flex-wrap items-center justify-between gap-2 shrink-0">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-white/80">
-                  <span className="font-medium text-ag-accent">
+              <div className="px-3 sm:px-5 py-2 border-t border-ag-border flex items-center justify-between gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 min-w-0 text-xs text-ag-secondary">
+                  <span className="hidden lg:inline font-medium text-ag-accent">
                     {locale === 'zh_CN' ? '精准范围注入' : 'Selective Range Inject'}
                   </span>
                   {docCategory === 'excel' ? (
@@ -1288,11 +1321,12 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                       value={excelRange}
                       onChange={(e) => setExcelRange(e.target.value)}
                       placeholder="A1:H25"
-                      className="w-28 px-2 py-1 rounded bg-ag-bg border border-white/15 text-xs text-white font-mono"
+                      aria-label={locale === 'zh_CN' ? '单元格范围' : 'Cell range'}
+                      className="md-field md-compact w-28 font-mono"
                     />
                   ) : (
                     <div className="flex items-center gap-1">
-                      <span className="text-white/50">
+                      <span className="text-ag-secondary">
                         {docCategory === 'powerpoint'
                           ? locale === 'zh_CN'
                             ? '幻灯片'
@@ -1310,7 +1344,8 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                         min={1}
                         value={sliceFrom}
                         onChange={(e) => setSliceFrom(Math.max(1, Number(e.target.value) || 1))}
-                        className="w-14 px-1.5 py-1 rounded bg-ag-bg border border-white/15 text-xs text-white text-center"
+                        aria-label={locale === 'zh_CN' ? '起始位置' : 'From'}
+                        className="md-field md-compact w-16 text-center"
                       />
                       <span>–</span>
                       <input
@@ -1318,23 +1353,23 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                         min={1}
                         value={sliceTo}
                         onChange={(e) => setSliceTo(Math.max(1, Number(e.target.value) || 1))}
-                        className="w-14 px-1.5 py-1 rounded bg-ag-bg border border-white/15 text-xs text-white text-center"
+                        aria-label={locale === 'zh_CN' ? '结束位置' : 'To'}
+                        className="md-field md-compact w-16 text-center"
                       />
                     </div>
                   )}
                   {docCategory === 'powerpoint' && (
-                    <label className="flex items-center gap-1 text-[11.5px] text-white/70 cursor-pointer">
+                    <label className="flex items-center gap-2 text-xs text-ag-secondary cursor-pointer">
                       <input
                         type="checkbox"
                         checked={includePptNotes}
                         onChange={(e) => setIncludePptNotes(e.target.checked)}
-                        className="accent-white"
                       />
                       <span>{locale === 'zh_CN' ? '含演讲者备注' : 'Notes'}</span>
                     </label>
                   )}
                   {slicePreview && (
-                    <span className="px-2 py-0.5 rounded bg-white/[0.06] text-[11px] font-mono text-white/70">
+                    <span className="text-xs tabular-nums text-ag-secondary [overflow-wrap:anywhere]">
                       {slicePreview.anchor} · ~{slicePreview.estimatedTokens} tok
                     </span>
                   )}
@@ -1343,53 +1378,29 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
                 <button
                   type="button"
                   onClick={handleInjectSelectionToComposer}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-xs hover:bg-white/90 transition"
+                  aria-label={locale === 'zh_CN' ? '注入选中范围到输入框' : 'Inject Range'}
+                  className="md-button md-filled md-compact shrink-0"
                 >
-                  <Send className="w-3 h-3" />
-                  <span>{locale === 'zh_CN' ? '注入选中范围到输入框' : 'Inject Range'}</span>
+                  <Send size={16} />
+                  <span className="hidden sm:inline">{locale === 'zh_CN' ? '注入选中范围到输入框' : 'Inject Range'}</span>
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-white/[0.06] shrink-0">
-                <span className="text-xs text-white/55">
+              <div className="flex items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-ag-border shrink-0">
+                <span className="text-xs text-ag-secondary truncate">
                   {docInfo.summaryText.length} chars · {unitLabel}
                 </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyStructured('markdown')}
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-white/85 transition"
-                  >
-                    <FileCode2 className="w-3.5 h-3.5" />
-                    <span>Markdown</span>
-                  </button>
-                  {docCategory === 'excel' && (
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyStructured('csv')}
-                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-white/85 transition"
-                    >
-                      <FileSpreadsheet className="w-3.5 h-3.5" />
-                      <span>CSV</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyStructured('json')}
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-white/85 transition"
-                  >
-                    <FileCode2 className="w-3.5 h-3.5" />
-                    <span>JSON</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCopyText}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs text-white transition"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>{t(locale, 'officeCopyTextBtn')}</span>
-                  </button>
-                </div>
+                <DocumentActions
+                  label={t(locale, 'copy')}
+                  actions={[
+                    { label: 'Markdown', Icon: FileCode2, run: () => handleCopyStructured('markdown') },
+                    ...(docCategory === 'excel'
+                      ? [{ label: 'CSV', Icon: FileSpreadsheet, run: () => handleCopyStructured('csv') }]
+                      : []),
+                    { label: 'JSON', Icon: FileCode2, run: () => handleCopyStructured('json') },
+                    { label: t(locale, 'officeCopyTextBtn'), Icon: Copy, run: handleCopyText, tonal: true }
+                  ]}
+                />
               </div>
               <pre className="flex-1 min-h-0 overflow-auto p-4 text-xs text-ag-text font-mono whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed select-text">
                 {docInfo.summaryText || '(empty document)'}

@@ -1,9 +1,11 @@
 import React from 'react'
-import { ChevronUp, ChevronDown } from 'lucide-react'
+import { Minus, Plus } from 'lucide-react'
+import { useAppStore } from '../../store/useAppStore'
 
 interface NumberInputProps {
   value: number | undefined
   onChange: (next: number | undefined) => void
+  ariaLabel?: string
   allowEmpty?: boolean
   min?: number
   max?: number
@@ -18,6 +20,7 @@ interface NumberInputProps {
 export const NumberInput: React.FC<NumberInputProps> = ({
   value,
   onChange,
+  ariaLabel,
   allowEmpty = false,
   min,
   max,
@@ -28,6 +31,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
   disabled = false,
   size = 'md'
 }) => {
+  const zh = useAppStore((s) => s.settings?.locale !== 'en_US')
   const hasNum = typeof value === 'number' && Number.isFinite(value)
 
   const clamp = (n: number): number => {
@@ -53,16 +57,29 @@ export const NumberInput: React.FC<NumberInputProps> = ({
     }
   }
 
-  const heightCls = size === 'sm' ? 'h-[30px]' : 'h-[36px]'
-  const padCls = size === 'sm' ? 'pl-2.5 pr-1 text-[12px]' : 'pl-3 pr-1 text-[12.5px]'
+  const stepButton = (increase: boolean) => {
+    const Icon = increase ? Plus : Minus
+    const label = increase ? (zh ? '增加' : 'Increase') : (zh ? '减少' : 'Decrease')
+    const atLimit = increase ? max !== undefined && value! >= max : min !== undefined && value! <= min
+    return (
+      <button
+        type="button"
+        className="md-icon-button"
+        tabIndex={-1}
+        aria-label={ariaLabel ? `${label} ${ariaLabel}` : label}
+        disabled={disabled || (hasNum && atLimit)}
+        onClick={() => bump(increase ? step : -step)}
+      >
+        <Icon aria-hidden size={16} />
+      </button>
+    )
+  }
 
   return (
-    <div
-      className={`inline-flex items-stretch rounded-lg bg-ag-bg border border-white/[0.1] focus-within:border-white/30 transition overflow-hidden ${heightCls} ${
-        disabled ? 'opacity-50 pointer-events-none' : ''
-      } ${className}`}
-    >
+    <div className={`ag-number ${size === 'sm' ? 'md-compact' : ''} ${className}`} aria-disabled={disabled}>
+      {stepButton(false)}
       <input
+        aria-label={ariaLabel}
         type="number"
         value={hasNum ? value : ''}
         min={min}
@@ -87,30 +104,9 @@ export const NumberInput: React.FC<NumberInputProps> = ({
             if (clamped !== value) onChange(clamped)
           }
         }}
-        className={`flex-1 min-w-0 bg-transparent text-white tabular-nums placeholder:text-ag-muted focus:outline-none ${padCls} ${inputClassName}`}
+        className={inputClassName}
       />
-      <div className="flex flex-col w-6 shrink-0">
-        <button
-          type="button"
-          tabIndex={-1}
-          disabled={disabled || (max !== undefined && hasNum && value! >= max)}
-          onClick={() => bump(step)}
-          className="flex-1 flex items-center justify-center text-ag-muted hover:text-white hover:bg-white/[0.09] active:bg-white/[0.14] transition disabled:opacity-30"
-          aria-label="Increment"
-        >
-          <ChevronUp className="w-3 h-3 stroke-[2.2]" />
-        </button>
-        <button
-          type="button"
-          tabIndex={-1}
-          disabled={disabled || (min !== undefined && hasNum && value! <= min)}
-          onClick={() => bump(-step)}
-          className="flex-1 flex items-center justify-center text-ag-muted hover:text-white hover:bg-white/[0.09] active:bg-white/[0.14] transition disabled:opacity-30"
-          aria-label="Decrement"
-        >
-          <ChevronDown className="w-3 h-3 stroke-[2.2]" />
-        </button>
-      </div>
+      {stepButton(true)}
     </div>
   )
 }

@@ -278,7 +278,7 @@ export function WorkflowEditorView() {
       <header className="wf-bar">
         <Tool icon={ArrowLeft} label={zh ? '返回扩展' : 'Back to extensions'} onClick={close} />
         <input
-          className="wf-title"
+          className="md-field md-compact wf-title"
           aria-label={zh ? '工作流名称' : 'Workflow name'}
           value={doc.name}
           onChange={(e) => commit({ ...doc, name: e.target.value })}
@@ -292,14 +292,14 @@ export function WorkflowEditorView() {
         <Tool icon={Keyboard} label={zh ? '快捷键' : 'Shortcuts'} onClick={() => togglePanel('keys')} active={panel === 'keys'} />
         <span className="wf-divider" />
         <Tool icon={Play} text label={zh ? '模拟' : 'Simulate'} disabled={!doc.nodes.length} onClick={() => togglePanel('simulation')} active={panel === 'simulation'} />
-        <button type="button" className="wf-save" disabled={saving} onClick={() => void save(true)}>
+        <button type="button" className="md-button md-filled md-compact" disabled={saving} onClick={() => void save(true)}>
           <Save size={15} /><span>{zh ? '保存' : 'Save'}</span>
         </button>
       </header>
 
       <div className="wf-bar wf-navigation">
         <button
-          type="button" className="wf-tool" aria-label={addLabel} title={addLabel + ' (N)'}
+          type="button" className="md-button md-tonal md-compact" aria-label={addLabel} title={addLabel + ' (N)'}
           ref={anchor} onClick={() => library ? setLibrary(false) : openLibrary()}
           aria-haspopup="menu" aria-expanded={library}
         >
@@ -334,10 +334,10 @@ export function WorkflowEditorView() {
         />
         <span className="wf-divider" />
         <nav className="wf-crumbs">
-          <button type="button" onClick={() => enter()}>{zh ? '主图' : 'Main graph'}</button>
+          <button type="button" className="md-button md-compact" onClick={() => enter()}>{zh ? '主图' : 'Main graph'}</button>
           {path.map((part) => (
             <React.Fragment key={part.id}>
-              <ChevronRight size={13} /><button type="button" onClick={() => enter(part.id)}>{part.title}</button>
+              <ChevronRight size={13} /><button type="button" className="md-button md-compact" onClick={() => enter(part.id)}>{part.title}</button>
             </React.Fragment>
           ))}
         </nav>

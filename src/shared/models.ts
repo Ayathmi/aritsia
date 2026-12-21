@@ -463,9 +463,11 @@ export function normalizeBaseUrl(
     return fallbackUrl.replace(/\/+$/, '')
   }
   const url = customBaseUrl.trim().replace(/\/+$/, '')
-  // A provider can share Google's OpenAI-compatible URL with a native Gemini image endpoint.
-  if (fallbackUrl === OFFICIAL_GEMINI_BASE_URL && url === OFFICIAL_GEMINI_BASE_URL + '/openai') {
-    return OFFICIAL_GEMINI_BASE_URL
+  if (fallbackUrl === OFFICIAL_GEMINI_BASE_URL) {
+    // Native Gemini routes are versioned. A relay may publish just its origin as the base URL.
+    if (/^https?:\/\/[^/?#]+$/i.test(url)) return url + '/v1beta'
+    // Only Google's own OpenAI compatibility URL aliases its native endpoint.
+    if (url === OFFICIAL_GEMINI_BASE_URL + '/openai') return OFFICIAL_GEMINI_BASE_URL
   }
   return url
 }

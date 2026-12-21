@@ -52,20 +52,22 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
   const chosenPaths = Object.keys(selected).filter((p) => selected[p])
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/72 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[624px] rounded-xl bg-ag-elevated border border-ag-border shadow-panel p-4 flex flex-col max-h-[80vh] animate-ag-fade-up">
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+      <div className="md-dialog w-full max-w-[624px] p-4 sm:p-6 flex flex-col max-h-[80dvh] animate-ag-fade-up">
         <div className="flex items-center justify-between mb-3.5">
-          <h3 className="text-[16px] font-medium text-white">{t(locale, 'workspaceFilesTitle')}</h3>
+          <h3 className="text-xl font-medium text-ag-text">{t(locale, 'workspaceFilesTitle')}</h3>
           <div className="flex items-center gap-1.5">
             <button
               onClick={loadFiles}
-              className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06] transition"
+              aria-label={locale === 'zh_CN' ? '刷新' : 'Refresh'}
+              className="md-icon-button"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
             <button
               onClick={onClose}
-              className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06] transition"
+              aria-label={t(locale, 'close')}
+              className="md-icon-button"
             >
               <X className="w-4 h-4" />
             </button>
@@ -79,11 +81,11 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t(locale, 'searchFilesPlaceholder')}
-            className="w-full pl-9 pr-3 py-2 rounded-md bg-ag-bg border border-ag-border text-[13px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent/60"
+            className="md-field w-full !pl-9"
           />
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-ag-border">
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5">
           {filtered.length === 0 ? (
             <div className="py-12 text-center text-[13px] text-ag-muted">
               {t(locale, 'workspaceFilesEmpty')}
@@ -98,9 +100,9 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
               return (
                 <label
                   key={f.path}
-                  className={`flex items-center gap-3 px-2 py-2.5 cursor-pointer ${
+                  className={`flex items-center gap-3 px-3 py-2.5 rounded-xl cursor-pointer ${
                     checked
-                      ? 'bg-ag-active text-ag-text'
+                      ? 'bg-[var(--md-primary-container)] text-[color:var(--md-on-primary-container)]'
                       : 'hover:bg-ag-hover text-ag-secondary'
                   }`}
                 >
@@ -110,7 +112,7 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
                     onChange={(e) =>
                       setSelected((prev) => ({ ...prev, [f.path]: e.target.checked }))
                     }
-                    className="size-4 accent-ag-accent"
+                    className="shrink-0"
                   />
                   {isPsd ? (
                     <Layers className="w-4 h-4 text-ag-accent shrink-0" />
@@ -124,8 +126,8 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
                     <FileImage className="w-4 h-4 text-ag-secondary shrink-0" />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-[13px] text-ag-text [overflow-wrap:anywhere]">{f.name}</div>
-                    <div className="text-[11px] text-ag-muted [overflow-wrap:anywhere]">{f.relativePath}</div>
+                    <div className="text-sm [overflow-wrap:anywhere]">{f.name}</div>
+                    <div className="text-xs text-ag-secondary [overflow-wrap:anywhere]">{f.relativePath}</div>
                   </div>
                   <span className="text-[11px] uppercase text-ag-muted">
                     {f.ext.slice(1)}
@@ -136,10 +138,10 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
           )}
         </div>
 
-        <div className="mt-4 flex items-center justify-end gap-2.5 pt-3 border-t border-ag-border">
+        <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
           <button
             onClick={onClose}
-            className="px-4 py-1.5 rounded-lg text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.06] transition"
+            className="md-button"
           >
             {t(locale, 'cancel')}
           </button>
@@ -149,7 +151,7 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
               onSelectPaths(chosenPaths)
               onClose()
             }}
-            className="ag-primary-button px-5 py-2 rounded-lg font-medium text-[13px] disabled:opacity-40"
+            className="md-button md-filled"
           >
             {t(locale, 'confirm')} ({chosenPaths.length})
           </button>

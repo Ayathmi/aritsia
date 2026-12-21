@@ -15,6 +15,7 @@ import { AnchoredPopover } from '../ui/AnchoredPopover'
 import type { Locale, Session } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import './sidebar.css'
 
 interface SidebarProps {
   onNavigate?: () => void
@@ -35,7 +36,7 @@ function SessionActions({ title, locale, onRename, onDelete, className }: {
       <button
         type="button"
         ref={anchor}
-        className={`ag-menu-tool size-6 ${open ? 'text-ag-text' : className}`}
+        className={`md-icon-button md-compact ${open ? '' : className}`}
         aria-haspopup="menu"
         aria-label={label + ' · ' + title}
         aria-expanded={open}
@@ -60,7 +61,7 @@ function SessionActions({ title, locale, onRename, onDelete, className }: {
             className="ag-menu-item"
             onClick={onRename}
           >
-            <Pencil size={15} aria-hidden />
+            <Pencil size={18} aria-hidden />
             {t(locale, 'rename')}
           </button>
           <button
@@ -70,7 +71,7 @@ function SessionActions({ title, locale, onRename, onDelete, className }: {
             className="ag-menu-item"
             onClick={() => { setOpen(false); onDelete() }}
           >
-            <Trash2 size={15} aria-hidden className="text-ag-danger" />
+            <Trash2 size={18} aria-hidden className="text-ag-danger" />
             <span className="text-ag-danger">{t(locale, 'delete')}</span>
           </button>
         </AnchoredPopover>
@@ -83,14 +84,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
   const settings = useAppStore((s) => s.settings)
   const workspaces = useAppStore((s) => s.workspaces)
   const sessions = useAppStore((s) => s.sessions)
-  const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const mainView = useAppStore((s) => s.mainView)
   const activeTextTasks = useAppStore((s) => s.activeTextTasks)
   const activeImageTasks = useAppStore((s) => s.activeImageTasks)
 
   const openDraft = useAppStore((s) => s.openDraft)
-  const isDraft = mainView === 'workspace' && !activeSessionId && !!activeWorkspaceId
   const selectSession = useAppStore((s) => s.selectSession)
   const renameSession = useAppStore((s) => s.renameSession)
   const deleteSession = useAppStore((s) => s.deleteSession)
@@ -167,14 +166,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
     return (
       <div
         key={sess.id}
-        className={`group flex items-center gap-1 rounded-lg pl-2.5 pr-1 text-[13px] transition ${
-          selected ? 'bg-ag-active text-ag-text' : 'text-ag-secondary hover:bg-ag-hover hover:text-ag-text'
-        }`}
+        className="ag-nav-row ag-session-row group"
       >
         {isRenaming ? (
           <input
             type="text"
             autoFocus
+            aria-label={t(locale, 'rename')}
             value={renameDraft}
             onClick={(e) => e.stopPropagation()}
             onChange={(e) => setRenameDraft(e.target.value)}
@@ -188,13 +186,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
                 cancelRename()
               }
             }}
-            className="flex-1 min-w-0 px-1.5 py-1 rounded-md bg-ag-bg border border-ag-borderStrong text-ag-text focus:outline-ag-accent"
+            className="md-field flex-1 min-w-0"
           />
         ) : (
           <>
             <button
               type="button"
-              className="min-w-0 flex-1 truncate text-left min-h-8 [@media(pointer:coarse)]:min-h-11"
+              className="min-w-0 flex-1 truncate text-left self-stretch"
               aria-current={selected ? 'page' : undefined}
               title={sess.title}
               onClick={() => {
@@ -224,18 +222,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
   }
 
   return (
-    <aside className="ag-nav w-[256px] shrink-0 bg-ag-sidebar flex flex-col h-full select-none px-2 pb-2 pt-1">
+    <aside className="ag-nav shrink-0 bg-ag-sidebar flex flex-col h-full select-none">
       <div className="space-y-0.5 pb-2">
         <button
           onClick={() => {
             openDraft()
             onNavigate?.()
           }}
-          aria-current={isDraft ? 'page' : undefined}
-          className="ag-new-chat ag-menu-item !px-3 font-medium"
+          className="ag-nav-item"
         >
-          <Plus size={16} />
-          <span>{t(locale, isDraft ? 'draftLabel' : 'navNewChat')}</span>
+          <Plus aria-hidden />
+          <span>{t(locale, 'navNewChat')}</span>
         </button>
 
         <button
@@ -244,10 +241,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
             onNavigate?.()
           }}
           aria-current={mainView === 'stats' ? 'page' : undefined}
-          data-selected={mainView === 'stats' || undefined}
-          className="ag-menu-item !px-3"
+          className="ag-nav-item"
         >
-          <BarChart3 className="w-3.5 h-3.5 opacity-80" />
+          <BarChart3 aria-hidden />
           <span>{t(locale, 'navStats')}</span>
         </button>
 
@@ -256,15 +252,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
             openWorkspaceModal(null)
             onNavigate?.()
           }}
-          className="ag-menu-item !px-3"
+          className="ag-nav-item"
         >
-          <FolderPlus className="w-3.5 h-3.5 opacity-80" />
+          <FolderPlus aria-hidden />
           <span>{t(locale, 'navNewWorkspace')}</span>
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto overscroll-contain px-0.5 space-y-1">
-        <div className="px-2 pt-1 text-[11px] font-medium text-ag-muted">
+      <div className="ag-nav-projects space-y-1">
+        <div className="px-4 py-2 text-xs font-medium text-ag-muted">
           {t(locale, 'workspacesHeading')}
         </div>
 
@@ -276,34 +272,27 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
           workspaces.map((ws) => {
             const isCollapsed = Boolean(collapsedWorkspaces[ws.id])
             const wsSessions = sessions.filter((s) => s.workspaceId === ws.id)
-            const isWsHomeActive =
-              activeWorkspaceId === ws.id && mainView === 'workspace'
 
             return (
               <div key={ws.id} className="space-y-0.5">
-                {/* Flat Workspace header row */}
                 <div
                   onContextMenu={(e) => {
                     e.preventDefault()
                     openWorkspaceModal(ws)
                   }}
-                  className={`group flex items-center gap-1 pl-1 pr-0.5 min-h-8 rounded-lg transition ${
-                    isWsHomeActive
-                      ? 'bg-ag-active text-ag-text'
-                      : 'text-ag-text hover:bg-ag-hover'
-                  }`}
+                  className="ag-nav-row group"
                 >
                   <button
                     type="button"
                     onClick={() => toggleWorkspace(ws.id)}
                     aria-expanded={!isCollapsed}
                     aria-label={ws.name}
-                    className="ag-menu-tool size-6 !p-0 shrink-0"
+                    className="md-icon-button md-compact"
                   >
                     {isCollapsed ? (
-                      <ChevronRight className="w-3.5 h-3.5" />
+                      <ChevronRight size={18} />
                     ) : (
-                      <ChevronDown className="w-3.5 h-3.5" />
+                      <ChevronDown size={18} />
                     )}
                   </button>
 
@@ -313,12 +302,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
                       openWorkspaceHome(ws.id)
                       onNavigate?.()
                     }}
-                    aria-current={isWsHomeActive ? 'page' : undefined}
-                    className="flex-1 flex items-center gap-1.5 min-w-0 text-left min-h-8 [@media(pointer:coarse)]:min-h-11"
+                    className="flex-1 flex items-center gap-2 min-w-0 text-left self-stretch"
                     title={ws.primaryFolder}
                   >
-                    <Folder className="w-3.5 h-3.5 shrink-0 text-ag-secondary" />
-                    <span className="text-[13px] font-medium truncate">{ws.name}</span>
+                    <Folder size={18} className="shrink-0" />
+                    <span className="font-medium truncate">{ws.name}</span>
                   </button>
 
                   <button
@@ -328,10 +316,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
                       openDraft(ws.id)
                       onNavigate?.()
                     }}
-                    className={`ag-menu-tool size-6 !p-0 shrink-0 ${actionVisClass}`}
+                    className={`md-icon-button md-compact ${actionVisClass}`}
                     title={t(locale, 'navNewChat')}
                   >
-                    <Plus className="size-3.5" />
+                    <Plus size={17} />
                   </button>
 
                   <button
@@ -341,15 +329,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
                       openWorkspaceModal(ws)
                       onNavigate?.()
                     }}
-                    className={`ag-menu-tool size-6 !p-0 shrink-0 ${actionVisClass}`}
+                    className={`md-icon-button md-compact ${actionVisClass}`}
                     title={t(locale, 'editWorkspaceTitle')}
                   >
-                    <Pencil className="size-3.5" />
+                    <Pencil size={16} />
                   </button>
                 </div>
 
                 {!isCollapsed && (
-                  <div className="pl-4 space-y-0.5">
+                  <div className="pl-5 space-y-0.5">
                     {wsSessions.length === 0 ? (
                       <div className="px-2.5 py-1 text-[11.5px] text-ag-muted">
                         {t(locale, 'noChats')}
@@ -371,9 +359,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
             openSettingsView()
             onNavigate?.()
           }}
-          className="ag-menu-item !px-3"
+          className="ag-nav-item"
         >
-          <Settings className="w-3.5 h-3.5 opacity-80" />
+          <Settings aria-hidden />
           <span>{t(locale, 'navSettings')}</span>
         </button>
       </div>

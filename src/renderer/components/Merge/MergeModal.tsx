@@ -264,17 +264,17 @@ export const MergeModal: React.FC<MergeModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-      <div className="w-full max-w-[660px] max-h-[90vh] overflow-y-auto rounded-2xl bg-ag-surface border border-ag-borderStrong shadow-panel p-4 sm:p-5 animate-ag-fade-up">
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-3 sm:p-4">
+      <div className="md-dialog w-full max-w-[660px] max-h-[90dvh] overflow-y-auto p-4 sm:p-6 animate-ag-fade-up">
         <div className="flex items-center justify-between mb-5">
-          <div className="flex items-center gap-2 text-white">
+          <div className="flex items-center gap-2 text-ag-text">
             <Layers className="w-4 h-4 text-ag-secondary" />
-            <h3 className="text-[16.5px] font-medium">{t(locale, 'mergeTitle')}</h3>
+            <h3 className="text-xl font-medium">{t(locale, 'mergeTitle')}</h3>
           </div>
           <button
             onClick={onClose}
             aria-label={t(locale, 'close')}
-            className="ag-toolbar-action shrink-0"
+            className="md-icon-button shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -329,7 +329,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
         {mode !== 'export_png' && (
           <div className="space-y-3.5 pt-4 border-t border-ag-border mb-4">
             <div>
-              <label className="block text-[12px] text-ag-secondary mb-1.5">
+              <label className="block text-[13px] text-ag-secondary mb-1.5">
                 {t(locale, 'mergeSourcePsd')}
               </label>
               <div className="flex items-center gap-2">
@@ -338,12 +338,12 @@ export const MergeModal: React.FC<MergeModalProps> = ({
                   readOnly
                   value={sourcePsdPath}
                   placeholder={t(locale, 'mergeNoPsdSelected')}
-                  className="min-w-0 flex-1 px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12.5px] text-white placeholder:text-ag-muted truncate"
+                  className="md-field min-w-0 flex-1 truncate"
                 />
                 <button
                   type="button"
                   onClick={handleChoosePsd}
-                  className="px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-white flex items-center gap-1.5 shrink-0 transition"
+                  className="md-button md-tonal shrink-0"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                   <span>{t(locale, 'mergeChoosePsd')}</span>
@@ -353,19 +353,19 @@ export const MergeModal: React.FC<MergeModalProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[12px] text-ag-secondary mb-1.5">
+                <label className="block text-[13px] text-ag-secondary mb-1.5">
                   {t(locale, 'mergeLayerName')}
                 </label>
                 <input
                   type="text"
                   value={layerName}
                   onChange={(e) => setLayerName(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12.5px] text-white focus:outline-none focus:border-ag-accent/60"
+                  className="md-field w-full"
                 />
               </div>
 
               <div className="min-w-0">
-                <span className="block text-[12px] text-ag-secondary mb-1.5">
+                <span className="block text-[13px] text-ag-secondary mb-1.5">
                   {t(locale, 'mergePlacement')}
                 </span>
                 <MenuSelect
@@ -387,7 +387,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
             {/* F01: Precise Insertion Position, Target Group/Layer, Blend Mode & Clipping Mask */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="min-w-0">
-                <span className="block text-[12px] text-ag-secondary mb-1.5">
+                <span className="block text-[13px] text-ag-secondary mb-1.5">
                   {locale === 'zh_CN' ? '插入位置' : 'Insert Position'}
                 </span>
                 <MenuSelect
@@ -408,7 +408,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
               </div>
 
               <div className="min-w-0">
-                <span className="block text-[12px] text-ag-secondary mb-1.5">
+                <span className="block text-[13px] text-ag-secondary mb-1.5">
                   {locale === 'zh_CN' ? '混合模式' : 'Blend Mode'}
                 </span>
                 <MenuSelect
@@ -424,7 +424,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {insertPosition === 'top' && groupOptions.length > 0 && (
                   <div className="min-w-0">
-                    <span className="block text-[12px] text-ag-secondary mb-1.5">
+                    <span className="block text-[13px] text-ag-secondary mb-1.5">
                       {locale === 'zh_CN' ? '目标图层组（可选）' : 'Target Group (Optional)'}
                     </span>
                     <MenuSelect
@@ -441,7 +441,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
 
                 {insertPosition !== 'top' && (
                   <div className="min-w-0 md:col-span-2">
-                    <span className="block text-[12px] text-ag-secondary mb-1.5">
+                    <span className="block text-[13px] text-ag-secondary mb-1.5">
                       {locale === 'zh_CN' ? '锚点目标图层' : 'Anchor Target Layer'}
                     </span>
                     <MenuSelect
@@ -465,21 +465,21 @@ export const MergeModal: React.FC<MergeModalProps> = ({
                 value={nameTemplate}
                 onChange={(e) => setNameTemplate(e.target.value)}
                 placeholder={locale === 'zh_CN' ? '命名模板如 AI_{角色}_{部位}_{日期}' : 'Template e.g. AI_{role}_{part}_{date}'}
-                className="px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-[11.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent/60"
+                className="md-field w-full"
               />
               <input
                 type="text"
                 value={roleName}
                 onChange={(e) => setRoleName(e.target.value)}
                 placeholder={locale === 'zh_CN' ? '角色名 {角色}' : 'Role {role}'}
-                className="px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-[11.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent/60"
+                className="md-field w-full"
               />
               <input
                 type="text"
                 value={partName}
                 onChange={(e) => setPartName(e.target.value)}
                 placeholder={locale === 'zh_CN' ? '部位名 {部位}' : 'Part {part}'}
-                className="px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-[11.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent/60"
+                className="md-field w-full"
               />
             </div>
 
@@ -495,7 +495,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
 
             {/* PSD Metadata & Backup History Bar */}
             {psdMeta && (
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06] text-[11px] text-ag-muted">
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-ag-border text-xs text-ag-secondary">
                 <span className="flex items-center gap-1.5 truncate">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   <span>
@@ -508,7 +508,8 @@ export const MergeModal: React.FC<MergeModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowBackups((v) => !v)}
-                    className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-ag-secondary hover:text-white flex items-center gap-1 shrink-0"
+                    aria-expanded={showBackups}
+                    className="md-chip shrink-0"
                   >
                     <History className="w-3 h-3" />
                     <span>
@@ -520,11 +521,11 @@ export const MergeModal: React.FC<MergeModalProps> = ({
             )}
 
             {showBackups && backups.length > 0 && (
-              <div className="space-y-1.5 p-2.5 rounded-lg bg-black/30 border border-white/[0.06] max-h-[120px] overflow-y-auto">
+              <div className="space-y-1.5 max-h-[140px] overflow-y-auto">
                 {backups.map((b) => (
                   <div
                     key={b.path}
-                    className="flex items-center justify-between gap-2 text-[11px] text-ag-secondary"
+                    className="flex items-center justify-between gap-2 text-xs text-ag-secondary"
                   >
                     <span className="truncate" title={b.name}>
                       {b.name} · {(b.size / (1024 * 1024)).toFixed(1)} MB
@@ -533,7 +534,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
                       type="button"
                       disabled={restoring}
                       onClick={() => void handleRestoreBackup(b.path)}
-                      className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 flex items-center gap-1 shrink-0"
+                      className="md-button md-compact shrink-0"
                     >
                       <RotateCcw className="w-3 h-3" />
                       <span>{locale === 'zh_CN' ? '恢复' : 'Restore'}</span>
@@ -544,7 +545,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
             )}
 
             {lastBackupPath && (
-              <div className="text-[11px] text-emerald-300/80">
+              <div className="text-xs text-ag-success [overflow-wrap:anywhere]">
                 {locale === 'zh_CN'
                   ? `已自动创建时间戳备份：${lastBackupPath.split(/[\\/]/).pop()}`
                   : `Automatic backup created: ${lastBackupPath.split(/[\\/]/).pop()}`}
@@ -554,7 +555,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
             <div>
               <div className="flex justify-between text-[12px] mb-1">
                 <span className="text-ag-secondary">{t(locale, 'mergeOpacity')}</span>
-                <span className="text-white">{opacity}%</span>
+                <span className="text-ag-text">{opacity}%</span>
               </div>
               <RangeSlider
                 min={5}
@@ -565,7 +566,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
             </div>
 
             {mode === 'overwrite' && confirmOverwrite && (
-              <div className="p-3 rounded-lg bg-amber-500/15 dark:bg-ag-hover border border-amber-500/35 text-[12px] text-amber-200">
+              <div className="p-3 rounded-xl bg-ag-surface text-sm text-ag-warn">
                 {t(locale, 'mergeOverwriteConfirm')}
               </div>
             )}
@@ -573,13 +574,13 @@ export const MergeModal: React.FC<MergeModalProps> = ({
         )}
 
         {error && (
-          <div className="mb-4 px-3 py-2 rounded-lg bg-red-500/10 dark:bg-ag-hover border border-red-500/25 text-[12.5px] text-red-300">
+          <div className="mb-4 text-sm text-ag-danger [overflow-wrap:anywhere]">
             {error}
           </div>
         )}
 
         {donePath && (
-          <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 dark:bg-ag-hover border border-emerald-500/25 flex items-center justify-between gap-2 text-[12px] text-emerald-300">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-sm text-ag-success">
             <div className="flex items-center gap-2 min-w-0">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span className="truncate">{donePath}</span>
@@ -587,7 +588,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
             <button
               type="button"
               onClick={() => window.aritsia.shell.revealPath(donePath)}
-              className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 flex items-center gap-1 shrink-0"
+              className="md-button md-compact shrink-0"
             >
               <ExternalLink className="w-3 h-3" />
               <span>{t(locale, 'revealInExplorer')}</span>
@@ -599,7 +600,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-lg text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.06]"
+            className="md-button"
           >
             {t(locale, 'close')}
           </button>
@@ -607,11 +608,7 @@ export const MergeModal: React.FC<MergeModalProps> = ({
             type="button"
             disabled={working}
             onClick={handleExecute}
-            className={`px-5 py-2 rounded-full font-medium text-[13px] flex items-center gap-2 transition disabled:opacity-50 ${
-              mode === 'overwrite' && confirmOverwrite
-                ? 'bg-amber-400 text-[#0c0d10] hover:bg-amber-300'
-                : 'bg-white text-[#0c0d10] hover:bg-white/90'
-            }`}
+            className={mode === 'overwrite' && confirmOverwrite ? 'md-button md-danger md-outlined' : 'md-button md-filled'}
           >
             {working && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             <span>

@@ -1,11 +1,14 @@
 import React, { useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Layers, Folder, Eye, EyeOff, Sparkles, ChevronDown, ChevronRight, Loader2, Image as ImageIcon } from 'lucide-react'
 import type { AttachmentItem, PsdLayerNode } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
+import { AnchoredPopover } from '../ui/AnchoredPopover'
 
 interface PsdLayerPopoverProps {
+  anchorRef?: React.RefObject<HTMLElement | null>
   attachment: AttachmentItem
   workspaceId: string
   sessionId: string
@@ -15,6 +18,7 @@ interface PsdLayerPopoverProps {
 }
 
 export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
+  anchorRef,
   attachment,
   workspaceId,
   sessionId,
@@ -107,9 +111,9 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
     return (
       <div key={node.id}>
         <div
-          style={{ paddingLeft: `${8 + depth * 14}px` }}
-          className={`flex items-center gap-1.5 pr-2 py-1 rounded-lg text-[12px] transition ${
-            checked ? 'bg-white/[0.1] text-white' : 'hover:bg-white/[0.05] text-ag-secondary'
+          style={{ paddingInlineStart: `min(${4 + depth * 12}px, 20%)` }}
+          className={`flex items-center gap-1.5 rounded-xl py-1 pr-1 text-[13px] transition-colors ${
+            checked ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]' : 'hover:bg-ag-hover text-ag-secondary'
           } ${extracting ? 'opacity-65 pointer-events-none' : ''}`}
         >
           {node.isGroup ? (
@@ -118,7 +122,9 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
               onClick={() =>
                 setCollapsedGroups((prev) => ({ ...prev, [node.id]: !prev[node.id] }))
               }
-              className="p-0.5 text-ag-muted hover:text-white"
+              aria-expanded={!isCollapsed}
+              aria-label={node.name}
+              className="md-icon-button md-compact"
             >
               {isCollapsed ? (
                 <ChevronRight className="w-3 h-3" />
@@ -127,7 +133,7 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
               )}
             </button>
           ) : (
-            <span className="w-4 shrink-0" />
+            <span className="w-8 shrink-0 [@media(pointer:coarse)]:w-9" />
           )}
 
           {/* PSD layer multi-selection explicitly retains checkbox per user request */}
@@ -136,32 +142,32 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
             checked={checked}
             disabled={extracting}
             onChange={() => toggleId(node.id)}
-            className="w-3.5 h-3.5 accent-white shrink-0 cursor-pointer"
+            aria-label={node.name}
           />
 
           {node.isGroup ? (
-            <Folder className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
+            <Folder className="size-4 text-ag-secondary shrink-0" />
           ) : (
-            <Layers className="w-3.5 h-3.5 text-ag-accent/80 shrink-0" />
+            <Layers className="size-4 text-ag-accent shrink-0" />
           )}
 
           <span
             onClick={() => toggleId(node.id)}
-            className="truncate flex-1 cursor-pointer select-none"
+            className="truncate flex-1 min-w-0 cursor-pointer select-none"
             title={node.name}
           >
             {node.name}
           </span>
 
           {node.isGroup && (
-            <span className="px-1 py-0.5 rounded bg-amber-400/15 text-amber-300 text-[10px] shrink-0">
+            <span className="hidden min-[400px]:inline text-xs shrink-0">
               {t(locale, 'psdGroupBadge')}
             </span>
           )}
 
           {node.hasEffects && (
             <span
-              className="px-1 py-0.5 rounded bg-ag-accent/15 text-ag-accent text-[10px] flex items-center gap-0.5 shrink-0"
+              className="text-ag-accent text-xs flex items-center gap-0.5 shrink-0"
               title={node.effects.join(', ')}
             >
               <Sparkles className="w-2.5 h-2.5" />
@@ -172,7 +178,8 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
           <button
             type="button"
             onClick={() => void handleLoadLayerThumb(node.id)}
-            className="p-0.5 rounded text-ag-muted hover:text-white transition shrink-0"
+            aria-pressed={previewThumbId === node.id}
+            className="md-icon-button md-compact"
             title={locale === 'zh_CN' ? '按需预览图层缩略图' : 'Lazy preview layer thumbnail'}
           >
             {loadingThumbId === node.id ? (
@@ -192,7 +199,7 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
         </div>
 
         {previewThumbId === node.id && layerThumbs[node.id] && (
-          <div className="my-1 ml-6 p-1.5 rounded-lg bg-checkerboard border border-white/[0.08] inline-flex">
+          <div className="my-1 ml-6 p-1.5 rounded-xl bg-checkerboard inline-flex">
             <img
               src={window.aritsia.toFileUrl(layerThumbs[node.id])}
               alt={node.name}
@@ -206,79 +213,106 @@ export const PsdLayerPopover: React.FC<PsdLayerPopoverProps> = ({
     )
   }
 
-  return (
-    <div
-      className="w-[min(348px,88vw)] max-h-[80dvh] overflow-y-auto bg-ag-elevated border border-ag-border rounded-xl shadow-panel p-3.5 z-50 animate-ag-fade-up"
-      onClick={(e) => e.stopPropagation()}
-    >
-      <div className="flex items-center justify-between mb-1.5 gap-2">
-          <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-white shrink-0">
-            <Layers className="w-3.5 h-3.5 text-ag-secondary" />
-            <span>{t(locale, 'psdLayersTitle')}</span>
-            {psdInfo.isPsb && (
-              <span className="px-1 py-0.5 rounded bg-violet-500/20 text-violet-300 text-[9.5px]">PSB</span>
-            )}
-          </div>
-          <span className="text-[10.5px] text-ag-muted truncate" title={psdInfo.iccProfile || ''}>
-            {psdInfo.width}×{psdInfo.height} · {psdInfo.colorMode} {psdInfo.depth}bit
-            {psdInfo.iccProfile ? ` · ${psdInfo.iccProfile}` : ''}
-          </span>
+  const title = t(locale, 'psdLayersTitle')
+  const content = (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-medium shrink-0">
+          <Layers className="w-3.5 h-3.5 text-ag-secondary" />
+          <span>{title}</span>
+          {psdInfo.isPsb && (
+            <span className="text-xs text-ag-accent">PSB</span>
+          )}
         </div>
+        <span className="text-xs text-ag-muted truncate" title={psdInfo.iccProfile || ''}>
+          {psdInfo.width}×{psdInfo.height} · {psdInfo.colorMode} {psdInfo.depth}bit
+          {psdInfo.iccProfile ? ` · ${psdInfo.iccProfile}` : ''}
+        </span>
+      </div>
 
-        {/* Layer Tree */}
-        <div className="max-h-[min(220px,36dvh)] overflow-y-auto space-y-0.5 py-1.5 border-y border-ag-border">
-          {psdInfo.layers.map((node) => renderNode(node, 0))}
-        </div>
+      {/* Layer Tree */}
+      <div className="max-h-[min(248px,36dvh)] overflow-y-auto space-y-0.5">
+        {psdInfo.layers.map((node) => renderNode(node, 0))}
+      </div>
 
-        {/* Boolean Export Switches */}
-        <div className="mt-3 space-y-2 px-1">
-          <div className="flex items-center justify-between text-[12px] text-ag-text">
-            <span>{t(locale, 'psdApplyStyles')}</span>
-            <ToggleSwitch
-              size="sm"
-              checked={applyStyles}
-              disabled={extracting}
-              onChange={(val) => {
-                setApplyStyles(val)
-                updateAttachment(attachment.id, { psdApplyStyles: val })
-              }}
-            />
-          </div>
-
-          <div className="flex items-center justify-between text-[11.5px] text-ag-secondary">
-            <span>{t(locale, 'psdKeepCanvasSize')}</span>
-            <ToggleSwitch
-              size="sm"
-              checked={keepCanvasSize}
-              disabled={extracting}
-              onChange={setKeepCanvasSize}
-            />
-          </div>
-        </div>
-
-        <div className="mt-3.5 flex items-center justify-end gap-2">
-          <button
-            type="button"
+      {/* Boolean Export Switches */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-2 text-[13px] text-ag-text">
+          <span>{t(locale, 'psdApplyStyles')}</span>
+          <ToggleSwitch
+            size="sm"
+            ariaLabel={t(locale, 'psdApplyStyles')}
+            checked={applyStyles}
             disabled={extracting}
-            onClick={() => !extracting && onClose()}
-            className="px-3 py-1.5 rounded-[9px] text-[12px] text-ag-secondary hover:text-white hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed transition"
-          >
-            {t(locale, 'close')}
-          </button>
-          <button
-            type="button"
-            disabled={selectedIds.length === 0 || extracting}
-            onClick={handleExtract}
-            className="px-3.5 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12px] hover:bg-white/90 disabled:opacity-40 flex items-center gap-1.5 transition"
-          >
-            {extracting && <Loader2 className="w-3 h-3 animate-spin" />}
-            <span>
-              {extracting
-                ? t(locale, 'psdExtracting')
-                : t(locale, 'psdExtractSelected', { count: selectedIds.length })}
-            </span>
-          </button>
+            onChange={(val) => {
+              setApplyStyles(val)
+              updateAttachment(attachment.id, { psdApplyStyles: val })
+            }}
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-2 text-[13px] text-ag-text">
+          <span>{t(locale, 'psdKeepCanvasSize')}</span>
+          <ToggleSwitch
+            size="sm"
+            ariaLabel={t(locale, 'psdKeepCanvasSize')}
+            checked={keepCanvasSize}
+            disabled={extracting}
+            onChange={setKeepCanvasSize}
+          />
         </div>
       </div>
+
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <button
+          type="button"
+          disabled={extracting}
+          onClick={() => !extracting && onClose()}
+          className="md-button"
+        >
+          {t(locale, 'close')}
+        </button>
+        <button
+          type="button"
+          disabled={selectedIds.length === 0 || extracting}
+          onClick={handleExtract}
+          className="md-button md-filled"
+        >
+          {extracting && <Loader2 className="w-3 h-3 animate-spin" />}
+          <span>
+            {extracting
+              ? t(locale, 'psdExtracting')
+              : t(locale, 'psdExtractSelected', { count: selectedIds.length })}
+          </span>
+        </button>
+      </div>
+    </div>
+  )
+
+  if (anchorRef) {
+    return (
+      <AnchoredPopover
+        anchorRef={anchorRef}
+        label={title}
+        onClose={() => !extracting && onClose()}
+        autoFocus={false}
+        width={376}
+        maxHeight={480}
+        side="top"
+        className="overflow-y-auto p-4"
+      >
+        {content}
+      </AnchoredPopover>
+    )
+  }
+
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3" data-no-sidebar-swipe
+      onClick={(event) => event.target === event.currentTarget && !extracting && onClose()}>
+      <div role="dialog" aria-modal="true" aria-label={title} className="md-dialog w-full max-w-[376px] max-h-full overflow-y-auto p-5">
+        {content}
+      </div>
+    </div>,
+    document.body
   )
 }

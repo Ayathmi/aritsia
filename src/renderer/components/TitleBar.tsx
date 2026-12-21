@@ -31,6 +31,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
 
   const activeWs = workspaces.find((w) => w.id === activeWorkspaceId)
   const activeSession = sessions.find((s) => s.id === activeSessionId)
+  const workspaceWidth = activeSession ? 'max-w-[44%] sm:max-w-[180px]' : 'max-w-full sm:max-w-[180px]'
   const canSwitchWs = !activeSession || !activeSession.started
   const locale = settings?.locale ?? 'zh_CN'
   const isMac = window.aritsia.platform === 'darwin'
@@ -62,7 +63,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
               type="button"
               onClick={onToggleMenu}
               aria-label={locale === 'zh_CN' ? '切换侧栏' : 'Toggle sidebar'}
-              className="app-no-drag ag-sidebar-toggle p-1.5 -ml-1 rounded-full text-ag-secondary hover:text-ag-text hover:bg-ag-hover transition shrink-0"
+              className="app-no-drag ag-sidebar-toggle md-icon-button -ml-1"
             >
               <Menu className="size-5 md:hidden" />
               <PanelLeft className="hidden size-4 md:block" />
@@ -95,7 +96,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
           {showMenuButton && activeWs && (
             <div className="relative flex items-center gap-1 text-[12px] text-ag-secondary pl-2 border-l border-ag-borderStrong min-w-0 max-w-full">
               {canSwitchWs && workspaces.length > 1 ? (
-                <div className="app-no-drag min-w-0 max-w-[44%] sm:max-w-[180px]">
+                <div className={`app-no-drag min-w-0 ${workspaceWidth}`}>
                   <MenuSelect
                     compact
                     width={280}
@@ -113,9 +114,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
               ) : (
                 <button
                   onClick={() => openWorkspaceHome(activeWs.id)}
-                  className="app-no-drag truncate px-1.5 py-0.5 rounded hover:bg-ag-hover text-ag-secondary hover:text-ag-text transition min-w-0 max-w-[44%] sm:max-w-[180px]"
+                  className={`app-no-drag ag-toolbar-action min-w-0 ${workspaceWidth}`}
                 >
-                  {activeWs.name}
+                  <span className="truncate">{activeWs.name}</span>
                 </button>
               )}
 
@@ -142,7 +143,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
                           setEditingTitle(false)
                         }
                       }}
-                      className="app-no-drag px-1.5 py-0.5 rounded bg-ag-bg border border-ag-borderStrong text-[12px] text-ag-text focus:outline-none min-w-0 flex-1 max-w-[220px]"
+                      className="app-no-drag md-field md-compact flex-1 max-w-[220px]"
                     />
                   ) : (
                     <button
@@ -152,7 +153,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
                         setEditingTitle(true)
                       }}
                       title={t(locale, 'rename')}
-                      className="app-no-drag group flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-ag-hover text-ag-text/90 hover:text-ag-text transition min-w-0 flex-1"
+                      className="app-no-drag ag-toolbar-action group min-w-0 flex-1"
                     >
                       <span className="truncate">{activeSession.title}</span>
                       <Pencil className="w-2.5 h-2.5 text-ag-muted opacity-0 group-hover:opacity-100 transition shrink-0 hidden sm:block" />
@@ -169,7 +170,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
         <div className="flex items-center h-full shrink-0 whitespace-nowrap">
           <button
             onClick={() => setLocale(locale === 'zh_CN' ? 'en_US' : 'zh_CN')}
-            className={`app-no-drag h-7 px-2 rounded-md hover:bg-ag-hover text-[11px] text-ag-secondary hover:text-ag-text flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
+            className={`app-no-drag ag-toolbar-action whitespace-nowrap shrink-0 ${
               isMac || isAndroid ? '' : 'mr-1.5'
             }`}
             title="Switch Language / 切换语言"
@@ -182,21 +183,21 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
             <>
               <button
                 onClick={() => window.aritsia.window.minimize()}
-                className="app-no-drag h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-ag-hover hover:text-ag-text transition shrink-0"
+                className="app-no-drag md-icon-button md-compact mx-1"
                 aria-label="Minimize"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={() => window.aritsia.window.maximizeToggle()}
-                className="app-no-drag h-full w-10 flex items-center justify-center text-ag-secondary hover:bg-ag-hover hover:text-ag-text transition shrink-0"
+                className="app-no-drag md-icon-button md-compact mx-1"
                 aria-label="Maximize"
               >
                 {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
               </button>
               <button
                 onClick={() => window.aritsia.window.close()}
-                className="app-no-drag ag-window-close h-full w-10 flex items-center justify-center text-ag-secondary transition shrink-0"
+                className="app-no-drag md-icon-button md-compact ag-window-close mx-1"
                 aria-label="Close"
               >
                 <X className="w-3.5 h-3.5" />

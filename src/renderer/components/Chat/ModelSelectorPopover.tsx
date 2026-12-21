@@ -1,3 +1,4 @@
+import { MenuIndicator } from '../ui/MenuSelect'
 import React, { useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Check, ArrowUpAZ, ArrowDownZA } from 'lucide-react'
 import type { ComposerMode, ProviderConfig } from '@shared/types'
@@ -126,7 +127,7 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
           onSelect(entry.modelId, entry.providerId)
         }}
       >
-        <VendorIcon modelId={entry.modelId} isImage={mode === 'image'} className="size-3.5 shrink-0" />
+        <VendorIcon modelId={entry.modelId} isImage={mode === 'image'} className="size-4 shrink-0" />
         <span className="min-w-0">
           {entry.modelId}
           {showProvider && <span className="ag-menu-detail">{entry.providerName}</span>}
@@ -145,11 +146,11 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
         title={selectedModel || t(locale, 'modelMenuTitle')}
         aria-expanded={open}
         aria-haspopup="dialog"
-        className="ag-toolbar-action max-w-[min(260px,100%)]"
+        className="ag-select ag-toolbar-action max-w-[min(260px,100%)]"
       >
-        <VendorIcon modelId={selectedModel} isImage={mode === 'image'} className="size-3.5 shrink-0" />
+        <VendorIcon modelId={selectedModel} isImage={mode === 'image'} className="size-4 shrink-0" />
         <span className="truncate">{selectedModel || t(locale, 'modelMenuTitle')}</span>
-        <ChevronDown className="size-3 text-ag-muted shrink-0" />
+        <MenuIndicator />
       </button>
 
       {open && (
@@ -157,14 +158,14 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
           anchorRef={trigger}
           onClose={close}
           label={t(locale, 'modelMenuTitle')}
-          width={312}
+          width={336}
           minHeight={160}
           side="top"
           className="ag-menu-frame"
           onKeyDown={navigateMenuRows}
         >
           <div className="ag-menu-heading">
-            <span className="truncate">{activeProvider?.name || t(locale, 'modelMenuTitle')}</span>
+            <span className="truncate" title={activeProvider?.name}>{activeProvider?.name || t(locale, 'modelMenuTitle')}</span>
             <div className="flex items-center shrink-0">
               <button
                 type="button"

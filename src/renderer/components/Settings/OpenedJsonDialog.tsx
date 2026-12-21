@@ -54,20 +54,20 @@ export function OpenedJsonDialog({ path, locale, onClose }: OpenedJsonDialogProp
       ref={element}
       onCancel={(event) => { event.preventDefault(); if (!importing) onClose() }}
       aria-labelledby="opened-json-title"
-      className="m-auto w-[min(92vw,40rem)] max-h-[75dvh] rounded-2xl border border-ag-border bg-ag-elevated p-4 text-ag-text backdrop:bg-black/50"
+      className="md-dialog m-auto w-[min(92vw,40rem)] max-h-[75dvh] p-6 backdrop:bg-black/50"
     >
-      <h2 id="opened-json-title" className="mb-3 text-base font-medium">{zh ? '打开 JSON' : 'Open JSON'}</h2>
-      {error && <div role="alert" className="mb-3 text-sm text-red-400">{error}</div>}
+      <h2 id="opened-json-title" className="mb-4 text-xl">{zh ? '打开 JSON' : 'Open JSON'}</h2>
+      {error && <div role="alert" className="mb-3 text-sm text-ag-danger">{error}</div>}
       {document && (
         <pre className="mb-3 max-h-[42dvh] overflow-auto rounded-lg bg-ag-bg p-3 text-xs whitespace-pre-wrap break-all">{document.text}</pre>
       )}
       {!document && !error && <p role="status" className="mb-3 text-sm">{zh ? '正在读取…' : 'Reading file…'}</p>}
-      <div className="flex justify-end gap-2">
-        <button type="button" disabled={importing} onClick={onClose} className="min-h-11 rounded-lg border border-ag-border px-3 text-sm">
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" disabled={importing} onClick={onClose} className="md-button">
           {zh ? '关闭' : 'Close'}
         </button>
         {document?.canImport && (
-          <button type="button" disabled={importing} onClick={() => void importConfig()} className="min-h-11 rounded-lg bg-ag-accent px-3 text-sm font-medium text-ag-bg">
+          <button type="button" disabled={importing} onClick={() => void importConfig()} className="md-button md-filled">
             {zh ? '导入配置模板' : 'Import Config Template'}
           </button>
         )}

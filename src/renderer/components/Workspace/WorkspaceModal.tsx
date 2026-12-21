@@ -168,15 +168,16 @@ export const WorkspaceModal: React.FC = () => {
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/72 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[580px] max-h-[88vh] overflow-y-auto rounded-xl bg-ag-elevated border border-ag-border shadow-panel p-5 animate-ag-fade-up">
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+      <div className="md-dialog w-full max-w-[580px] max-h-[88dvh] overflow-y-auto p-4 sm:p-6 animate-ag-fade-up">
         <div className="flex items-center justify-between mb-5">
-          <h3 className="text-[17px] font-medium text-white">
+          <h3 className="text-xl font-medium text-ag-text">
             {editing ? t(locale, 'editWorkspaceTitle') : t(locale, 'createWorkspaceTitle')}
           </h3>
           <button
             onClick={close}
-            className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06] transition"
+            aria-label={t(locale, 'close')}
+            className="md-icon-button"
           >
             <X className="w-4 h-4" />
           </button>
@@ -185,14 +186,14 @@ export const WorkspaceModal: React.FC = () => {
         <div className="space-y-4">
           <div>
             <div className="flex items-center justify-between mb-2">
-              <label className="text-[12.5px] text-ag-secondary">
+              <label className="text-[13px] text-ag-secondary">
                 {t(locale, 'workspaceFoldersLabel')}
               </label>
               {/* Item #16: Only show top-right Add Folders button once at least 1 folder is added */}
               {folders.length > 0 && (
                 <button
                   onClick={handleAddFolders}
-                  className="ag-toolbar-action"
+                  className="md-button md-compact"
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
                   <span>{t(locale, 'workspaceAddFolders')}</span>
@@ -204,7 +205,7 @@ export const WorkspaceModal: React.FC = () => {
               <div className="space-y-2">
                 <button
                   onClick={handleAddFolders}
-                  className="w-full py-6 rounded-xl border border-dashed border-ag-borderStrong hover:border-white/30 bg-ag-bg/60 text-ag-muted hover:text-ag-text text-[13px] flex flex-col items-center gap-2 transition"
+                  className="md-button md-outlined w-full"
                 >
                   <FolderPlus className="w-5 h-5 opacity-70" />
                   <span>{t(locale, 'workspaceAddFolders')}</span>
@@ -213,7 +214,7 @@ export const WorkspaceModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleQuickAndroidFolder}
-                    className="ag-toolbar-action w-full"
+                    className="md-button md-tonal w-full !whitespace-normal"
                   >
                     {locale === 'zh_CN'
                       ? '直接创建应用内工作区目录（推荐，无需授权系统目录）'
@@ -247,7 +248,7 @@ export const WorkspaceModal: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => handleSelectPrimary(folder)}
-                            className="ag-toolbar-action"
+                            className="md-button md-compact"
                           >
                             {t(locale, 'workspaceSetPrimary')}
                           </button>
@@ -255,7 +256,7 @@ export const WorkspaceModal: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => handleRemoveFolder(folder)}
-                          className="p-1 rounded-md text-ag-muted hover:text-red-400 hover:bg-white/[0.06] transition"
+                          className="md-icon-button md-compact md-danger"
                           title={t(locale, 'workspaceRemoveFolder')}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -269,7 +270,7 @@ export const WorkspaceModal: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-[12.5px] text-ag-secondary mb-1.5">
+            <label className="block text-[13px] text-ag-secondary mb-1.5">
               {t(locale, 'workspaceNameLabel')}
             </label>
             {/* Item #15: Automatically identifies primary folder name and gray-fills placeholder when blank */}
@@ -278,16 +279,17 @@ export const WorkspaceModal: React.FC = () => {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={detectedPrimaryName || t(locale, 'workspaceNamePlaceholder')}
-              className="w-full px-3.5 py-2.5 rounded-md bg-ag-bg border border-ag-border text-[13.5px] text-white placeholder:text-ag-muted focus:outline-none focus:border-ag-accent"
+              className="md-field w-full"
             />
           </div>
 
           {/* F13: Project-Level Art Presets, Style Guide & SubAgent Inherited Instructions */}
-          <div className="pt-1 border-t border-white/[0.06]">
+          <div className="pt-2 border-t border-ag-border">
             <button
               type="button"
               onClick={() => setShowPresets((v) => !v)}
-              className="flex items-center gap-1.5 text-[12.5px] text-ag-secondary hover:text-white transition"
+              aria-expanded={showPresets}
+              className="md-button md-compact"
             >
               {showPresets ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
               <Sliders className="w-3.5 h-3.5 text-ag-accent" />
@@ -297,9 +299,9 @@ export const WorkspaceModal: React.FC = () => {
             </button>
 
             {showPresets && (
-              <div className="mt-3 space-y-3 pt-3 border-t border-ag-border">
+              <div className="mt-3 space-y-4">
                 <div>
-                  <label className="block text-[11.5px] text-ag-secondary mb-1">
+                  <label className="block text-[13px] text-ag-secondary mb-1.5">
                     {t(locale, 'workspacePrompt')}
                   </label>
                   <textarea
@@ -311,11 +313,11 @@ export const WorkspaceModal: React.FC = () => {
                         ? '例：这是二次元 RPG 项目，输出提示词需始终保持赛璐璐厚涂风格与干净边缘。'
                         : 'e.g. Stylized cel-shaded RPG art project...'
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
+                    className="md-field w-full"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11.5px] text-ag-secondary mb-1">
+                  <label className="block text-[13px] text-ag-secondary mb-1.5">
                     {t(locale, 'workspaceStyle')}
                   </label>
                   <textarea
@@ -327,11 +329,11 @@ export const WorkspaceModal: React.FC = () => {
                         ? '色彩基调、光影规范、透视/头身比、线稿粗细等...'
                         : 'Palette, lighting, proportions, linework...'
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
+                    className="md-field w-full"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11.5px] text-ag-secondary mb-1">
+                  <label className="block text-[13px] text-ag-secondary mb-1.5">
                     {t(locale, 'workspaceGlossary')}
                   </label>
                   <textarea
@@ -343,12 +345,12 @@ export const WorkspaceModal: React.FC = () => {
                         ? '例：星辉徽章=silver eight-pointed star emblem'
                         : 'Term mappings...'
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
+                    className="md-field w-full"
                   />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div className="min-w-0">
-                    <span className="block text-[11px] text-ag-muted mb-1">
+                    <span className="block text-[13px] text-ag-secondary mb-1.5">
                       {locale === 'zh_CN' ? '默认权限档位' : 'Default Mode'}
                     </span>
                     <MenuSelect
@@ -362,7 +364,7 @@ export const WorkspaceModal: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-ag-muted mb-1">
+                    <label className="block text-[13px] text-ag-secondary mb-1.5">
                       {locale === 'zh_CN' ? '默认画布尺寸' : 'Default Canvas'}
                     </label>
                     <input
@@ -370,11 +372,11 @@ export const WorkspaceModal: React.FC = () => {
                       value={defaultImageSize}
                       onChange={(e) => setDefaultImageSize(e.target.value)}
                       placeholder="1024x1024"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
+                      className="md-field w-full"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-ag-muted mb-1">
+                    <label className="block text-[13px] text-ag-secondary mb-1.5">
                       {locale === 'zh_CN' ? '单次生图上限' : 'Max Imgs/Turn'}
                     </label>
                     <input
@@ -384,7 +386,7 @@ export const WorkspaceModal: React.FC = () => {
                       value={maxImagesPerTask}
                       onChange={(e) => setMaxImagesPerTask(e.target.value)}
                       placeholder="4"
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white"
+                      className="md-field w-full"
                     />
                   </div>
                 </div>
@@ -392,10 +394,10 @@ export const WorkspaceModal: React.FC = () => {
             )}
           </div>
 
-          {error && <p className="text-[12px] text-red-400">{error}</p>}
+          {error && <p className="text-sm text-ag-danger">{error}</p>}
         </div>
 
-        <div className="mt-6 flex items-center justify-between">
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
           <div>
             {editing && (
               <button
@@ -403,16 +405,16 @@ export const WorkspaceModal: React.FC = () => {
                   await deleteWorkspace(editing.id)
                   close()
                 }}
-                className="px-3 py-2 rounded-lg text-[12.5px] text-red-400 hover:bg-red-500/10 transition"
+                className="md-button md-danger"
               >
                 {t(locale, 'delete')}
               </button>
             )}
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="ml-auto flex items-center gap-2">
             <button
               onClick={close}
-              className="px-4 py-2 rounded-lg text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.06] transition"
+              className="md-button"
             >
               {t(locale, 'cancel')}
             </button>
@@ -422,7 +424,7 @@ export const WorkspaceModal: React.FC = () => {
                   setError(cause instanceof Error ? cause.message : String(cause))
                 )
               }}
-              className="px-5 py-2 rounded-full bg-white text-[#09090b] font-medium text-[13px] hover:bg-white/90 transition"
+              className="md-button md-filled"
             >
               {t(locale, 'confirm')}
             </button>

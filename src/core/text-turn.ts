@@ -1,7 +1,7 @@
 import { redactSensitiveText } from '@shared/security'
 import type { GeneratedImageItem, ModelProfile, TextApiType, TextStreamEvent, TokenUsageInfo, TraceEvent } from '@shared/types'
 import { geminiChunk, geminiEndpoint, prepareGeminiTurn } from './gemini'
-import { computeStepUsageMetrics, isAbortError, withAutoRetry } from './pure-engine'
+import { computeStepUsageMetrics, HttpRequestError, isAbortError, withAutoRetry } from './pure-engine'
 
 type Data = Record<string, unknown>
 export type TextProtocol = TextApiType
@@ -12,9 +12,7 @@ const DEFAULT_TOOL_CALL_LIMIT = 30
 const HARD_TOOL_CALL_LIMIT = 128
 const FINAL_ANSWER_INSTRUCTION = 'The tool call limit for this turn was reached. Give the user a final answer using the results already available. Identify anything still incomplete. Do not call another tool.'
 
-export class TextRequestError extends Error {
-  constructor(readonly status: number, message: string) { super(message) }
-}
+export class TextRequestError extends HttpRequestError {}
 
 class StreamProtocolError extends Error {
   constructor(message: string, readonly retryable = false) { super(message) }
@@ -85,12 +83,6 @@ export interface TextTurnOutcome {
   responseId?: string
   usage: TokenUsageInfo
   inlineImages: GeneratedImageItem[]
-}
-
-function isRetryable(error: Error): boolean {
-  if (error instanceof StreamProtocolError) return error.retryable
-  if (!(error instanceof TextRequestError)) return true
-  return [0, 408, 409, 425, 429].includes(error.status) || error.status >= 500
 }
 
 function isRetryableTransportFailure(error: unknown): boolean {
@@ -541,7 +533,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
         }
       }, {
         signal: options.signal,
-        shouldRetry: (error) => !activeRound?.visible && isRetryable(error),
+        shouldRetry: (error) => !activeRound?.visible && (!(error instanceof StreamProtocolError) || error.retryable),
         onRetry: (retryAttempt, retryDelayMs, error) => emit({
           type: 'retry', retryAttempt, retryDelayMs, error: redactSensitiveText(error.message)
         })

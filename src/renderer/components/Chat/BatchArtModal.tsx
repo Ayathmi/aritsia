@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Layers, FolderArchive, Plus, Play, Square, X, CheckCircle2, Loader2, ExternalLink, Trash2 } from 'lucide-react'
+import { Layers, FolderArchive, Plus, Play, Square, CheckCircle2, Loader2, ExternalLink, Trash2 } from 'lucide-react'
 import type { AttachmentItem } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
+import { t } from '@shared/i18n'
+import { ChatDialog } from './ChatDialog'
 
 interface BatchArtModalProps {
   open: boolean
@@ -194,177 +196,166 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
   const doneCount = items.filter((i) => i.status === 'done').length
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[820px] max-h-[88vh] rounded-2xl ag-dialog-surface border border-white/[0.11] shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
-        <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
-          <div className="flex items-center gap-2 text-white">
-            <Layers className="w-4 h-4 text-ag-accent" />
-            <h3 className="text-[15px] font-medium">
-              {locale === 'zh_CN' ? '批处理出图与结构化归档' : 'Batch Art Pipeline & Archiver'}
-            </h3>
-            <span className="text-[11.5px] text-ag-muted">· {imageModel} ({imageSize})</span>
-          </div>
+    <ChatDialog
+      icon={Layers}
+      title={locale === 'zh_CN' ? '批处理出图与结构化归档' : 'Batch Art Pipeline & Archiver'}
+      detail={imageModel + ' (' + imageSize + ')'}
+      className="max-w-[820px]"
+      onClose={handleClose}
+    >
+      <div className="min-h-24 flex-1 overflow-y-auto px-4 sm:px-6 pb-4 space-y-4">
+        <div className="space-y-1.5">
+          <label htmlFor="batch-prompt-template" className="text-[13px] text-ag-secondary leading-relaxed block">
+            {locale === 'zh_CN'
+              ? '使用{name}指代任一文件，例如"帮我把{name}变高清"的意思是把每一个待处理文件都变高清'
+              : 'Use {name} to refer to any file, e.g. "upscale {name}" means upscaling every queued file'}
+          </label>
+          <textarea
+            rows={2}
+            value={promptTemplate}
+            onChange={(e) => setPromptTemplate(e.target.value)}
+            id="batch-prompt-template"
+            className="md-field w-full"
+          />
+        </div>
+
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <span className="text-sm font-medium text-ag-text">
+            {locale === 'zh_CN'
+              ? `待处理资产 (${doneCount}/${items.length})`
+              : `Assets (${doneCount}/${items.length})`}
+          </span>
           <button
             type="button"
-            onClick={handleClose}
-            className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06]"
+            disabled={running}
+            onClick={() => void handlePickFiles()}
+            className="md-button md-tonal"
           >
-            <X className="w-4 h-4" />
+            <Plus className="w-3.5 h-3.5" />
+            <span>{locale === 'zh_CN' ? '添加图片素材' : 'Add Images'}</span>
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <div className="space-y-1.5">
-            <label className="text-[12px] text-ag-secondary leading-relaxed block">
-              {locale === 'zh_CN'
-                ? '使用{name}指代任一文件，例如"帮我把{name}变高清"的意思是把每一个待处理文件都变高清'
-                : 'Use {name} to refer to any file, e.g. "upscale {name}" means upscaling every queued file'}
-            </label>
-            <textarea
-              rows={2}
-              value={promptTemplate}
-              onChange={(e) => setPromptTemplate(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-ag-bg border border-ag-border text-[12.5px] text-white"
-            />
-          </div>
-
-          <div className="flex items-center justify-between">
-            <span className="text-[12px] text-ag-secondary">
-              {locale === 'zh_CN'
-                ? `待处理资产 (${doneCount}/${items.length})`
-                : `Assets (${doneCount}/${items.length})`}
-            </span>
-            <button
-              type="button"
-              disabled={running}
-              onClick={() => void handlePickFiles()}
-              className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-[12px] text-white flex items-center gap-1.5"
+        <div className="divide-y divide-ag-border max-h-[240px] overflow-y-auto">
+          {items.map((it) => (
+            <div
+              key={it.id}
+              className="py-2 flex items-center justify-between gap-3"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{locale === 'zh_CN' ? '添加图片素材' : 'Add Images'}</span>
-            </button>
-          </div>
-
-          <div className="space-y-2 max-h-[240px] overflow-y-auto">
-            {items.map((it) => (
-              <div
-                key={it.id}
-                className="p-2.5 rounded-xl bg-ag-bg border border-ag-border flex items-center justify-between gap-3"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <img
-                    src={window.aritsia.toFileUrl(it.outputPath || it.attachment.path)}
-                    alt={it.attachment.name}
-                    className="w-10 h-10 rounded-lg object-cover bg-checkerboard shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-[12.5px] text-white truncate">{it.attachment.name}</div>
-                    <div className="text-[11px] text-ag-muted truncate">
-                      {it.status === 'done'
-                        ? it.outputPath
-                        : it.error || it.status}
-                    </div>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img
+                  src={window.aritsia.toFileUrl(it.outputPath || it.attachment.path)}
+                  alt={it.attachment.name}
+                  className="w-10 h-10 rounded-lg object-cover bg-checkerboard shrink-0"
+                />
+                <div className="min-w-0">
+                  <div className="text-sm text-ag-text truncate">{it.attachment.name}</div>
+                  <div className="text-[11px] text-ag-muted truncate">
+                    {it.status === 'done'
+                      ? it.outputPath
+                      : it.error || it.status}
                   </div>
                 </div>
-                <div className="shrink-0 flex items-center gap-1.5">
-                  {it.status === 'running' && <Loader2 className="w-4 h-4 animate-spin text-ag-accent" />}
-                  {it.status === 'done' && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
-                  {!running && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveItem(it.id)}
-                      title={locale === 'zh_CN' ? '移除此素材' : 'Remove asset'}
-                      className="p-1.5 rounded-lg text-ag-muted hover:text-red-400 hover:bg-red-500/10 transition"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
               </div>
-            ))}
-          </div>
-
-          {/* Archive Template */}
-          <div className="p-3.5 rounded-xl bg-ag-bg/75 border border-ag-border space-y-2.5">
-            <div className="text-[12px] font-medium text-white flex items-center gap-1.5">
-              <FolderArchive className="w-3.5 h-3.5 text-emerald-300" />
-              <span>{locale === 'zh_CN' ? '输出资产自动归档模板' : 'Structured Archive Template'}</span>
+              <div className="shrink-0 flex items-center gap-1.5">
+                {it.status === 'running' && <Loader2 className="w-4 h-4 animate-spin text-ag-accent" />}
+                {it.status === 'done' && <CheckCircle2 className="size-4 text-ag-success" />}
+                {!running && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveItem(it.id)}
+                    title={locale === 'zh_CN' ? '移除此素材' : 'Remove asset'}
+                    aria-label={t(locale, 'delete') + ' ' + it.attachment.name}
+                    className="md-icon-button md-danger md-compact"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
-              <input
-                value={projectName}
-                onChange={(e) => setProjectName(e.target.value)}
-                placeholder="{project}"
-                className="px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
-              />
-              <input
-                value={roleName}
-                onChange={(e) => setRoleName(e.target.value)}
-                placeholder="{role}"
-                className="px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
-              />
-              <input
-                value={versionTag}
-                onChange={(e) => setVersionTag(e.target.value)}
-                placeholder="{version}"
-                className="px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
-              />
-              <input
-                value={archiveTemplate}
-                onChange={(e) => setArchiveTemplate(e.target.value)}
-                placeholder="{project}/{role}/{size}/{version}"
-                className="px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-white"
-              />
-            </div>
-            {archiveResultRoot && (
-              <button
-                type="button"
-                onClick={() => window.aritsia.shell.revealPath(archiveResultRoot)}
-                className="text-[11.5px] text-emerald-300 hover:underline flex items-center gap-1"
-              >
-                <ExternalLink className="w-3 h-3" />
-                <span>{archiveResultRoot}</span>
-              </button>
-            )}
-          </div>
+          ))}
         </div>
 
-        <div className="px-4 py-3 border-t border-white/[0.07] flex items-center justify-between gap-2">
-          <button
-            type="button"
-            disabled={doneCount === 0 || running}
-            onClick={() => void handleArchiveOutputs()}
-            className="px-3.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-200 text-[12.5px] disabled:opacity-40 flex items-center gap-1.5"
-          >
-            <FolderArchive className="w-3.5 h-3.5" />
-            <span>{locale === 'zh_CN' ? `一键归档 (${doneCount})` : `Archive (${doneCount})`}</span>
-          </button>
-
-          <div className="flex items-center gap-2">
-            {running ? (
-              <button
-                type="button"
-                onClick={handleStop}
-                disabled={stopping}
-                className="px-4 py-1.5 rounded-full bg-rose-500/25 text-rose-200 text-[12.5px] flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <Square className="w-3 h-3 fill-current" />
-                <span>{stopping ? (locale === 'zh_CN' ? '正在停止…' : 'Stopping…') : (locale === 'zh_CN' ? '停止' : 'Stop')}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={items.length === 0}
-                onClick={() => void handleRunBatch()}
-                className="px-5 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] disabled:opacity-40 flex items-center gap-1.5"
-              >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                <span>{locale === 'zh_CN' ? '开始批量生成' : 'Run Batch'}</span>
-              </button>
-            )}
+        {/* Archive Template */}
+        <div className="space-y-3">
+          <div className="text-sm font-medium text-ag-text flex items-center gap-2">
+            <FolderArchive className="size-4 text-ag-accent" />
+            <span>{locale === 'zh_CN' ? '输出资产自动归档模板' : 'Structured Archive Template'}</span>
           </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
+            <input
+              value={projectName}
+              onChange={(e) => setProjectName(e.target.value)}
+              placeholder="{project}"
+              className="md-field min-w-0"
+            />
+            <input
+              value={roleName}
+              onChange={(e) => setRoleName(e.target.value)}
+              placeholder="{role}"
+              className="md-field min-w-0"
+            />
+            <input
+              value={versionTag}
+              onChange={(e) => setVersionTag(e.target.value)}
+              placeholder="{version}"
+              className="md-field min-w-0"
+            />
+            <input
+              value={archiveTemplate}
+              onChange={(e) => setArchiveTemplate(e.target.value)}
+              placeholder="{project}/{role}/{size}/{version}"
+              className="md-field min-w-0"
+            />
+          </div>
+          {archiveResultRoot && (
+            <button
+              type="button"
+              onClick={() => window.aritsia.shell.revealPath(archiveResultRoot)}
+              className="md-button max-w-full"
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span className="truncate">{archiveResultRoot}</span>
+            </button>
+          )}
         </div>
       </div>
-    </div>
+
+      <div className="px-4 sm:px-6 py-3 border-t border-ag-border flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <button
+          type="button"
+          disabled={doneCount === 0 || running}
+          onClick={() => void handleArchiveOutputs()}
+          className="md-button md-outlined"
+        >
+          <FolderArchive className="w-3.5 h-3.5" />
+          <span>{locale === 'zh_CN' ? `一键归档 (${doneCount})` : `Archive (${doneCount})`}</span>
+        </button>
+
+        <div className="ml-auto flex items-center gap-2">
+          {running ? (
+            <button
+              type="button"
+              onClick={handleStop}
+              disabled={stopping}
+              className="md-button md-danger md-outlined"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              <span>{stopping ? (locale === 'zh_CN' ? '正在停止…' : 'Stopping…') : (locale === 'zh_CN' ? '停止' : 'Stop')}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={items.length === 0}
+              onClick={() => void handleRunBatch()}
+              className="md-button md-filled"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>{locale === 'zh_CN' ? '开始批量生成' : 'Run Batch'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </ChatDialog>
   )
 }

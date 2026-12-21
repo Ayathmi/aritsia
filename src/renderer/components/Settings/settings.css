@@ -1,40 +1,40 @@
-.ag-settings-tab {
+.ag-settings-destination,
+.ag-settings-disclosure {
   display: flex;
+  min-width: 0;
   align-items: center;
-  gap: 0.75rem;
-  min-height: 2.625rem;
-  padding: 0.625rem 1rem;
-  border-radius: 999px;
   text-align: start;
-  font-size: 0.875rem;
-  color: rgb(var(--ag-secondary-rgb));
-  transition: color 150ms, background 150ms;
+  border-radius: var(--md-shape-medium);
+  transition: background-color var(--md-motion);
 }
 
-.ag-settings-tab:hover {
-  color: rgb(var(--ag-text-rgb));
-  background: rgb(var(--ag-hover-rgb));
+.ag-settings-destination {
+  gap: 12px;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 72px;
+  padding: 12px 16px;
 }
 
-.ag-settings-tab[aria-current='page'],
-.ag-settings .ag-settings-highlight {
-  color: rgb(var(--ag-accent-rgb));
-  font-weight: 500;
-  background: rgb(var(--ag-accent-rgb) / 0.12);
+.ag-settings-disclosure {
+  min-height: 40px;
+  gap: 10px;
+  padding: 6px 8px;
 }
 
-html.dark .ag-settings-tab[aria-current='page'] {
-  background: rgb(var(--ag-active-rgb));
+.ag-settings-disclosure:disabled {
+  cursor: default;
 }
 
-.ag-settings .ag-settings-highlight {
-  border-radius: 999px;
-  padding-inline: 0.875rem;
+@media (hover: hover) {
+  :is(.ag-settings-disclosure, .ag-settings-destination):hover:enabled,
+  .ag-settings-tools summary:hover {
+    background-color: rgb(var(--ag-hover-rgb));
+  }
 }
 
-.ag-settings .ag-settings-highlight:hover:enabled {
-  color: rgb(var(--ag-accent-rgb));
-  background: rgb(var(--ag-accent-rgb) / 0.2);
+:is(.ag-settings-disclosure, .ag-settings-destination):active:enabled {
+  background-color: rgb(var(--ag-active-rgb));
 }
 
 .ag-settings-content > section {
@@ -51,41 +51,38 @@ html.dark .ag-settings-tab[aria-current='page'] {
 }
 
 .ag-settings-content h2 {
-  font-size: 0.975rem;
-  line-height: 1.45;
+  font-size: 1rem;
+  line-height: 1.5;
   font-weight: 500;
-  color: rgb(var(--ag-text-rgb));
+  color: var(--md-on-surface);
 }
 
-.ag-settings :is(input[type='password'], input[type='text'], textarea, .ag-select:not(.ag-toolbar-action)) {
-  border-color: var(--ag-border-strong);
-  border-radius: 10px;
+.ag-settings-content svg {
+  flex: none;
 }
 
-.ag-settings :is(input[type='password'], input[type='text'], .ag-select:not(.ag-toolbar-action)) {
-  min-height: 38px;
+.ag-settings-tools[open] summary svg {
+  transform: rotate(180deg);
 }
 
-.ag-settings :is(button, summary, input, textarea):focus-visible {
-  outline: 2px solid rgb(var(--ag-accent-rgb));
-  outline-offset: 2px;
+.ag-write-modes {
+  width: 100%;
+  max-width: 32rem;
 }
 
-.ag-settings .ag-combo input:focus-visible {
-  outline: none;
+.ag-write-modes > button {
+  flex: 1;
 }
 
-.ag-settings :is(.ag-settings-content, .ag-settings-tab) svg {
-  flex-shrink: 0;
+.ag-write-modes > button.md-danger[aria-pressed='true'] {
+  color: rgb(var(--ag-danger-rgb));
+  background-color: rgb(var(--ag-danger-rgb) / .1);
 }
 
 @media (pointer: coarse) {
-  .ag-settings :is(input[type='text'], input[type='password'], .ag-select:not(.ag-toolbar-action), .ag-settings-tab, .ag-toolbar-action) {
-    min-height: 44px;
-  }
-
-  .ag-settings :is(input[type='text'], input[type='password'], textarea) {
-    font-size: 0.9375rem;
+  .ag-settings-disclosure,
+  .ag-write-modes > button {
+    min-height: 48px;
   }
 }
 
@@ -96,5 +93,9 @@ html.dark .ag-settings-tab[aria-current='page'] {
 
   .ag-settings-content > section:first-child {
     padding-top: 0;
+  }
+
+  .ag-write-modes > button {
+    padding-inline: 4px;
   }
 }

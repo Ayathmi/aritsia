@@ -307,7 +307,7 @@ export const SplashPage: React.FC<SplashPageProps> = ({ onNext }) => {
         <p className="mt-2 text-[16px] sm:text-[18px] text-ag-secondary">{t(locale, 'splashSubtitle')}</p>
         <button
           onClick={onNext}
-          className="ag-primary-button mt-8 min-h-11 rounded-full px-8 py-2.5 font-medium text-sm transition-colors"
+          className="md-button md-filled mt-8"
         >
           {t(locale, 'splashAction')}
         </button>

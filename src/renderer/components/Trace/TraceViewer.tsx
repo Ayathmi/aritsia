@@ -618,7 +618,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-ag-bg text-ag-text select-none">
       <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 sm:px-5">
         <div className="flex min-w-0 flex-1 basis-52 items-center gap-2">
-          <button type="button" onClick={closeTraceView} className="ag-toolbar-action shrink-0" title={t(locale, 'settingsBack')}>
+          <button type="button" onClick={closeTraceView} className="md-button md-compact shrink-0" title={t(locale, 'settingsBack')}>
             <ArrowLeft className="h-4 w-4" />
             <span className="hidden lg:inline">{t(locale, 'settingsBack')}</span>
           </button>
@@ -632,7 +632,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
-              className="ag-toolbar-action"
+              className="md-icon-button md-compact shrink-0"
               disabled={zoom <= 0.25}
               title={isZh ? '缩小' : 'Zoom Out'}
             >
@@ -642,7 +642,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
-              className="ag-toolbar-action"
+              className="md-icon-button md-compact shrink-0"
               disabled={zoom >= 4}
               title={isZh ? '放大' : 'Zoom In'}
             >
@@ -651,7 +651,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
             <button
               type="button"
               onClick={() => resetCamera(true)}
-              className="ag-toolbar-action"
+              className="md-button md-compact"
               title={t(locale, 'traceResetCamera')}
             >
               <LocateFixed className="h-4 w-4" />
@@ -664,7 +664,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                 type="button"
                 onClick={() => void handleToggleCheckpoints()}
                 aria-expanded={showCheckpoints}
-                className="ag-toolbar-action"
+                className="md-chip"
                 title={isZh ? '检查点' : 'Checkpoints'}
               >
                 <BookmarkCheck className="h-4 w-4" />
@@ -675,7 +675,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                   key={format}
                   type="button"
                   onClick={() => void handleExportTrace(format)}
-                  className="ag-toolbar-action"
+                  className="md-button md-tonal md-compact"
                   title={isZh ? `导出脱敏 ${format.toUpperCase()} 轨迹` : `Export redacted ${format.toUpperCase()} trace`}
                 >
                   <Download className="hidden h-3.5 w-3.5 sm:block" />
@@ -739,7 +739,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
             <button
               type="button"
               onClick={() => setShowCheckpoints(false)}
-              className="ag-toolbar-action"
+              className="md-icon-button md-compact shrink-0"
               title={t(locale, 'close')}
             >
               <X className="h-4 w-4" />
@@ -869,7 +869,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                           closeTraceView()
                         }}
                         title={locale === 'zh_CN' ? '跳转到该对话' : 'Inspect Conversation'}
-                        className="ag-toolbar-action shrink-0"
+                        className="md-icon-button md-compact shrink-0"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                       </button>
@@ -1222,7 +1222,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
               <button
                 type="button"
                 onClick={() => void handleCopyInspector()}
-                className="ag-toolbar-action"
+                className="md-button md-compact"
                 title={t(locale, 'copy')}
               >
                 {copiedInspector ? <Check className="h-4 w-4 text-ag-success" /> : <Copy className="h-4 w-4" />}
@@ -1230,7 +1230,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
               </button>
               <button
                 type="button"
-                className="ag-toolbar-action"
+                className="md-icon-button md-compact shrink-0"
                 title={t(locale, 'close')}
                 onClick={() => setSelectedEventId(null)}
               >
@@ -1266,7 +1266,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
                   key={imgPath}
                   type="button"
                   onClick={() => setLightboxPath(imgPath)}
-                  className="max-w-full cursor-zoom-in overflow-hidden rounded-md bg-checkerboard focus-visible:outline-ag-accent"
+                  className="max-w-full cursor-zoom-in overflow-hidden rounded-xl bg-checkerboard focus-visible:outline-ag-accent"
                 >
                   <img
                     src={window.aritsia.toFileUrl(imgPath)}
@@ -1293,7 +1293,7 @@ export const TraceViewer: React.FC<TraceViewerProps> = ({ session }) => {
             type="button"
             onClick={() => setLightboxPath(null)}
             title={t(locale, 'close')}
-            className="absolute right-5 top-10 rounded-full bg-black/50 p-3 text-white hover:bg-black/70"
+            className="md-icon-button md-tonal absolute right-5 top-10"
           >
             <X className="h-5 w-5" />
           </button>

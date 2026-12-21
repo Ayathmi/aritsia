@@ -2,6 +2,12 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.18
+
+- Use shared Material Design 3 controls for menus, buttons, fields, switches, sliders and dialogs across the desktop and Android workbench.
+- Highlight only the current conversation in the project list. Rename the draft action to New Chat and match the settings panel corners to the home screen.
+- Add the missing `/v1beta` prefix for native Gemini relays configured with a bare domain. Preserve explicit paths and stop automatically retrying rejected image requests such as HTTP 403.
+
 ## v1.0.17
 
 - Refresh the desktop and mobile workbench with neutral gray dark surfaces and blue accents. Move mode, model, reasoning, and image controls outside the message field.

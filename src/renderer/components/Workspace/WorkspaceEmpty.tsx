@@ -21,7 +21,7 @@ export const WorkspaceEmpty: React.FC = () => {
         </h2>
         <button
           onClick={() => openWorkspaceModal(null)}
-          className="ag-primary-button px-5 py-2.5 rounded-lg font-medium text-sm flex items-center gap-2"
+          className="md-button md-filled"
         >
           <FolderPlus className="w-4 h-4" />
           <span>{t(locale, 'navNewWorkspace')}</span>

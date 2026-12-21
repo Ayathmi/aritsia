@@ -20,7 +20,7 @@ interface InspectorProps {
 export function GraphInspector({ doc, zh, selection, onChange, onOpen, onGroup, onUngroup }: InspectorProps) {
   const selected = [...doc.nodes, ...doc.subgraphs].find((n) => n.id === selection[0])
   function field(label: string, value: string, change: (text: string) => void, lines = 1) {
-    const props = { value, onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => change(e.target.value) }
+    const props = { className: 'md-field', value, onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => change(e.target.value) }
     return (
       <label className="wf-field">
         {label}
@@ -92,15 +92,15 @@ export function GraphInspector({ doc, zh, selection, onChange, onOpen, onGroup, 
       {selected.type === 'loop' && (
         <label className="wf-field">
           {zh ? '最大循环次数' : 'Maximum iterations'}
-          <input type="number" min={1} max={20} value={selected.maxIterations ?? 2}
+          <input className="md-field" type="number" min={1} max={20} value={selected.maxIterations ?? 2}
             onChange={(e) => edit({ maxIterations: Math.min(20, Math.max(1, Math.floor(Number(e.target.value)))) })} />
         </label>
       )}
       {selected.type === 'logic' && (
         <>
-          <div className="wf-gates">
+          <div className="md-segmented md-compact" role="group" aria-label={zh ? '逻辑运算' : 'Logic gate'}>
             {(['AND', 'OR', 'NOT', 'XOR'] as WorkflowLogicGate[]).map((gate) => (
-              <button type="button" key={gate} aria-pressed={gate === (selected.gate ?? 'AND')} onClick={() => edit({ gate })}>
+              <button type="button" className="min-w-0 flex-1 !px-1" key={gate} aria-pressed={gate === (selected.gate ?? 'AND')} onClick={() => edit({ gate })}>
                 {gate}
               </button>
             ))}
@@ -138,7 +138,7 @@ export function GraphInspector({ doc, zh, selection, onChange, onOpen, onGroup, 
                   {condition.kind === 'image_count_enough' && (
                     <label className="wf-field mt-1.5">
                       {zh ? '最少图像数量' : 'Minimum image count'}
-                      <input type="number" min={1} value={condition.minImageCount ?? 1}
+                      <input className="md-field" type="number" min={1} value={condition.minImageCount ?? 1}
                         onChange={(e) => change({ minImageCount: Math.max(1, Math.floor(Number(e.target.value))) })} />
                     </label>
                   )}
@@ -170,11 +170,11 @@ export function Simulation({ doc, zh }: { doc: GraphDocument; zh: boolean }) {
   const trace = simulateWorkflowGraph(doc.nodes, { outputSuccess, hasImage, imageCount })
   return (
     <>
-      <label className="flex items-center gap-2">
+      <label className="flex items-center gap-3 min-h-8 cursor-pointer">
         <input type="checkbox" checked={outputSuccess} onChange={(e) => setSuccess(e.target.checked)} />
         {zh ? '输出成功' : 'Output successful'}
       </label>
-      <label className="flex items-center gap-2">
+      <label className="flex items-center gap-3 min-h-8 cursor-pointer">
         <input type="checkbox" checked={hasImage} onChange={(e) => {
           setImage(e.target.checked)
           setCount(e.target.checked ? 1 : 0)
@@ -183,7 +183,7 @@ export function Simulation({ doc, zh }: { doc: GraphDocument; zh: boolean }) {
       </label>
       <label className="wf-field">
         {zh ? '图像数量' : 'Image count'}
-        <input type="number" min={0} value={imageCount} onChange={(e) => {
+        <input className="md-field" type="number" min={0} value={imageCount} onChange={(e) => {
           const count = Math.max(0, Math.floor(Number(e.target.value)))
           setCount(count)
           setImage(count > 0)

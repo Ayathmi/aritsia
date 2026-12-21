@@ -122,17 +122,17 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
             <button
               type="button"
               onClick={() => void handleExportSafeConfig()}
-              className="ag-toolbar-action"
+              className="md-button"
             >
-              <Upload className="w-3.5 h-3.5" />
+              <Upload className="size-[18px]" />
               <span>{locale === 'zh_CN' ? '导出配置' : 'Export Config'}</span>
             </button>
             <button
               type="button"
               onClick={() => void handleImportSafeConfig()}
-              className="ag-toolbar-action"
+              className="md-button md-tonal"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="size-[18px]" />
               <span>{locale === 'zh_CN' ? '导入配置模板' : 'Import Config'}</span>
             </button>
           </div>
@@ -140,7 +140,7 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
 
         <div
           role="status"
-          className={`text-[13px] flex items-start gap-2.5 leading-relaxed ${
+          className={`text-sm flex items-start gap-2.5 leading-relaxed ${
             protectionFailed
               ? 'text-ag-danger'
               : secretStatus?.available
@@ -172,7 +172,7 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
                   : 'OS Keystore Unavailable'}
             </div>
             {secretStatus?.warning && (
-              <div className="text-[11.5px] opacity-80 mt-0.5">{secretStatus.warning}</div>
+              <div className="text-xs opacity-80 mt-0.5">{secretStatus.warning}</div>
             )}
           </div>
         </div>
@@ -186,17 +186,17 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <div className="text-[13px] text-ag-text">
+              <div className="text-sm text-ag-text">
                 {locale === 'zh_CN' ? '重启后恢复只读' : 'Restore Read-Only on Restart'}
               </div>
-              <div className="text-[11.5px] text-ag-muted">
+              <div className="text-xs text-ag-muted">
                 {locale === 'zh_CN'
                   ? '降低高权限意外删除文件的风险'
                   : 'Reduces the risk of accidental file deletion under elevated permissions'}
               </div>
             </div>
             <ToggleSwitch
-              size="sm"
+              ariaLabel={locale === 'zh_CN' ? '重启后恢复只读' : 'Restore Read-Only on Restart'}
               checked={settings.resetControlModeOnRestart !== false}
               onChange={(val) => void updateSettings({ resetControlModeOnRestart: val })}
             />
@@ -216,16 +216,16 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
               type="button"
               onClick={() => void refreshAll()}
               aria-label={locale === 'zh_CN' ? '刷新审计' : 'Refresh audit'}
-              className="ag-toolbar-action"
+              className="md-icon-button"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`size-[18px] ${busy ? 'animate-spin' : ''}`} />
             </button>
             <button
               type="button"
               onClick={async () => {
                 await security.clearNetworkAudit().then(refreshAll).catch(reportError)
               }}
-              className="ag-toolbar-action"
+              className="md-button md-danger"
             >
               {locale === 'zh_CN' ? '清空' : 'Clear'}
             </button>
@@ -272,17 +272,17 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
             <button
               type="button"
               onClick={() => void handleVerifyChain()}
-              className="ag-toolbar-action"
+              className="md-button"
             >
-              <ShieldCheck className="w-3.5 h-3.5 text-ag-success" />
+              <ShieldCheck className="size-[18px] text-ag-success" />
               <span>{locale === 'zh_CN' ? '校验完整性' : 'Verify Chain'}</span>
             </button>
             <button
               type="button"
               onClick={() => void handleExportAudit()}
-              className="ag-toolbar-action"
+              className="md-button"
             >
-              <Upload className="w-3.5 h-3.5" />
+              <Upload className="size-[18px]" />
               <span>{locale === 'zh_CN' ? '导出报告' : 'Export Report'}</span>
             </button>
             <button
@@ -293,7 +293,7 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
                   await refreshAll()
                 }).catch(reportError)
               }}
-              className="ag-toolbar-action"
+              className="md-button md-danger"
             >
               {locale === 'zh_CN' ? '清空' : 'Clear'}
             </button>
@@ -302,16 +302,16 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
 
         {chainStatus && (
           <div
-            className={`px-3 py-1.5 rounded-lg dark:bg-ag-hover text-[11.5px] flex items-center gap-1.5 ${
+            className={`px-3 py-1.5 rounded-lg dark:bg-ag-hover text-xs flex items-center gap-1.5 ${
               chainStatus.valid
                 ? 'bg-ag-success/10 text-ag-success'
                 : 'bg-ag-danger/15 text-ag-danger'
             }`}
           >
             {chainStatus.valid ? (
-              <ShieldCheck className="w-3.5 h-3.5" />
+              <ShieldCheck className="size-[18px]" />
             ) : (
-              <ShieldAlert className="w-3.5 h-3.5" />
+              <ShieldAlert className="size-[18px]" />
             )}
             <span>
               {chainStatus.valid

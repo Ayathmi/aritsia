@@ -1,0 +1,94 @@
+.ag-nav {
+  width: 256px;
+  padding: 12px;
+}
+
+.ag-drawer .ag-nav {
+  width: min(90vw, 336px);
+}
+
+.ag-nav-projects {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Settings destinations and chat navigation share one drawer item. */
+.ag-nav-item,
+.ag-nav-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  border-radius: var(--md-shape-full);
+  font-size: 14px;
+  color: var(--md-on-surface-variant);
+  transition: color var(--md-motion), background-color var(--md-motion);
+}
+
+.ag-nav-item {
+  gap: 14px;
+  padding: 8px 16px;
+  text-align: start;
+  font-weight: 500;
+}
+
+.ag-nav-item > svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.ag-nav-row {
+  min-height: 40px;
+  gap: 2px;
+  padding-inline: 4px;
+}
+
+.ag-session-row {
+  padding-inline-start: 16px;
+  gap: 6px;
+}
+
+.ag-session-row:has(input) {
+  padding-inline: 3px;
+}
+
+@media (hover: hover) {
+  :is(.ag-nav-item, .ag-nav-row):hover {
+    color: var(--md-on-surface);
+    background-color: rgb(var(--ag-hover-rgb));
+  }
+}
+
+:is(.ag-nav-item, .ag-nav-row):active {
+  background-color: rgb(var(--ag-active-rgb));
+}
+
+.ag-nav-item[aria-current='page'],
+.ag-session-row:has(> [aria-current='page']) {
+  background-color: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  font-weight: 500;
+}
+
+.ag-nav button:focus-visible,
+.ag-nav-item:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .ag-nav-item,
+  .ag-nav-row {
+    min-height: 48px;
+  }
+}
+
+@media (max-height: 440px) {
+  .ag-nav {
+    padding-block: 4px;
+    overflow-y: auto;
+  }
+  .ag-nav-projects { flex: none; overflow-y: visible; }
+}

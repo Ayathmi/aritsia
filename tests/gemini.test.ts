@@ -48,6 +48,19 @@ it('preserves the OpenAI compatibility URL for legacy chat and uses native Googl
   expect(resolveEffectiveImageConfig(settings, google.id).baseUrl).toBe(OFFICIAL_GEMINI_BASE_URL)
 })
 
+it.each([
+  ['', '/v1beta'], ['/', '/v1beta'], ['/v1beta/', '/v1beta'], ['/v1', '/v1'], ['/relay/v1beta', '/relay/v1beta']
+])('adds a native version only to a bare Gemini origin (path "%s")', (path, expected) => {
+  const settings = createDefaultSettings('/test')
+  const origin = 'https://relay.example:8443'
+  const provider = { ...google, useCustomBaseUrl: true, customBaseUrl: origin + path }
+  settings.providers = [provider]
+  expect(resolveEffectiveImageConfig(settings).baseUrl).toBe(origin + expected)
+  expect(resolveEffectiveTextConfig(settings).baseUrl).toBe(origin + expected)
+  provider.textApiType = 'chat_completions'
+  expect(resolveEffectiveTextConfig(settings).baseUrl).toBe(origin + path.replace(/\/$/, ''))
+})
+
 it('uses generateContent and ignores thought summaries for short answers and context compaction', async () => {
   const model = 'gemini-2.5-pro'
   const send = vi.fn(async () => ({
@@ -155,6 +168,14 @@ describe.each<Host>(['desktop', 'android'])('native Gemini on %s', (host) => {
     expect(image(settings, local.id)).toEqual({ apiType: 'images', baseUrl: local.customBaseUrl, apiKey: '' })
     await expect(list(local)).rejects.toThrow('API key is empty')
     expect(requests).toHaveLength(1)
+  })
+
+  it('discovers Gemini models at the same versioned root used for generation', async () => {
+    const relay = { ...google, useCustomBaseUrl: true, customBaseUrl: 'https://creative.tokenfree.dev/' }
+    const requests = mockHttp(host, () => ({ models: [{ name: 'models/gemini-3-pro-image' }] }))
+    const list = host === 'desktop' ? fetchOpenAIModels : fetchModelsNative
+    expect((await list(relay, OFFICIAL_GEMINI_BASE_URL)).all).toEqual(['gemini-3-pro-image'])
+    expect(requests.map((request) => request.url)).toEqual(['https://creative.tokenfree.dev/v1beta/models'])
   })
 
   it('paginates model discovery and omits non-generative endpoints', async () => {

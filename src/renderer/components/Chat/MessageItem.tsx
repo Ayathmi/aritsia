@@ -61,7 +61,7 @@ const FlatReasoningBlock: React.FC<{
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="app-no-drag inline-flex min-h-9 items-center gap-1.5 text-xs text-ag-secondary hover:text-ag-text select-none"
+        className="app-no-drag ag-toolbar-action select-none"
       >
         {expanded ? (
           <ChevronDown className="w-3.5 h-3.5 shrink-0" />
@@ -117,7 +117,7 @@ const ToolCallInspectorRow: React.FC<{
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="app-no-drag flex min-h-9 w-full items-center gap-2 text-left text-ag-secondary hover:text-ag-text"
+        className="app-no-drag ag-menu-item"
       >
         <Chevron className="size-3.5 shrink-0" aria-hidden />
         <status.icon className={`size-3.5 shrink-0 ${status.style}`} aria-hidden />
@@ -169,7 +169,7 @@ const ToolCallInspectorRow: React.FC<{
                   key={imgPath}
                   type="button"
                   onClick={() => onOpenImageLightbox(imgPath)}
-                  className="app-no-drag overflow-hidden rounded-md bg-checkerboard"
+                  className="app-no-drag overflow-hidden rounded-xl bg-checkerboard"
                 >
                   <img
                     src={window.aritsia.toFileUrl(imgPath)}
@@ -212,8 +212,8 @@ const AskQuestionCard: React.FC<{
   )
   if (ask.status !== 'pending') {
     return (
-      <details className="min-w-0 text-[13px] text-ag-secondary [overflow-wrap:anywhere]">
-        <summary className="cursor-pointer py-2">
+      <details className="min-w-0 text-sm text-ag-secondary [overflow-wrap:anywhere]">
+        <summary className="cursor-pointer rounded-xl p-2 hover:bg-ag-hover">
           {ask.status === 'skipped' ? t(locale, 'askCardSkipped') : (
             <>
               {t(locale, 'askCardAnswered')} · <span className="whitespace-pre-wrap text-ag-text">{ask.answer}</span>
@@ -227,11 +227,11 @@ const AskQuestionCard: React.FC<{
 
   const custom = selected === 'custom'
   const answer = (custom ? customText : ask.options[selected]).trim()
-  const secondaryAction = 'app-no-drag min-h-10 px-3 py-1.5 text-ag-secondary hover:text-ag-text disabled:opacity-50'
-  const primaryAction = 'ag-primary-button min-h-10 rounded-lg px-4 py-1.5 font-medium disabled:opacity-50'
+  const secondaryAction = 'app-no-drag md-button'
+  const primaryAction = 'app-no-drag md-button md-filled'
 
   return (
-    <section className="min-w-0 space-y-2 border-l-2 border-ag-accent pl-3 text-[13px] text-ag-text [overflow-wrap:anywhere] sm:pl-4">
+    <section className="min-w-0 space-y-3 rounded-2xl bg-ag-surface p-4 text-sm text-ag-text [overflow-wrap:anywhere] sm:p-5">
       {ask.kind === 'confirmation' ? (
         <>
           {question}
@@ -253,13 +253,13 @@ const AskQuestionCard: React.FC<{
           <div id={groupId}>{question}</div>
           <fieldset className="min-w-0" aria-labelledby={groupId} disabled={submitting}>
             {ask.options.map((option, index) => (
-              <label key={index} className="flex min-h-10 cursor-pointer items-center gap-2.5 py-1.5">
+              <label key={index} className="flex min-h-11 cursor-pointer items-center gap-3 py-2">
                 <input
                   type="radio"
                   name={groupId}
                   checked={selected === index}
                   onChange={() => setSelected(index)}
-                  className="size-4 shrink-0 accent-ag-accent"
+                  className="shrink-0"
                 />
                 <span className={`min-w-0 whitespace-pre-wrap ${selected === index ? 'font-medium' : 'text-ag-secondary'}`}>{option}</span>
               </label>
@@ -272,7 +272,7 @@ const AskQuestionCard: React.FC<{
                   name={groupId}
                   checked={custom}
                   onChange={() => setSelected('custom')}
-                  className="mt-3 size-4 shrink-0 accent-ag-accent"
+                  className="mt-3 shrink-0"
                 />
               )}
               <textarea
@@ -288,7 +288,7 @@ const AskQuestionCard: React.FC<{
                 }}
                 aria-label={t(locale, 'askCustomPlaceholder')}
                 placeholder={t(locale, 'askCustomPlaceholder')}
-                className="min-w-0 flex-1 resize-y rounded-md bg-ag-surface px-3 py-2 leading-relaxed placeholder:text-ag-muted focus:outline-ag-accent"
+                className="md-field min-w-0 flex-1 resize-y"
               />
             </div>
           </fieldset>
@@ -318,7 +318,7 @@ const CompactionCheckpointCard: React.FC<{
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="app-no-drag flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2.5 text-left text-xs text-ag-secondary hover:text-ag-text"
+        className="app-no-drag ag-menu-item flex-wrap justify-between"
       >
         <span className="flex items-center gap-2 min-w-0">
           {expanded ? (
@@ -366,7 +366,7 @@ const InlineGeneratedImages: React.FC<{
         aria-label={toggleLabel}
         title={toggleLabel}
         onClick={() => setExpanded((value) => !value)}
-        className="app-no-drag flex min-h-10 w-full items-center gap-2 text-left text-xs text-ag-secondary hover:text-ag-text"
+        className="app-no-drag ag-menu-item"
       >
         {expanded ? (
           <ChevronDown className="size-3.5 shrink-0" aria-hidden />
@@ -388,7 +388,7 @@ const InlineGeneratedImages: React.FC<{
                 <button
                   type="button"
                   onClick={() => onOpenImageLightbox(img.path)}
-                  className="app-no-drag overflow-hidden rounded-lg bg-checkerboard"
+                  className="app-no-drag overflow-hidden rounded-xl bg-checkerboard"
                 >
                   <img
                     src={source}
@@ -572,9 +572,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                           onOpenImageLightbox(att.selection?.extractedPath || att.path)
                         }
                       }}
-                      className="app-no-drag flex min-w-0 items-center gap-2 py-1 text-left hover:text-ag-accent"
+                      className="app-no-drag ag-menu-item min-w-0"
                     >
-                      <div className="w-9 h-9 rounded-md bg-checkerboard overflow-hidden flex items-center justify-center shrink-0">
+                      <div className="size-10 rounded-lg bg-checkerboard overflow-hidden flex items-center justify-center shrink-0">
                         {imgSrc ? (
                           <img
                             src={imgSrc}
@@ -705,7 +705,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
       )}
 
       {item.partialImagePath && (
-        <div className="relative inline-flex max-w-full overflow-hidden rounded-lg bg-checkerboard">
+        <div className="relative inline-flex max-w-full overflow-hidden rounded-xl bg-checkerboard">
           <img
             src={window.aritsia.toFileUrl(item.partialImagePath)}
             alt="Partial streaming preview"

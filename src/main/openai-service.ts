@@ -41,6 +41,7 @@ import {
 import {
   buildOfficeAttachmentContextText,
   estimateTimelineTokens,
+  HttpRequestError,
   isLocalOnlyAttachment,
   pruneHistoryForPrompt,
   resolveEffectiveImageConfig,
@@ -333,7 +334,7 @@ export async function fetchOpenAIModels(
 
   const ids = await listRemoteModels(baseUrl, key, fallbackBaseUrl, async (url, headers) => {
     const res = await fetch(url, { method: 'GET', headers })
-    if (!res.ok) throw new Error(await parseErrorResponse(res))
+    if (!res.ok) throw new HttpRequestError(res.status, await parseErrorResponse(res))
     return res.json()
   })
   return { all: ids }
@@ -658,7 +659,7 @@ function saveBase64Image(
 
 async function downloadImageToFile(url: string, destDir: string, signal?: AbortSignal): Promise<string> {
   const res = await fetch(url, { signal })
-  if (!res.ok) throw new Error(`Failed to download generated image: HTTP ${res.status}`)
+  if (!res.ok) throw new HttpRequestError(res.status, `Failed to download generated image: HTTP ${res.status}`)
   const arr = await res.arrayBuffer()
   fs.mkdirSync(destDir, { recursive: true })
   const filePath = path.join(
@@ -899,7 +900,7 @@ async function executeImagesApiGeneration(
   }
 
   if (!res.ok) {
-    throw new Error(await parseErrorResponse(res))
+    throw new HttpRequestError(res.status, await parseErrorResponse(res))
   }
 
   const contentType = (res.headers.get('content-type') || '').toLowerCase()
@@ -1016,7 +1017,7 @@ async function executeResponsesImageGeneration(
   })
 
   if (!res.ok) {
-    throw new Error(await parseErrorResponse(res))
+    throw new HttpRequestError(res.status, await parseErrorResponse(res))
   }
   if (!res.body) {
     throw new Error('Empty Responses API stream body')
@@ -1148,7 +1149,7 @@ async function executeGeminiImageGeneration(
   const out: GeneratedImageItem[] = []
   while (out.length < targetCount) {
     const res = await fetch(endpoint, { method: 'POST', headers, body, signal })
-    if (!res.ok) throw new Error(await parseErrorResponse(res))
+    if (!res.ok) throw new HttpRequestError(res.status, await parseErrorResponse(res))
     const json = (await res.json()) as Record<string, unknown>
     const batch = await extractImagesFromGenericResponse(json, generatedDir, signal)
     if (batch.length === 0) {
@@ -1216,7 +1217,7 @@ async function executeVolcengineImageGeneration(
     })
 
     if (!res.ok) {
-      throw new Error(await parseErrorResponse(res))
+      throw new HttpRequestError(res.status, await parseErrorResponse(res))
     }
 
     const json = (await res.json()) as Record<string, unknown>
@@ -1302,7 +1303,7 @@ async function executeBailianImageGeneration(
   })
 
   if (!res.ok) {
-    throw new Error(await parseErrorResponse(res))
+    throw new HttpRequestError(res.status, await parseErrorResponse(res))
   }
 
   let json = (await res.json()) as Record<string, unknown>
@@ -1322,7 +1323,7 @@ async function executeBailianImageGeneration(
         signal
       })
       if (!pollRes.ok) {
-        throw new Error(await parseErrorResponse(pollRes))
+        throw new HttpRequestError(pollRes.status, await parseErrorResponse(pollRes))
       }
       json = (await pollRes.json()) as Record<string, unknown>
       const outStatus = String((json.output as Record<string, unknown> | undefined)?.task_status || '').toUpperCase()
@@ -1409,7 +1410,7 @@ async function executeScnetImageGeneration(
   }
 
   if (!res.ok) {
-    throw new Error(await parseErrorResponse(res))
+    throw new HttpRequestError(res.status, await parseErrorResponse(res))
   }
 
   const json = (await res.json()) as Record<string, unknown>

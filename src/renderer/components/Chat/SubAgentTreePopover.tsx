@@ -1,3 +1,4 @@
+import { MenuIndicator } from '../ui/MenuSelect'
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, ChevronRight, GitBranch, MessageSquare, Square, X } from 'lucide-react'
@@ -69,7 +70,7 @@ function AndroidAgentDialog({ label, onClose, children }: {
         paddingLeft: 'calc(var(--aritsia-inset-left) + 12px)'
       }}
     >
-      <div className="ag-popover ag-menu-frame max-h-[min(100%,32rem)] w-full max-w-[356px] overflow-hidden">
+      <div className="md-dialog ag-menu-frame max-h-[min(100%,32rem)] w-full max-w-[356px] overflow-hidden">
         {children}
       </div>
     </dialog>,
@@ -122,7 +123,7 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
         <React.Fragment key={sub.id}>
           <div
             style={{ paddingInlineStart: `min(${depth * 14 + 4}px, 20%)` }}
-            className={`flex items-center rounded-lg ${selected ? 'bg-ag-active' : 'hover:bg-ag-hover'}`}
+            className="flex items-center gap-1"
           >
             {childrenMap.has(sub.id) ? (
               <button
@@ -130,12 +131,12 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
                 aria-expanded={isExpanded}
                 aria-label={sub.title}
                 onClick={() => setExpandedNodes((prev) => ({ ...prev, [sub.id]: !prev[sub.id] }))}
-                className="ag-menu-tool size-7 shrink-0 [@media(pointer:coarse)]:size-11"
+                className="md-icon-button md-compact"
               >
                 {isExpanded ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
               </button>
             ) : (
-              <span className="flex w-7 shrink-0 justify-center [@media(pointer:coarse)]:w-11">
+              <span className="flex w-8 shrink-0 justify-center [@media(pointer:coarse)]:w-9">
                 <span className="h-px w-2 bg-ag-borderStrong" />
               </span>
             )}
@@ -143,13 +144,14 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
               type="button"
               aria-current={selected}
               onClick={() => select(sub.id)}
-              className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 pe-2 text-start [overflow-wrap:anywhere] focus-visible:outline-ag-accent focus-visible:-outline-offset-2"
+              data-selected={selected || undefined}
+              className="ag-menu-item min-w-0 flex-1"
             >
               <span className={`size-2 shrink-0 rounded-full ${dot}`} />
               <span className="min-w-0 flex-1">
-                <span className="line-clamp-2 font-medium text-ag-text [@media(pointer:coarse)]:text-sm">{sub.title}</span>
-                <span className="block text-xs leading-snug text-ag-secondary">{mode} · {status}</span>
-                {sub.role && <span className="block truncate text-xs text-ag-muted" title={sub.role}>{sub.role}</span>}
+                <span className="line-clamp-2 font-medium">{sub.title}</span>
+                <span className="ag-menu-detail">{mode} · {status}</span>
+                {sub.role && <span className="ag-menu-detail truncate" title={sub.role}>{sub.role}</span>}
               </span>
               {selected && <Check className="size-4 shrink-0 text-ag-accent" />}
             </button>
@@ -159,7 +161,7 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
                 onClick={() => void stopSubAgent(session.id, sub.id)}
                 title={t(locale, 'subAgentStopBtn')}
                 aria-label={`${t(locale, 'subAgentStopBtn')} ${sub.title}`}
-                className="ag-menu-tool size-8 shrink-0 [@media(pointer:coarse)]:size-11"
+                className="md-icon-button md-compact md-danger"
               >
                 <Square className="size-3 fill-current text-ag-danger" />
               </button>
@@ -175,7 +177,7 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
       <div className="ag-menu-heading shrink-0">
         <span>{title} <span className="ms-1 tabular-nums">{subAgents.length}</span></span>
         {isAndroid && (
-          <button type="button" className="ag-menu-tool size-11" aria-label={t(locale, 'close')} onClick={close}>
+          <button type="button" className="md-icon-button" aria-label={t(locale, 'close')} onClick={close}>
             <X className="size-4" />
           </button>
         )}
@@ -188,10 +190,10 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
           data-selected={!activeSubAgentId || undefined}
           className="ag-menu-item"
         >
-          <MessageSquare className="size-4 shrink-0 text-ag-secondary" />
+          <MessageSquare className="size-4 shrink-0" />
           <span className="min-w-0 flex-1">
-            <span className="block font-medium text-ag-text">{t(locale, 'subAgentRootLabel')}</span>
-            <span className="block truncate text-xs text-ag-secondary">{session.title}</span>
+            <span className="block font-medium">{t(locale, 'subAgentRootLabel')}</span>
+            <span className="ag-menu-detail truncate">{session.title}</span>
           </span>
           {!activeSubAgentId && <Check className="size-4 shrink-0 text-ag-accent" />}
         </button>
@@ -208,7 +210,7 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
         ref={triggerRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="ag-toolbar-action shrink-0"
+        className="ag-toolbar-action ag-select shrink-0"
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-pressed={Boolean(activeSubAgentId)}
@@ -220,7 +222,7 @@ export const SubAgentTreePopover: React.FC<SubAgentTreePopoverProps> = ({
         {subAgents.some((sub) => sub.status === 'running') && (
           <span className="size-1.5 animate-pulse rounded-full bg-ag-accent" />
         )}
-        <ChevronDown className="hidden size-3 opacity-70 sm:block" />
+        <MenuIndicator className="hidden sm:block" />
       </button>
       {open && (isAndroid ? (
         <AndroidAgentDialog label={title} onClose={close}>{content}</AndroidAgentDialog>

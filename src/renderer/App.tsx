@@ -401,7 +401,7 @@ export const App: React.FC = () => {
       )}
 
       {toastMessage && (
-        <div role="status" className="fixed bottom-[calc(1.5rem+var(--aritsia-inset-bottom))] right-4 z-[60] px-3.5 py-2 rounded-lg bg-ag-elevated border border-ag-border shadow-panel animate-ag-fade-up max-w-[min(420px,calc(100vw-2rem))] text-[13px] text-ag-text [overflow-wrap:anywhere]">
+        <div role="status" className="md-snackbar animate-ag-fade-up">
           {toastMessage}
         </div>
       )}

@@ -40,6 +40,7 @@ import { compileWorkflowToPrompt } from '@shared/workflow-engine'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
+import { ChatDialog } from './ChatDialog'
 import { PsdLayerPopover } from './PsdLayerPopover'
 import { GifFrameModal } from './GifFrameModal'
 import { BatchArtModal } from './BatchArtModal'
@@ -132,6 +133,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const attachTrigger = useRef<HTMLButtonElement>(null)
   const [attachMenuOpen, setAttachMenuOpen] = useState(false)
   const [wsFilePickerOpen, setWsFilePickerOpen] = useState(false)
+  const psdTrigger = useRef<HTMLElement | null>(null)
   const [hoveredPsdId, setHoveredPsdId] = useState<string | null>(null)
   const [extractingPsdId, setExtractingPsdId] = useState<string | null>(null)
   const [gifModalAttachment, setGifModalAttachment] = useState<AttachmentItem | null>(null)
@@ -256,7 +258,9 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   }
 
-  const openPsdHover = (id: string) => {
+  const openPsdHover = (id: string, anchor: HTMLElement) => {
+    if (extractingPsdId && extractingPsdId !== id) return
+    psdTrigger.current = anchor
     if (hoverCloseTimer.current) clearTimeout(hoverCloseTimer.current)
     setHoveredPsdId(id)
   }
@@ -374,7 +378,7 @@ export const Composer: React.FC<ComposerProps> = ({
             <button
               type="button"
               onClick={() => void stopSubAgent(session.id, activeSubAgent.id)}
-              className="size-9 rounded-full bg-ag-danger/15 hover:bg-ag-danger/25 text-ag-danger flex items-center justify-center shrink-0"
+              className="md-icon-button md-danger"
               title={t(locale, 'subAgentStopBtn')}
             >
               <Square className="w-3 h-3 fill-current" />
@@ -410,7 +414,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   }}
                   placeholder={locale === 'zh_CN' ? '随机' : 'Random'}
                   aria-label={locale === 'zh_CN' ? '随机种子' : 'Random seed'}
-                  className="w-28 min-w-0 px-2.5 py-1 rounded-md bg-ag-bg border border-ag-border text-[12px] text-ag-text placeholder:text-ag-muted focus:outline-none focus:border-ag-accent/50"
+                  className="md-field w-28 min-w-0"
                 />
               </div>
             </div>
@@ -420,7 +424,7 @@ export const Composer: React.FC<ComposerProps> = ({
           >
             <div className="ag-attachment-list min-h-0 overflow-y-auto overscroll-contain">
               {dragOver && (
-                <div className="px-4 py-2 text-[12px] text-white/90 border-b border-ag-border flex items-center gap-2">
+                <div className="px-4 py-2 text-sm text-ag-accent flex items-center gap-2">
                   <Upload className="w-3.5 h-3.5" />
                   <span>{t(locale, 'dropFilesHint')}</span>
                 </div>
@@ -452,11 +456,11 @@ export const Composer: React.FC<ComposerProps> = ({
                     return (
                       <div
                         key={att.id}
-                        onMouseEnter={() => !isAndroid && isPsd && openPsdHover(att.id)}
+                        onMouseEnter={(event) => !isAndroid && isPsd && openPsdHover(att.id, event.currentTarget)}
                         onMouseLeave={() => !isAndroid && isPsd && scheduleClosePsdHover(att.id)}
-                        className="group flex items-center gap-2.5 pl-2 pr-2.5 py-1.5 rounded-md hover:bg-ag-hover max-w-[min(300px,84vw)] transition"
+                        className="group flex items-center gap-2.5 p-2 rounded-xl bg-ag-elevated max-w-[min(300px,100%)] min-w-0"
                       >
-                        <div className="w-10 h-10 rounded bg-checkerboard overflow-hidden flex items-center justify-center shrink-0">
+                        <div className="size-11 rounded-lg bg-checkerboard overflow-hidden flex items-center justify-center shrink-0">
                           {previewSrc ? (
                             <img
                               src={previewSrc}
@@ -464,31 +468,23 @@ export const Composer: React.FC<ComposerProps> = ({
                               className="w-full h-full object-contain"
                             />
                           ) : isOffice ? (
-                            <OfficeIcon className="w-5 h-5 text-sky-400" />
+                            <OfficeIcon className="size-5 text-ag-accent" />
                           ) : (
                             <Layers className="w-4 h-4 text-ag-secondary" />
                           )}
                         </div>
 
                         <div className="min-w-0 flex-1">
-                          <div className="text-[12px] text-white font-medium truncate" title={att.name}>
+                          <div className="text-[13px] text-ag-text font-medium truncate" title={att.name}>
                             {att.name}
                           </div>
-                          <div className="flex items-center flex-wrap gap-1 mt-0.5">
+                          <div className="flex items-center flex-wrap gap-x-2 gap-y-1 mt-0.5 text-[11px] text-ag-muted">
                             {isOffice && att.officeInfo && (
                               <>
-                                <span
-                                  className={`px-1 py-0.2 rounded text-[9.5px] font-semibold uppercase ${
-                                    att.officeInfo.category === 'excel'
-                                      ? 'bg-emerald-500/15 text-emerald-300'
-                                      : att.officeInfo.category === 'powerpoint'
-                                        ? 'bg-orange-500/15 text-orange-300'
-                                        : 'bg-sky-500/15 text-sky-300'
-                                  }`}
-                                >
+                                <span className="font-medium uppercase text-ag-accent">
                                   {att.officeInfo.format}
                                 </span>
-                                <span className="text-[10px] text-ag-muted">
+                                <span>
                                   {att.officeInfo.category === 'excel'
                                     ? t(locale, 'officeUnitSheets', { count: att.officeInfo.pageCount })
                                     : att.officeInfo.category === 'powerpoint'
@@ -498,32 +494,32 @@ export const Composer: React.FC<ComposerProps> = ({
                               </>
                             )}
                             {att.width && att.height && (
-                              <span className="text-[10px] text-ag-muted">
+                              <span>
                                 {att.width}×{att.height}
                               </span>
                             )}
                             {att.is8BitPng && (
-                              <span className="px-1 py-0.2 rounded bg-amber-400/15 text-amber-300 text-[9.5px]">
+                              <span className="text-ag-warn">
                                 {t(locale, 'badge8BitPng')}
                               </span>
                             )}
                             {att.hasAlpha && !att.is8BitPng && (
-                              <span className="px-1 py-0.2 rounded bg-emerald-400/15 text-emerald-300 text-[9.5px]">
+                              <span className="text-ag-success">
                                 {t(locale, 'badgeAlpha')}
                               </span>
                             )}
                             {isAnimatedGif && (
-                              <span className="px-1 py-0.2 rounded bg-purple-400/15 text-purple-300 text-[9.5px]">
+                              <span className="text-ag-secondary">
                                 {t(locale, 'badgeAnimatedGif', { count: att.frameCount || 1 })}
                               </span>
                             )}
                             {att.kind === 'psd_layer' && (
-                              <span className="px-1 py-0.2 rounded bg-white/10 text-ag-text text-[9.5px]">
+                              <span className="text-ag-secondary">
                                 {att.psdApplyStyles ? 'PSD·FX' : 'PSD·Raw'}
                               </span>
                             )}
                             {(att.selection || att.selectionMaskDataUrl) && (
-                              <span className="px-1 py-0.2 rounded bg-ag-accent/20 text-ag-accent text-[9.5px]">
+                              <span className="text-ag-accent">
                                 {att.selection?.submissionMode === 'inpaint_mask'
                                   ? t(locale, 'selectionInpaintBadge')
                                   : t(locale, 'selectionReadyBadge')}
@@ -531,16 +527,17 @@ export const Composer: React.FC<ComposerProps> = ({
                             )}
                           </div>
 
-                          <div className="flex items-center gap-1.5 mt-1">
+                          <div className="flex flex-wrap items-center gap-1 mt-1">
                             {isPsd && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setHoveredPsdId((curr) =>
-                                    curr === att.id && extractingPsdId !== att.id ? null : att.id
-                                  )
-                                }
-                                className="text-[10.5px] text-ag-accent hover:underline flex items-center gap-0.5"
+                                aria-expanded={hoveredPsdId === att.id}
+                                aria-haspopup="dialog"
+                                onClick={(event) => {
+                                  if (hoveredPsdId !== att.id) openPsdHover(att.id, event.currentTarget)
+                                  else if (!extractingPsdId) setHoveredPsdId(null)
+                                }}
+                                className="ag-toolbar-action"
                               >
                                 <Layers className="w-3 h-3" />
                                 <span>{t(locale, 'psdHoverHint')}</span>
@@ -550,7 +547,7 @@ export const Composer: React.FC<ComposerProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setOfficeAttachment(att)}
-                                className="text-[10.5px] text-ag-accent hover:underline flex items-center gap-0.5 whitespace-nowrap"
+                                className="ag-toolbar-action"
                               >
                                 <OfficeIcon className="w-3 h-3" />
                                 <span>{t(locale, 'officePreviewEditBtn')}</span>
@@ -560,7 +557,7 @@ export const Composer: React.FC<ComposerProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setGifModalAttachment(att)}
-                                className="text-[10.5px] text-purple-300 hover:underline flex items-center gap-0.5"
+                                className="ag-toolbar-action"
                               >
                                 <Film className="w-3 h-3" />
                                 <span>{t(locale, 'gifDisassembleBtn')}</span>
@@ -570,7 +567,7 @@ export const Composer: React.FC<ComposerProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setSelectionAttachment(att)}
-                                className="text-[10.5px] text-ag-secondary hover:text-white flex items-center gap-0.5"
+                                className="ag-toolbar-action"
                               >
                                 <Crop className="w-3 h-3" />
                                 <span>{t(locale, 'editSelectionBtn')}</span>
@@ -583,35 +580,22 @@ export const Composer: React.FC<ComposerProps> = ({
                           type="button"
                           disabled={extractingPsdId === att.id}
                           onClick={() => removeAttachment(att.id)}
-                          className="self-start p-0.5 rounded text-ag-muted hover:text-white hover:bg-white/10 disabled:opacity-30"
+                          aria-label={(locale === 'zh_CN' ? '移除附件 ' : 'Remove attachment ') + att.name}
+                          className="md-icon-button md-compact self-start"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
 
                         {isPsd && hoveredPsdId === att.id && (
-                          <div
-                            onMouseEnter={() => openPsdHover(att.id)}
-                            onMouseLeave={() => scheduleClosePsdHover(att.id)}
-                            className={isAndroid
-                              ? 'fixed inset-0 z-50 flex items-center justify-center bg-black/50'
-                              : 'absolute bottom-full left-0 z-50 pb-2'}
-                            onClick={() => !extractingPsdId && setHoveredPsdId(null)}
-                          >
-                            <PsdLayerPopover
-                              attachment={att}
-                              workspaceId={workspaceId}
-                              sessionId={session?.id || 'draft'}
-                              onExtractingChange={(busy) =>
-                                setExtractingPsdId(busy ? att.id : null)
-                              }
-                              onExtracted={(extractedLayers) => {
-                                addAttachments(extractedLayers)
-                              }}
-                              onClose={() => {
-                                if (extractingPsdId !== att.id) setHoveredPsdId(null)
-                              }}
-                            />
-                          </div>
+                          <PsdLayerPopover
+                            anchorRef={isAndroid ? undefined : psdTrigger}
+                            attachment={att}
+                            workspaceId={workspaceId}
+                            sessionId={session?.id || 'draft'}
+                            onExtractingChange={(busy) => setExtractingPsdId(busy ? att.id : null)}
+                            onExtracted={addAttachments}
+                            onClose={() => setHoveredPsdId(null)}
+                          />
                         )}
                       </div>
                     )
@@ -634,7 +618,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   aria-haspopup="menu"
                   onClick={() => setAttachMenuOpen((v) => !v)}
                   aria-expanded={attachMenuOpen}
-                  className="ag-attach ag-toolbar-action"
+                  className="ag-attach md-icon-button"
                   title={t(locale, 'attachFile')}
                 >
                   <Plus className="w-4 h-4" />
@@ -702,7 +686,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       void abortSessionTasks(session.id)
                     }
                   }}
-                  className="ag-stop size-9 rounded-full bg-ag-danger/15 text-ag-danger hover:bg-ag-danger/25 flex items-center justify-center"
+                  className="ag-stop md-icon-button md-danger"
                   title={t(locale, 'stopBtn')}
                 >
                   <Square className="w-3 h-3 fill-current" />
@@ -715,7 +699,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   disabled={!composerPrompt.trim() && composerAttachments.length === 0}
                   aria-label={t(locale, composerMode === 'image' ? 'generateBtn' : 'sendBtn')}
                   title={t(locale, composerMode === 'image' ? 'generateBtn' : 'sendBtn')}
-                  className="ag-primary-button size-9 rounded-full disabled:opacity-40 flex items-center justify-center transition shrink-0"
+                  className="ag-primary-button md-icon-button md-filled"
                 >
                   <ArrowUp className="w-4 h-4 stroke-[2.2]" />
                 </button>
@@ -723,7 +707,7 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
           </div>
           <div className="ag-composer-tools flex items-center shrink-0">
-            <div className="ag-mode-buttons flex items-center">
+            <div role="group" aria-label={locale === 'zh_CN' ? '对话模式' : 'Conversation mode'} className="ag-mode-buttons md-segmented md-compact">
               <button
                 type="button"
                 aria-pressed={composerMode === 'text'}
@@ -745,7 +729,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 <span className="ag-mode-name">{t(locale, 'modeImage')}</span>
               </button>
             </div>
-            <div className="ag-model-picker min-w-0">
+            <div className="ag-model-picker min-w-0 max-w-[260px]">
               <ModelSelectorPopover
                 mode={composerMode}
                 providers={providers}
@@ -840,66 +824,59 @@ export const Composer: React.FC<ComposerProps> = ({
       )}
 
       {customSizeOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-[360px] max-h-[85dvh] overflow-y-auto rounded-xl bg-ag-elevated border border-ag-border shadow-panel p-5 animate-ag-fade-up">
-            <div className="flex items-center justify-between mb-4">
-              <h4 className="text-[15px] font-medium text-white">
-                {t(locale, 'customSizeTitle')}
-              </h4>
-              <button
-                type="button"
-                onClick={() => setCustomSizeOpen(false)}
-                className="p-1 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06]"
-              >
-                <X className="w-4 h-4" />
-              </button>
+        <ChatDialog
+          icon={Scaling}
+          title={t(locale, 'customSizeTitle')}
+          className="max-w-[360px]"
+          onClose={() => setCustomSizeOpen(false)}
+        >
+          <div className="grid grid-cols-2 gap-3 px-4 sm:px-6">
+            <div className="min-w-0">
+              <label className="block text-[12px] text-ag-secondary mb-1.5">
+                {t(locale, 'customWidthLabel')}
+              </label>
+              <NumberInput
+                ariaLabel={t(locale, 'customWidthLabel')}
+                min={256}
+                max={4096}
+                step={64}
+                value={customW}
+                onChange={(v) => setCustomW(v ?? 1024)}
+                className="w-full"
+              />
             </div>
-            <div className="grid grid-cols-2 gap-3 mb-5">
-              <div>
-                <label className="block text-[12px] text-ag-secondary mb-1.5">
-                  {t(locale, 'customWidthLabel')}
-                </label>
-                <NumberInput
-                  min={256}
-                  max={4096}
-                  step={64}
-                  value={customW}
-                  onChange={(v) => setCustomW(v ?? 1024)}
-                  className="w-full"
-                />
-              </div>
-              <div>
-                <label className="block text-[12px] text-ag-secondary mb-1.5">
-                  {t(locale, 'customHeightLabel')}
-                </label>
-                <NumberInput
-                  min={256}
-                  max={4096}
-                  step={64}
-                  value={customH}
-                  onChange={(v) => setCustomH(v ?? 1024)}
-                  className="w-full"
-                />
-              </div>
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setCustomSizeOpen(false)}
-                className="px-3.5 py-1.5 rounded-lg text-[12.5px] text-ag-secondary hover:text-white hover:bg-white/[0.06]"
-              >
-                {t(locale, 'cancel')}
-              </button>
-              <button
-                type="button"
-                onClick={applyCustomSize}
-                className="px-4 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[12.5px] hover:bg-white/90"
-              >
-                {t(locale, 'confirm')}
-              </button>
+            <div className="min-w-0">
+              <label className="block text-[12px] text-ag-secondary mb-1.5">
+                {t(locale, 'customHeightLabel')}
+              </label>
+              <NumberInput
+                ariaLabel={t(locale, 'customHeightLabel')}
+                min={256}
+                max={4096}
+                step={64}
+                value={customH}
+                onChange={(v) => setCustomH(v ?? 1024)}
+                className="w-full"
+              />
             </div>
           </div>
-        </div>
+          <div className="flex justify-end gap-2 p-4 sm:px-6 sm:pb-6">
+            <button
+              type="button"
+              onClick={() => setCustomSizeOpen(false)}
+              className="md-button"
+            >
+              {t(locale, 'cancel')}
+            </button>
+            <button
+              type="button"
+              onClick={applyCustomSize}
+              className="md-button md-filled"
+            >
+              {t(locale, 'confirm')}
+            </button>
+          </div>
+        </ChatDialog>
       )}
 
       {/* Sub-modals */}

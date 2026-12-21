@@ -51,14 +51,14 @@ export function Tool({ icon: Icon, label, shortcut, active, disabled, onClick, t
   return (
     <button
       type="button"
-      className="wf-tool"
+      className={text ? 'md-button md-compact' : 'md-icon-button md-compact'}
       aria-label={label}
       title={shortcut ? `${label} (${shortcut})` : label}
       aria-pressed={active}
       disabled={disabled}
       onClick={onClick}
     >
-      <Icon size={16} aria-hidden />
+      <Icon size={18} aria-hidden />
       {text && <span>{label}</span>}
     </button>
   )

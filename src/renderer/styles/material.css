@@ -1,0 +1,354 @@
+/* Material 3 roles shared by the desktop renderer and Android WebView.
+   Surface colors stay neutral in dark mode. Blue marks actions and selection. */
+:root {
+  --md-primary: rgb(var(--ag-action-rgb));
+  --md-on-primary: rgb(var(--ag-on-action-rgb));
+  --md-primary-container: #243f62;
+  --md-on-primary-container: #d8e8ff;
+  --md-on-surface: rgb(var(--ag-text-rgb));
+  --md-on-surface-variant: rgb(var(--ag-secondary-rgb));
+  --md-outline: #909090;
+  --md-outline-variant: #626262;
+  --md-surface-high: rgb(var(--ag-elevated-rgb));
+  --md-elevation-2: 0 2px 6px rgb(0 0 0 / 22%), 0 1px 2px rgb(0 0 0 / 28%);
+  --md-shape-small: 8px;
+  --md-shape-medium: 12px;
+  --md-shape-large: 16px;
+  --md-shape-extra-large: 28px;
+  --md-shape-full: 999px;
+  --md-motion: 160ms cubic-bezier(.2, 0, 0, 1);
+}
+
+html.light {
+  --md-primary-container: #d8e8ff;
+  --md-on-primary-container: #0d386e;
+  --md-outline: #717781;
+  --md-outline-variant: #b8bec9;
+  --md-elevation-2: 0 2px 6px rgb(25 35 50 / 14%), 0 1px 2px rgb(25 35 50 / 16%);
+}
+
+:where(button, summary, [role='button'], input, textarea):focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 2px;
+}
+
+/* State layers tint the existing surface, including emphasized actions. */
+:is(.md-button, .md-icon-button, .md-chip, .md-segmented > :where(button),
+    .ag-toolbar-action, .ag-message-action, .ag-menu-tool) {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--md-shape-full);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  transition: background-color var(--md-motion), color var(--md-motion), box-shadow var(--md-motion);
+}
+
+.md-button {
+  min-height: 40px;
+  color: var(--md-primary);
+  padding: 8px 12px;
+}
+
+:is(.md-button, .md-icon-button, .md-chip, .ag-toolbar-action, .md-segmented > :where(button)) > svg {
+  flex: none;
+}
+
+.md-icon-button, .ag-message-action {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  color: var(--md-on-surface-variant);
+}
+
+.ag-toolbar-action, .md-chip {
+  min-height: 32px;
+  padding: 5px 10px;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--md-on-surface-variant);
+}
+
+.md-chip {
+  padding-inline: 12px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--md-shape-small);
+}
+
+.md-button:is(.md-filled, .md-tonal, .md-outlined) { padding-inline: 20px; }
+.md-button.md-compact, .md-chip.md-compact {
+  min-height: 32px;
+  padding: 5px 12px;
+  gap: 6px;
+  font-size: 13px;
+}
+.md-icon-button.md-compact, .ag-message-action { width: 32px; height: 32px; }
+
+.md-segmented {
+  display: inline-flex;
+  vertical-align: middle;
+  max-width: 100%;
+  border-radius: var(--md-shape-full);
+}
+.md-segmented > button {
+  min-width: 0;
+  min-height: 40px;
+  gap: 6px;
+  padding: 6px 14px;
+  border: 1px solid var(--md-outline);
+  border-radius: 0;
+  color: var(--md-on-surface-variant);
+}
+.md-segmented > button:first-child {
+  border-start-start-radius: inherit;
+  border-end-start-radius: inherit;
+}
+.md-segmented > button:last-child {
+  border-start-end-radius: inherit;
+  border-end-end-radius: inherit;
+}
+.md-segmented > button + button { border-inline-start: none; }
+.md-segmented.md-compact > button {
+  min-height: 32px;
+  font-size: 13px;
+  padding: 5px 10px;
+}
+.md-segmented > button:focus-visible { outline-offset: -3px; }
+
+.md-outlined { border: 1px solid var(--md-outline); }
+.md-tonal,
+.ag-toolbar-action[aria-expanded='true'],
+:is(.md-chip, .md-icon-button, .md-button, .ag-toolbar-action, .ag-message-action, .md-segmented > :where(button)):is(
+  [aria-pressed='true'], [aria-selected='true'], [aria-haspopup][aria-expanded='true'], [data-selected='true']
+) {
+  color: var(--md-on-primary-container);
+  background-color: var(--md-primary-container);
+}
+.md-chip[aria-pressed='true'] { border-color: transparent; }
+.md-danger { color: rgb(var(--ag-danger-rgb)); }
+.md-filled {
+  color: var(--md-on-primary);
+  background-color: var(--md-primary);
+}
+.md-filled.md-danger {
+  color: rgb(var(--ag-bg-rgb));
+  background-color: rgb(var(--ag-danger-rgb));
+}
+
+@media (hover: hover) {
+  :is(.md-button, .md-icon-button, .md-chip, .md-segmented > :where(button),
+      .ag-toolbar-action, .ag-message-action, .ag-menu-tool):hover:enabled {
+    background-image: linear-gradient(color-mix(in srgb, currentColor 8%, transparent) 0 0);
+  }
+  .md-filled:hover:enabled { box-shadow: var(--md-elevation-2); }
+}
+
+:is(.md-button, .md-icon-button, .md-chip, .md-segmented > :where(button),
+    .ag-toolbar-action, .ag-message-action, .ag-menu-tool):active:enabled {
+  background-image: linear-gradient(color-mix(in srgb, currentColor 14%, transparent) 0 0);
+}
+
+:is(.md-button, .md-icon-button, .md-chip, .md-segmented > :where(button),
+    .ag-toolbar-action, .ag-message-action, .ag-menu-tool, .ag-slider, .ag-switch):disabled {
+  opacity: .42;
+  cursor: default;
+  box-shadow: none;
+}
+
+/* Text, number and select fields share an inset outline to avoid a layout
+   jump when moving focus between a field and its popup. */
+.md-field, .ag-number {
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--md-on-surface);
+  background-color: transparent;
+  border: 1px solid var(--md-outline);
+  border-radius: var(--md-shape-small);
+  transition: border-color var(--md-motion), box-shadow var(--md-motion);
+}
+:is(.md-field, .ag-number).md-compact { min-height: 32px; padding: 5px 10px; font-size: 13px; }
+:is(.md-field, .ag-number):hover { border-color: var(--md-on-surface); }
+:is(.md-field, .ag-number):is(:focus-within, [aria-expanded='true']) {
+  outline: none;
+  border-color: var(--md-primary);
+  box-shadow: inset 0 0 0 1px var(--md-primary);
+}
+:is(.md-field, .ag-number):is(:disabled, [aria-disabled='true']) {
+  opacity: .5;
+  pointer-events: none;
+}
+.md-field::placeholder { color: rgb(var(--ag-muted-rgb)); }
+.md-field[aria-invalid='true'] {
+  border-color: rgb(var(--ag-danger-rgb));
+  box-shadow: inset 0 0 0 1px rgb(var(--ag-danger-rgb));
+}
+.ag-number, .ag-number.md-compact {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.ag-number input {
+  min-width: 0;
+  flex: 1;
+  text-align: center;
+  background: transparent;
+  outline: none;
+}
+.ag-number .md-icon-button { width: 32px; height: 32px; }
+.ag-number.md-compact .md-icon-button { width: 24px; height: 24px; }
+.ag-number .md-icon-button:focus-visible { outline-offset: -2px; }
+
+.md-dialog {
+  border-radius: var(--md-shape-extra-large);
+  color: var(--md-on-surface);
+  background-color: var(--md-surface-high);
+  box-shadow: var(--ag-shadow-panel);
+}
+.md-snackbar {
+  position: fixed;
+  bottom: calc(24px + var(--aritsia-inset-bottom));
+  right: calc(16px + var(--aritsia-inset-right));
+  z-index: 310;
+  max-width: min(420px, 100vw - 32px - var(--aritsia-inset-left) - var(--aritsia-inset-right));
+  padding: 14px 16px;
+  border-radius: var(--md-shape-small);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  color: rgb(var(--ag-bg-rgb));
+  background: var(--md-on-surface);
+  box-shadow: var(--md-elevation-2);
+}
+
+/* The handle grows as the switch turns on. The button itself remains
+   stationary so a second tap hits the same control. */
+.ag-switch {
+  --track: 52px;
+  --handle: 16px;
+  --handle-on: 24px;
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  width: var(--track);
+  height: calc(var(--handle-on) + 8px);
+  background: rgb(var(--ag-hover-rgb));
+  border: 2px solid var(--md-outline);
+  border-radius: var(--md-shape-full);
+  transition: background-color var(--md-motion), border-color var(--md-motion);
+}
+.ag-switch.md-compact { --track: 42px; --handle: 12px; --handle-on: 18px; }
+.ag-switch-thumb {
+  width: var(--handle);
+  height: var(--handle);
+  border-radius: 50%;
+  margin-inline-start: calc((var(--handle-on) - var(--handle)) / 2 + 2px);
+  background: var(--md-outline);
+  transition: width var(--md-motion), height var(--md-motion), margin var(--md-motion),
+              background-color var(--md-motion), box-shadow var(--md-motion);
+}
+.ag-switch[aria-checked='true'] {
+  border-color: var(--md-primary);
+  background: var(--md-primary);
+}
+.ag-switch[aria-checked='true'] .ag-switch-thumb {
+  width: var(--handle-on);
+  height: var(--handle-on);
+  margin-inline-start: calc(var(--track) - var(--handle-on) - 6px);
+  background: var(--md-on-primary);
+}
+.ag-switch:enabled:is(:hover, :focus-visible) .ag-switch-thumb {
+  box-shadow: 0 0 0 7px rgb(var(--ag-accent-rgb) / .14);
+}
+.ag-switch:enabled:active .ag-switch-thumb { transform: scale(1.12); }
+
+.ag-slider {
+  appearance: none;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+  background: transparent;
+  border-radius: var(--md-shape-full);
+}
+.ag-slider::-webkit-slider-runnable-track {
+  height: 10px;
+  border-radius: var(--md-shape-full);
+  background: linear-gradient(to right,
+    var(--md-primary) calc(var(--slider-pct) - 6px),
+    transparent calc(var(--slider-pct) - 6px) calc(var(--slider-pct) + 6px),
+    var(--md-primary-container) calc(var(--slider-pct) + 6px));
+}
+.ag-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 4px;
+  height: 26px;
+  margin-top: -8px;
+  border-radius: var(--md-shape-full);
+  background: var(--md-primary);
+  transition: transform var(--md-motion);
+}
+.ag-slider:enabled:active::-webkit-slider-thumb { transform: scaleX(.6); }
+
+@media (forced-colors: none) {
+  input:is([type='checkbox'], [type='radio']) {
+    appearance: none;
+    display: inline-grid;
+    place-items: center;
+    vertical-align: middle;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    border: 2px solid var(--md-on-surface-variant);
+    border-radius: 3px;
+    cursor: pointer;
+    transition: background-color var(--md-motion), border-color var(--md-motion), box-shadow var(--md-motion);
+  }
+  input:is([type='checkbox'], [type='radio']):enabled:hover {
+    box-shadow: 0 0 0 5px rgb(var(--ag-accent-rgb) / .12);
+  }
+  input:is([type='checkbox'], [type='radio']):checked { border-color: var(--md-primary); }
+  input[type='checkbox']:checked { background-color: var(--md-primary); }
+  input[type='checkbox']:checked::before {
+    content: '';
+    width: 6px;
+    height: 11px;
+    border: solid var(--md-on-primary);
+    border-width: 0 2px 2px 0;
+    transform: translateY(-1px) rotate(45deg);
+  }
+  input[type='radio'] { border-radius: 50%; }
+  input[type='radio']:checked::before {
+    content: '';
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background-color: var(--md-primary);
+  }
+}
+
+@media (pointer: coarse) {
+  .md-button, .ag-toolbar-action { min-height: 44px; }
+  .md-icon-button, .ag-message-action { width: 44px; height: 44px; }
+  .md-icon-button.md-compact { width: 36px; height: 36px; }
+  .md-button.md-compact, .md-chip, .md-segmented.md-compact > button { min-height: 40px; }
+  .md-field, .ag-number, .ag-number.md-compact { min-height: 44px; font-size: 15px; }
+  .ag-number.md-compact .md-icon-button { height: 36px; width: 28px; }
+  .ag-slider { height: 36px; }
+  .ag-switch::after {
+    content: '';
+    position: absolute;
+    inset: 50% -2px auto;
+    height: 48px;
+    transform: translateY(-50%);
+  }
+  .ag-message-footer--compact .ag-message-action { width: 32px; height: 36px; }
+}

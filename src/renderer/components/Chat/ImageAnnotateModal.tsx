@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { MapPin, Circle, Square, Trash2, X, Check, Loader2 } from 'lucide-react'
+import { MapPin, Circle, Square, Trash2, Check, Loader2 } from 'lucide-react'
 import type { AttachmentItem, GeneratedImageItem } from '@shared/types'
+import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { ChatDialog } from './ChatDialog'
 
 interface AnnotationMarker {
   id: string
@@ -278,133 +280,111 @@ export const ImageAnnotateModal: React.FC<ImageAnnotateModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[1040px] max-h-[90vh] rounded-2xl ag-dialog-surface border border-white/[0.11] shadow-panel flex flex-col overflow-hidden animate-ag-fade-up">
-        <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between">
-          <div className="flex items-center gap-2 text-white">
-            <MapPin className="w-4 h-4 text-rose-400" />
-            <h3 className="text-[15px] font-medium">
-              {locale === 'zh_CN' ? '视觉圈注反馈（闭环迭代）' : 'Visual Revision Annotation'}
-            </h3>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShape('circle')}
-              className={`px-2.5 py-1 rounded-lg text-[12px] flex items-center gap-1 ${
-                shape === 'circle' ? 'bg-rose-500/20 text-rose-200 border border-rose-400/35' : 'text-ag-secondary hover:bg-white/[0.06]'
-              }`}
-            >
-              <Circle className="w-3.5 h-3.5" />
-              <span>{locale === 'zh_CN' ? '圈选' : 'Circle'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShape('rect')}
-              className={`px-2.5 py-1 rounded-lg text-[12px] flex items-center gap-1 ${
-                shape === 'rect' ? 'bg-rose-500/20 text-rose-200 border border-rose-400/35' : 'text-ag-secondary hover:bg-white/[0.06]'
-              }`}
-            >
-              <Square className="w-3.5 h-3.5" />
-              <span>{locale === 'zh_CN' ? '框选' : 'Box'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-lg text-ag-muted hover:text-white hover:bg-white/[0.06]"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+    <ChatDialog
+      icon={MapPin}
+      title={locale === 'zh_CN' ? '视觉圈注反馈（闭环迭代）' : 'Visual Revision Annotation'}
+      className="max-w-[1040px] h-[min(760px,90dvh)]"
+      onClose={onClose}
+      toolbar={
+        <div className="md-segmented md-compact">
+          <button type="button" aria-pressed={shape === 'circle'} onClick={() => setShape('circle')}>
+            <Circle className="size-4" />
+            {locale === 'zh_CN' ? '圈选' : 'Circle'}
+          </button>
+          <button type="button" aria-pressed={shape === 'rect'} onClick={() => setShape('rect')}>
+            <Square className="size-4" />
+            {locale === 'zh_CN' ? '框选' : 'Box'}
+          </button>
+        </div>
+      }
+    >
+      <div className="flex-1 flex flex-col md:flex-row min-h-[240px] overflow-hidden">
+        <div className="flex-1 ag-preview-surface p-3 flex items-center justify-center overflow-auto">
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            style={{ maxWidth: '100%', maxHeight: 'min(66dvh, 100%)', touchAction: 'none' }}
+            className="rounded-xl cursor-crosshair bg-checkerboard"
+          />
         </div>
 
-        <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
-          <div className="flex-1 ag-preview-surface p-4 flex items-center justify-center overflow-auto">
-            <canvas
-              ref={canvasRef}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              style={{ maxWidth: '100%', maxHeight: '66vh', touchAction: 'none' }}
-              className="rounded-lg border border-white/[0.1] cursor-crosshair bg-checkerboard"
-            />
+        <div className="w-full md:w-[300px] max-h-[45%] md:max-h-none p-4 flex flex-col min-h-0">
+          <div className="text-sm font-medium text-ag-text mb-2">
+            {locale === 'zh_CN'
+              ? `批注列表 (${markers.length}) — 在图像上拖拽圈选`
+              : `Markers (${markers.length}) — Drag on canvas`}
           </div>
-
-          <div className="w-full md:w-[300px] border-t md:border-t-0 md:border-l border-white/[0.07] ag-dialog-surface p-3.5 flex flex-col min-h-0">
-            <div className="text-[12px] font-medium text-white mb-2">
-              {locale === 'zh_CN'
-                ? `批注列表 (${markers.length}) — 在左侧拖拽画圈`
-                : `Markers (${markers.length}) — Drag on canvas`}
-            </div>
-            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
-              {markers.length === 0 ? (
-                <div className="text-[12px] text-ag-muted py-8 text-center">
-                  {locale === 'zh_CN'
-                    ? '在左侧图像上拖拽框选或圈出问题部位，系统将自动编号并合成修改建议与蒙版。'
-                    : 'Drag on the image to circle problem regions. Aritsia will number them and generate a mask + revision prompt.'}
-                </div>
-              ) : (
-                markers.map((m) => (
-                  <div
-                    key={m.id}
-                    className="p-2.5 rounded-xl bg-ag-bg border border-ag-border space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-rose-300">
-                        <span className="w-5 h-5 rounded-full bg-rose-500 text-white text-[11px] flex items-center justify-center">
-                          {m.index}
-                        </span>
-                        <span>
-                          {Math.round(m.w)}×{Math.round(m.h)} px
-                        </span>
+          <div className="flex-1 overflow-y-auto divide-y divide-ag-border pr-1">
+            {markers.length === 0 ? (
+              <div className="text-[13px] text-ag-muted py-4 text-center">
+                {locale === 'zh_CN'
+                  ? '在图像上拖拽框选或圈出问题部位，系统将自动编号并合成修改建议与蒙版。'
+                  : 'Drag on the image to circle problem regions. Aritsia will number them and generate a mask + revision prompt.'}
+              </div>
+            ) : (
+              markers.map((m) => (
+                <div
+                  key={m.id}
+                  className="py-2 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-2 text-[13px] font-medium text-ag-secondary">
+                      <span className="size-6 rounded-full bg-ag-active text-ag-text text-xs flex items-center justify-center">
+                        {m.index}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveMarker(m.id)}
-                        className="p-1 rounded text-ag-muted hover:text-red-400"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <input
-                      type="text"
-                      value={m.comment}
-                      onChange={(e) =>
-                        setMarkers((prev) =>
-                          prev.map((x) => (x.id === m.id ? { ...x, comment: e.target.value } : x))
-                        )
-                      }
-                      placeholder={
-                        locale === 'zh_CN' ? '输入此处修改意见（如：修正手指结构）' : 'Enter revision note...'
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-ag-surface border border-ag-border text-[12px] text-white placeholder:text-ag-muted focus:outline-none focus:border-rose-400/60"
-                    />
+                      <span>
+                        {Math.round(m.w)}×{Math.round(m.h)} px
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveMarker(m.id)}
+                      aria-label={t(locale, 'delete') + ' ' + m.index}
+                      className="md-icon-button md-compact md-danger"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                ))
-              )}
-            </div>
+                  <input
+                    type="text"
+                    value={m.comment}
+                    onChange={(e) =>
+                      setMarkers((prev) =>
+                        prev.map((x) => (x.id === m.id ? { ...x, comment: e.target.value } : x))
+                      )
+                    }
+                    placeholder={
+                      locale === 'zh_CN' ? '输入此处修改意见（如：修正手指结构）' : 'Enter revision note...'
+                    }
+                    className="md-field w-full"
+                  />
+                </div>
+              ))
+            )}
           </div>
-        </div>
-
-        <div className="px-4 py-3 border-t border-white/[0.07] flex items-center justify-end gap-2.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg text-[13px] text-ag-secondary hover:text-white hover:bg-white/[0.06]"
-          >
-            {locale === 'zh_CN' ? '取消' : 'Cancel'}
-          </button>
-          <button
-            type="button"
-            disabled={submitting || markers.length === 0}
-            onClick={() => void handleSubmit()}
-            className="px-5 py-1.5 rounded-full bg-white text-[#09090b] font-medium text-[13px] hover:bg-white/90 disabled:opacity-40 flex items-center gap-1.5"
-          >
-            {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-            <span>{locale === 'zh_CN' ? '填入输入框与蒙版' : 'Send to Composer & Mask'}</span>
-          </button>
         </div>
       </div>
-    </div>
+
+      <div className="px-4 sm:px-6 py-3 border-t border-ag-border flex flex-wrap items-center justify-end gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onClose}
+          className="md-button"
+        >
+          {t(locale, 'cancel')}
+        </button>
+        <button
+          type="button"
+          disabled={submitting || markers.length === 0}
+          onClick={() => void handleSubmit()}
+          className="md-button md-filled"
+        >
+          {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+          <span>{locale === 'zh_CN' ? '填入输入框与蒙版' : 'Send to Composer & Mask'}</span>
+        </button>
+      </div>
+    </ChatDialog>
   )
 }
