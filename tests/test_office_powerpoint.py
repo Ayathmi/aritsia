@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -8,11 +9,13 @@ from zipfile import ZipFile
 from PIL import Image
 from openpyxl import load_workbook
 from pptx import Presentation
+from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.util import Pt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
+from aritsia_worker import handle_request_json
 from office_edit_powerpoint import edit_powerpoint, read_powerpoint
 
 
@@ -23,6 +26,35 @@ class PowerPointEditTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.source = self.root / "source.pptx"
         self.output = self.root / "result.pptx"
+
+    def test_in_process_preview_reads_bounded_tables_and_paints_grouped_shapes(self):
+        deck = Presentation()
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        group = slide.shapes.add_group_shape()
+        shape = group.shapes.add_shape(MSO_SHAPE.RECTANGLE, Pt(10), Pt(10), Pt(60), Pt(60))
+        shape.fill.solid()
+        shape.fill.fore_color.rgb = RGBColor(9, 105, 63)
+        table = slide.shapes.add_table(31, 15, Pt(20), Pt(100), Pt(680), Pt(400)).table
+        table.cell(0, 0).text = "Asset"
+        table.cell(29, 13).text = "Visible"
+        table.cell(30, 14).text = "Outside"
+        deck.save(self.source)
+        original = self.source.read_bytes()
+
+        request = {"id": "slide", "method": "inspect_office_doc",
+                   "params": {"file_path": str(self.source), "thumb_dir": str(self.root)}}
+        response = json.loads(handle_request_json(json.dumps(request)))
+        self.assertTrue(response["ok"], response.get("error"))
+        info = response["result"]
+        rows = info["powerpoint"]["slides"][0]["tables"][0]
+        self.assertEqual((len(rows), len(rows[0])), (30, 14))
+        self.assertEqual(rows[-1][-1], "Visible")
+        self.assertIn("Asset", info["summaryText"])
+        self.assertNotIn("Outside", info["summaryText"])
+        with Image.open(info["previewPath"]) as preview:
+            self.assertEqual(preview.width, 1080)
+            self.assertEqual(preview.getpixel((60, 60)), (9, 105, 63))
+        self.assertEqual(self.source.read_bytes(), original)
 
     def test_edit_text_runs_shapes_images_tables_and_notes(self):
         deck = Presentation()

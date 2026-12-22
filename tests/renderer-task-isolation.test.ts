@@ -7,6 +7,7 @@ const initialState = useAppStore.getState()
 
 afterEach(() => {
   useAppStore.setState(initialState, true)
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -76,6 +77,50 @@ describe('renderer request isolation', () => {
     expect(useAppStore.getState().activeTextTasks.session).toBeUndefined()
     expect(save).toHaveBeenCalledTimes(1)
   })
+
+  it('finishes an aborted child without consuming the parent image queue or its text task', () => {
+    vi.useFakeTimers()
+    const save = vi.fn()
+    vi.stubGlobal('window', { aritsia: { session: { save } } })
+    const session = makeSession()
+    const queued = session.items.pop()!
+    session.subAgents = [{
+      id: 'child', parentId: session.id, rootSessionId: session.id, workspaceId: session.workspaceId,
+      title: 'Child', role: 'artist', mode: 'continuable', status: 'running', activationCount: 1,
+      selectedTextModel: 'text-model', selectedImageModel: 'image-model', contextUsedTokens: 0, createdAt: 0, updatedAt: 0,
+      items: [{ ...session.items[0], id: 'child-item' }]
+    }]
+    const root = { sessionId: session.id, itemId: 'text-item', requestId: 'parent' }
+    const child = { sessionId: session.id, itemId: 'child-item', requestId: 'nested', agentId: 'child' }
+    useAppStore.setState({
+      sessions: [session],
+      activeTextTasks: {
+        session: { ...root, liveTokensPerSecond: 0 },
+        child: { ...child, liveTokensPerSecond: 0 }
+      },
+      timelineQueues: { session: { phase: 'outputting', pendingImages: [queued] } }
+    })
+    const { handleTextEvent } = useAppStore.getState()
+    handleTextEvent({ ...root, type: 'text_delta', delta: 'first' })
+    handleTextEvent({ ...child, type: 'reasoning_delta', delta: 'planning' })
+    handleTextEvent({ ...child, type: 'error', error: 'ABORTED' })
+    const midway = useAppStore.getState()
+    expect(midway.activeTextTasks.session).toMatchObject(root)
+    expect(midway.activeTextTasks.child).toBeUndefined()
+    expect(midway.timelineQueues.session.pendingImages).toEqual([queued])
+    expect(midway.sessions[0].subAgents?.[0]).toMatchObject({
+      status: 'stopped', items: [{ isStreaming: false, blocks: [{ active: false, text: 'planning' }] }]
+    })
+    expect(save).toHaveBeenCalledOnce()
+    handleTextEvent({ ...root, type: 'text_delta', delta: ' second' })
+    handleTextEvent({ ...root, type: 'done' })
+    vi.advanceTimersByTime(1500)
+    const final = useAppStore.getState()
+    expect(final.sessions[0].items).toMatchObject([{ content: 'first second', isStreaming: false }, queued])
+    expect(final.timelineQueues.session).toEqual({ phase: 'idle', pendingImages: [] })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenLastCalledWith(final.sessions[0])
+  })
 })
 
 describe('Android navigation', () => {
@@ -106,5 +151,144 @@ describe('Android navigation', () => {
     })
     useAppStore.getState().openWorkflowEditor('template')
     expect(useAppStore.getState()).toMatchObject({ mainView: 'workflow_editor', editingWorkflowId: 'template' })
+  })
+})
+
+describe('renderer session save acknowledgements', () => {
+  it('retains a streamed reply and a pin while status and merge saves are pending', async () => {
+    vi.useFakeTimers()
+    const save = vi.fn(async (snapshot: Session) => structuredClone(snapshot))
+    vi.stubGlobal('window', { aritsia: { session: { save } } })
+    const root = { sessionId: 'session', itemId: 'text-item', requestId: 'current' }
+    useAppStore.setState({
+      sessions: [makeSession()], activeTextTasks: { session: { ...root, liveTokensPerSecond: 0 } }
+    })
+    const state = useAppStore.getState()
+    const status = state.setSessionStatus('session', 'completed')
+    const merge = state.recordMergeOnItem('session', 'image-item', { mode: 'save_as', outputPath: 'art.psd' })
+    state.handleTextEvent({ ...root, type: 'text_delta', delta: 'still here' })
+    const pinned = state.togglePinMessage('session', 'image-item')
+    await Promise.all([status, merge, pinned])
+    state.handleTextEvent({ ...root, type: 'done' })
+    expect(useAppStore.getState().sessions[0]).toMatchObject({
+      status: 'completed', stage: 'h',
+      items: [
+        { id: 'text-item', content: 'still here', isStreaming: false },
+        { id: 'image-item', pinned: true, mergedHistory: [{ mode: 'save_as', outputPath: 'art.psd' }] }
+      ]
+    })
+  })
+
+  it('keeps the current goal and streaming text after an older end-goal save returns', async () => {
+    vi.useFakeTimers()
+    const save = vi.fn(async (snapshot: Session) => structuredClone(snapshot))
+    vi.stubGlobal('window', { aritsia: { session: { save } } })
+    const root = { sessionId: 'session', itemId: 'text-item', requestId: 'current' }
+    const session = makeSession()
+    session.iterationGoal = { title: 'old', currentRound: 1, status: 'active', criteria: [], updatedAt: 1 }
+    useAppStore.setState({ sessions: [session], activeTextTasks: { session: { ...root, liveTokensPerSecond: 0 } } })
+    const state = useAppStore.getState()
+    const ending = state.endIterationGoal(session.id)
+    const goal = { ...session.iterationGoal, title: 'new', updatedAt: 2 }
+    state.handleTextEvent({ ...root, type: 'goal_updated', goal })
+    state.handleTextEvent({ ...root, type: 'text_delta', delta: 'new reply' })
+    await ending
+    state.handleTextEvent({ ...root, type: 'done' })
+    const current = useAppStore.getState().sessions[0]
+    expect(current.iterationGoal).toEqual(goal)
+    expect(current.items[0].content).toBe('new reply')
+  })
+
+  it('inserts the compaction checkpoint without removing a concurrently completed response', async () => {
+    vi.useFakeTimers()
+    const { createDefaultSettings } = await import('../src/core/pure-engine')
+    const save = vi.fn(async (snapshot: Session) => structuredClone(snapshot))
+    const compactContext = vi.fn(async () => ({
+      beforeItemId: 'text-item', compactedCount: 1, estimatedSavedTokens: 42, summary: 'previous conversation'
+    }))
+    vi.stubGlobal('window', { aritsia: { session: { save }, agent: { compactContext } } })
+    const root = { sessionId: 'session', itemId: 'text-item', requestId: 'current' }
+    useAppStore.setState({
+      sessions: [makeSession()], settings: createDefaultSettings('/app'),
+      activeTextTasks: { session: { ...root, liveTokensPerSecond: 0 } }
+    })
+    const state = useAppStore.getState()
+    const compact = state.compactSessionContext('session')
+    await Promise.resolve()
+    expect(save).toHaveBeenCalledOnce()
+    state.handleTextEvent({ ...root, type: 'text_delta', delta: 'complete' })
+    state.handleTextEvent({ ...root, type: 'done', responseId: 'latest-response' })
+    await compact
+    expect(save).toHaveBeenLastCalledWith(useAppStore.getState().sessions[0])
+    expect(useAppStore.getState().sessions[0]).toMatchObject({
+      lastResponseId: 'latest-response',
+      items: [
+        { role: 'system', content: 'previous conversation' },
+        { id: 'text-item', content: 'complete', isStreaming: false },
+        { id: 'image-item' }
+      ]
+    })
+  })
+
+  it('does not commit a failed status change or discard the previous state', async () => {
+    const session = makeSession()
+    const save = vi.fn().mockRejectedValue(new Error('storage full'))
+    vi.stubGlobal('window', { aritsia: { session: { save } } })
+    useAppStore.setState({ sessions: [session] })
+    await expect(useAppStore.getState().setSessionStatus(session.id, 'completed')).rejects.toThrow('storage full')
+    expect(useAppStore.getState().sessions[0]).toBe(session)
+  })
+
+  it('does not send the user back to a previous workspace when a draft move finishes', async () => {
+    const session = { ...makeSession(), started: false, items: [] }
+    const save = vi.fn(async (snapshot: Session) => structuredClone(snapshot))
+    vi.stubGlobal('window', { aritsia: { session: { save } } })
+    useAppStore.setState({ sessions: [session], activeWorkspaceId: session.workspaceId, activeSessionId: session.id })
+    const moving = useAppStore.getState().switchSessionWorkspaceIfUnstarted(session.id, 'target')
+    useAppStore.setState({ activeWorkspaceId: 'another', activeSessionId: null })
+    await moving
+    expect(useAppStore.getState().activeWorkspaceId).toBe('another')
+    expect(useAppStore.getState().sessions[0].workspaceId).toBe('target')
+  })
+
+  it('merges a stop notification without replacing live sibling output or dropping trace events', async () => {
+    vi.useFakeTimers()
+    const session = makeSession()
+    session.subAgents = ['target', 'sibling'].map((id) => ({
+      id, parentId: session.id, rootSessionId: session.id, workspaceId: session.workspaceId,
+      title: id, role: 'artist', mode: 'continuable', status: 'running', activationCount: 1,
+      selectedTextModel: 'text-model', selectedImageModel: 'image-model', contextUsedTokens: 0,
+      createdAt: 0, updatedAt: 0, items: [{ ...session.items[0], id: id + '-item' }]
+    }))
+    const disk = structuredClone(session)
+    disk.subAgents![0].status = 'stopped'
+    disk.items.push({ id: 'notice', role: 'system', mode: 'text', createdAt: 1, content: 'Stopped' })
+    disk.traceEvents = [{ id: 'stop', kind: 'point', agentId: 'target', pointType: 'agent_stop', timestamp: 1, label: 'Stop' }]
+    const save = vi.fn()
+    vi.stubGlobal('window', { aritsia: {
+      session: { save, list: vi.fn().mockResolvedValue([disk]) },
+      agent: { stopSubAgent: vi.fn().mockResolvedValue({ ok: true }) }
+    } })
+    const child = { sessionId: 'session', itemId: 'sibling-item', requestId: 'sibling-turn', agentId: 'sibling' }
+    useAppStore.setState({ sessions: [session], activeTextTasks: { sibling: { ...child, liveTokensPerSecond: 0 } } })
+    const state = useAppStore.getState()
+    const stopping = state.stopSubAgent('session', 'target')
+    state.handleTextEvent({
+      ...child, agentId: 'target', itemId: 'target-item', requestId: 'target-turn', type: 'text_delta', delta: 'final chunk'
+    })
+    state.handleTextEvent({ ...child, type: 'text_delta', delta: 'live output' })
+    state.handleTextEvent({
+      ...child, type: 'trace_event',
+      traceEvent: { id: 'live', kind: 'point', agentId: 'sibling', pointType: 'user_input', timestamp: 2, label: 'Live trace' }
+    })
+    await stopping
+    state.handleTextEvent({ ...child, type: 'done' })
+    const current = useAppStore.getState().sessions[0]
+    expect(current.items.at(-1)?.id).toBe('notice')
+    expect(current.subAgents?.[0]).toMatchObject({
+      status: 'stopped', items: [{ content: 'final chunk', isStreaming: false }]
+    })
+    expect(current.subAgents?.[1].items[0].content).toBe('live output')
+    expect(current.traceEvents?.map((ev) => ev.id).sort()).toEqual(['live', 'stop'])
   })
 })

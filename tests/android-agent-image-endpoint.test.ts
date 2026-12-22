@@ -29,10 +29,11 @@ interface NativeHttpRequest {
 
 // Stub only native I/O. The text turn must dispatch a real generate_image tool and
 // feed its result into the next text request, even if the image gateway refuses it.
-function createHost(status: number) {
+function createHost(status: number, spawnChild = false) {
   const text: NativeHttpRequest[] = []
   const images: NativeHttpRequest[] = []
   const saved: string[] = []
+  const taskCounts: number[] = []
   const files = new Map([['/app/config.json', JSON.stringify(config)]])
   const host: Pick<Window, 'AritsiaNative' | '__aritsiaNativeResolve'> = {
     AritsiaNative: {
@@ -49,16 +50,20 @@ function createHost(status: number) {
             files.set(params.path, prefix + params.content)
             return reply(true)
           }
-          case 'workspace.ensureDirectory':
-          case 'service.setRunningTasks': return reply(true)
+          case 'workspace.ensureDirectory': return reply(true)
+          case 'service.setRunningTasks':
+            taskCounts.push(params.count)
+            return reply(true)
           case 'fs.writeBase64':
             saved.push(params.base64)
             return reply(true)
           case 'python.call': return reply({ ok: true, result: { width: 2, height: 2 } })
           case 'http.streamSse': {
             text.push(params)
-            const call = { id: 'make-image', type: 'function', function: { name: 'generate_image', arguments: JSON.stringify({ prompt }) } }
-            const choice = text.length === 1
+            const call = spawnChild && text.length === 1
+              ? { id: 'spawn', type: 'function', function: { name: 'spawn_subagent', arguments: JSON.stringify({ task: prompt }) } }
+              : { id: 'make-image', type: 'function', function: { name: 'generate_image', arguments: JSON.stringify({ prompt }) } }
+            const choice = text.length <= (spawnChild ? 2 : 1)
               ? { message: { tool_calls: [call] }, finish_reason: 'tool_calls' }
               : { message: { content: 'Finished.' }, finish_reason: 'stop' }
             return reply({ status: 200, ok: true, isJsonFallback: true, text: JSON.stringify({ choices: [choice] }) })
@@ -79,7 +84,7 @@ function createHost(status: number) {
   }
   vi.stubGlobal('window', host)
   vi.stubGlobal('fetch', () => { throw new Error('Unexpected network request outside the Android bridge') })
-  return { bridge: createAndroidAritsiaBridge(), text, images, saved }
+  return { bridge: createAndroidAritsiaBridge(), text, images, saved, files, taskCounts }
 }
 
 afterEach(() => vi.unstubAllGlobals())
@@ -115,4 +120,70 @@ it.each([200, 403])('routes Android generate_image to the selected native Gemini
     ? { ok: false, error: expect.stringMatching(/403.*服务拥挤无法使用/) }
     : { ok: true, count: 1 })
   expect(saved).toEqual(status === 403 ? [] : ['QUJD'])
+})
+
+it('shares the selected image provider with a child but keeps child tools and images on the child timeline', async () => {
+  const { bridge, text, images, taskCounts } = createHost(200, true)
+  const [workspace] = await bridge.workspace.list()
+  const session = await bridge.session.create({ workspaceId: workspace.id, kind: 'chat' })
+  const generatedBy: (string | undefined)[] = []
+  const detach = bridge.openai.onTextEvent((ev) => {
+    if (ev.type === 'agent_image_generated') generatedBy.push(ev.agentId)
+  })
+  const result = await bridge.openai.sendText({
+    requestId: 'parent', sessionId: session.id, workspaceId: workspace.id, itemId: 'reply',
+    providerId: 'chat', model: 'text-model', imageProviderId: 'creative', imageModel, controlMode: 'auto_generate',
+    history: [{ id: 'user', role: 'user', mode: 'text', createdAt: 1, content: 'Delegate a poster' }]
+  })
+  detach()
+  expect(result).toEqual({ ok: true })
+  expect(images).toHaveLength(1)
+  expect(images[0].headers.Authorization).toBe('Bearer image-key')
+  expect(text).toHaveLength(4)
+  const [updated] = await bridge.session.list()
+  const child = updated.subAgents![0]
+  expect(child.status).toBe('completed')
+  expect(child.items.at(-1)?.images).toHaveLength(1)
+  expect(generatedBy).toEqual([child.id])
+  const reply = JSON.parse(text[3].body).messages.at(-1)
+  expect(reply.tool_call_id).toBe('spawn')
+  expect(JSON.parse(reply.content)).toMatchObject({ ok: true, subagent_id: child.id, reply: 'Finished.' })
+  expect(taskCounts).toEqual([1, 0])
+})
+
+it('commits queued settings patches in order and reopens the session with the saved defaults', async () => {
+  const { bridge, files } = createHost(200)
+  const [workspace] = await bridge.workspace.list()
+  await Promise.all([
+    bridge.settings.update({ defaultImageProviderId: 'creative', defaultImageModel: imageModel }),
+    bridge.settings.update({ defaultTextModel: 'my-chat-model' })
+  ])
+  const session = await bridge.session.create({ workspaceId: workspace.id, kind: 'chat' })
+  expect(JSON.parse(files.get('/app/config.json')!).providers[1].apiKey).toBe(config.providers[1].apiKey)
+  const reopened = createAndroidAritsiaBridge()
+  expect((await reopened.settings.get()).providers[1].apiKey).toBe('image-key')
+  expect(await reopened.session.list()).toMatchObject([{
+    id: session.id, selectedTextModel: 'my-chat-model', selectedImageProviderId: 'creative',
+    selectedImageModel: imageModel
+  }])
+})
+
+it.each([200, 403])('closes the foreground task and records a network audit for direct image requests (HTTP %i)', async (status) => {
+  const { bridge, taskCounts } = createHost(status)
+  const [workspace] = await bridge.workspace.list()
+  const session = await bridge.session.create({ workspaceId: workspace.id, kind: 'chat' })
+  const events: string[] = []
+  const detach = bridge.openai.onImageEvent((event) => events.push(event.type))
+  const result = await bridge.openai.generateImage({
+    requestId: 'direct', sessionId: session.id, workspaceId: workspace.id, itemId: 'img',
+    providerId: 'creative',
+    params: { model: imageModel, prompt, size: 'auto', quality: 'auto', background: 'auto', n: 1, attachments: [] }
+  })
+  detach()
+  expect(result.ok).toBe(status === 200)
+  expect(events.at(-1)).toBe(status === 200 ? 'done' : 'error')
+  expect(taskCounts).toEqual([1, 0])
+  expect(await bridge.security.listNetworkAudit()).toMatchObject([{
+    kind: 'image', providerName: 'Creative', endpointHost: 'creative.tokenfree.dev', status: status === 200 ? 'ok' : 'error'
+  }])
 })

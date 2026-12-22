@@ -487,6 +487,32 @@ describe('Bundled offline Python JSON-RPC worker', () => {
     }
   })
 
+  it('keeps legacy inspection and conversion in sync without changing the original', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-legacy-read-'))
+    try {
+      const source = path.join(tmpDir, 'Draft.DOC')
+      const text = 'Hero roster\nInitial design'
+      fs.writeFileSync(source, text)
+      const original = await rpc('inspect_office_doc', { file_path: source, render_preview: false })
+      expect(original).toMatchObject({ category: 'word', legacy: true, summaryText: text, previewPath: null })
+      const copy = await rpc<{ relativePath: string }>('copy_office_working_document', {
+        workspace_root: tmpDir, source_path: source, convert_legacy: true
+      })
+      expect(copy).toMatchObject({ format: 'docx', convertedFrom: 'doc' })
+      const converted = path.join(tmpDir, copy.relativePath)
+      expect(await rpc('inspect_office_doc', { file_path: converted }))
+        .toMatchObject({ legacy: false, summaryText: text })
+      expect(await rpc('render_office_screenshots', {
+        file_path: converted, output_dir: tmpDir, max_pages: 1, include_long_screenshot: false
+      })).toMatchObject({
+        category: 'word', pages: [{ index: 0, width: 1080 }], longScreenshotPath: null, longWidth: 0, longHeight: 0
+      })
+      expect(fs.readFileSync(source, 'utf8')).toBe(text)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
   it('edits and exports workspace copies of DOCX, XLSX, PPTX and PDF without touching originals', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-office-edits-'))
     try {
@@ -873,8 +899,20 @@ describe('Bundled offline Python JSON-RPC worker', () => {
       await expect(
         rpc('inspect_office_doc', { file_path: bombPath, thumb_dir: tmpDir })
       ).rejects.toThrow(/Archive rejected|compression ratio|exceeds safety limit/i)
+      const output = path.join(tmpDir, 'screens')
+      await expect(
+        rpc('render_office_screenshots', { file_path: bombPath, output_dir: output })
+      ).rejects.toThrow(/Archive rejected|compression ratio|exceeds safety limit/i)
+      expect(fs.existsSync(output)).toBe(false)
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
+  })
+
+  it('preserves PSD recovery points during rapid overwrites, restoration and failed writes', async () => {
+    const { execFileSync } = await import('node:child_process')
+    execFileSync(pythonExe, ['-B', path.join(rootDir, 'tests', 'test_psd_backups.py')], {
+      env: { ...process.env, PYTHONUTF8: '1' }, stdio: 'pipe', timeout: 20_000
+    })
   })
 })

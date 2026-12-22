@@ -203,12 +203,13 @@ def _convert_legacy_document(source):
     import docx
     import openpyxl
     from pptx import Presentation
-    from office_engine import _parse_word, _parse_powerpoint
+    from office_read_word import parse_word
+    from office_read_powerpoint import parse_powerpoint
     import xlrd
 
     suffix = source.suffix.lower()
     if suffix == ".doc":
-        parsed = _parse_word(str(source), suffix)
+        parsed = parse_word(str(source), suffix)
         document = docx.Document()
         for paragraph in parsed["paragraphs"]:
             document.add_paragraph(paragraph["text"])
@@ -239,7 +240,7 @@ def _convert_legacy_document(source):
             old_workbook.release_resources()
             workbook.close()
     else:
-        parsed = _parse_powerpoint(str(source), suffix)
+        parsed = parse_powerpoint(str(source), suffix)
         document = Presentation()
         for item in parsed["slides"]:
             slide = document.slides.add_slide(document.slide_layouts[1])

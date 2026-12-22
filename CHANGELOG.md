@@ -2,6 +2,13 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.19
+
+- Separate settings panels and draft editing from navigation. Split the renderer store into focused slices while keeping one conversation draft transition.
+- Organize desktop IPC handlers by feature and separate Android host services, request lifecycles and agent tools behind the existing bridge.
+- Split Office inspection and rendering by format. Fix PowerPoint table previews and add regression coverage for document processing, request isolation and desktop IPC registration.
+- Preserve newer profile edits and streamed messages when an earlier request finishes late. Create distinct PSD recovery points before overwrites and restores.
+
 ## v1.0.18
 
 - Use shared Material Design 3 controls for menus, buttons, fields, switches, sliders and dialogs across the desktop and Android workbench.

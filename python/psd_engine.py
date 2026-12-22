@@ -538,8 +538,45 @@ def list_psd_backups(source_psd_path: str, backup_dir: Optional[str] = None) -> 
                 })
             except Exception:
                 pass
-    items.sort(key=lambda x: x["mtimeMs"], reverse=True)
+    items.sort(key=lambda x: (x["mtimeMs"], x["name"]), reverse=True)
     return items
+
+
+def _create_timestamped_backup(source: str, backup_dir: Optional[str]) -> str:
+    """Reserve a unique recovery point even for several writes in the same clock tick."""
+    directory = backup_dir or os.path.join(os.path.dirname(source), ".aritsia_psd_backups")
+    os.makedirs(directory, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    prefix = f"{_safe_name(Path(source).stem)}__backup_{stamp}_"
+    with open(source, "rb") as original:
+        backup = tempfile.NamedTemporaryFile(dir=directory, prefix=prefix, suffix=".psd", delete=False)
+        try:
+            with backup:
+                shutil.copyfileobj(original, backup)
+        except BaseException:
+            os.unlink(backup.name)
+            raise
+    return backup.name
+
+
+def _prune_psd_backups(source: str, backup_dir: Optional[str], retention: int, *protected: str) -> None:
+    """Count the selected restore point and fresh snapshot toward the limit, but never prune them."""
+    backups = list_psd_backups(source, backup_dir)
+    surplus = len(backups) - retention
+    if surplus <= 0:
+        return
+    retained = {Path(path).resolve() for path in protected}
+    for item in reversed(backups):
+        path = Path(item["path"])
+        if path.resolve() in retained:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        surplus -= 1
+        if not surplus:
+            break
 
 
 def restore_psd_backup(
@@ -552,12 +589,20 @@ def restore_psd_backup(
     dst_abs = os.path.abspath(target_psd_path)
     _check_file_unlocked(dst_abs)
     pre_backup = None
-    if backup_dir and os.path.isfile(dst_abs):
-        try:
-            pre_backup = _create_timestamped_backup(dst_abs, backup_dir, retention=10)
-        except Exception:
-            pre_backup = None
-    shutil.copy2(backup_path, dst_abs)
+    if os.path.isfile(dst_abs):
+        if os.path.samefile(backup_path, dst_abs):
+            raise shutil.SameFileError("Select a backup different from the target PSD.")
+        pre_backup = _create_timestamped_backup(dst_abs, backup_dir)
+
+    fd, staged = tempfile.mkstemp(prefix=".aritsia_restore_", suffix=".psd", dir=os.path.dirname(dst_abs))
+    os.close(fd)
+    try:
+        shutil.copy2(backup_path, staged)
+        os.replace(staged, dst_abs)
+    finally:
+        Path(staged).unlink(missing_ok=True)
+    if pre_backup:
+        _prune_psd_backups(dst_abs, backup_dir, 10, pre_backup, backup_path)
     return {
         "ok": True,
         "targetPath": dst_abs,
@@ -706,30 +751,16 @@ def merge_image_into_psd(
 
     # Create persistent timestamped backup before overwrite
     saved_backup_path: Optional[str] = None
-    if mode == "overwrite" and os.path.exists(dst_abs):
-        bdir = backup_dir or os.path.join(os.path.dirname(dst_abs), ".aritsia_psd_backups")
-        os.makedirs(bdir, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        stem = _safe_name(Path(dst_abs).stem)
-        saved_backup_path = os.path.join(bdir, f"{stem}__backup_{stamp}.psd")
-        shutil.copy2(dst_abs, saved_backup_path)
-        # Prune oldest backups beyond retention limit
+    if mode == "overwrite":
         keep = max(1, int(backup_retention or 5))
-        existing_backups = list_psd_backups(dst_abs, bdir)
-        for stale in existing_backups[keep:]:
-            try:
-                os.remove(stale["path"])
-            except Exception:
-                pass
+        saved_backup_path = _create_timestamped_backup(dst_abs, backup_dir)
 
     fd, tmp_path = tempfile.mkstemp(prefix=".aritsia_merge_", suffix=".psd", dir=os.path.dirname(dst_abs))
     os.close(fd)
     try:
         psd.save(tmp_path)
-        shutil.move(tmp_path, dst_abs)
+        os.replace(tmp_path, dst_abs)
     except Exception as exc:
-        if mode == "overwrite" and saved_backup_path and os.path.exists(saved_backup_path) and not os.path.exists(dst_abs):
-            shutil.copy2(saved_backup_path, dst_abs)
         raise RuntimeError(
             f"PSD merge failed: {exc}. Generated image preserved at: {image_path}"
             + (f" | Backup preserved at: {saved_backup_path}" if saved_backup_path else "")
@@ -740,6 +771,9 @@ def merge_image_into_psd(
                 os.remove(tmp_path)
             except Exception:
                 pass
+
+    if saved_backup_path:
+        _prune_psd_backups(dst_abs, backup_dir, keep, saved_backup_path)
 
     return {
         "outputPath": dst_abs,

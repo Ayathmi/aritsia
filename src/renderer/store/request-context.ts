@@ -1,0 +1,50 @@
+import type { AppSettings, AttachmentItem, Session } from '@shared/types'
+import type { AppState } from './app-state'
+import { startChat } from './composer-drafts'
+
+export function findPrimaryPsd(attachments: AttachmentItem[], existing?: string): string | undefined {
+  for (const att of attachments) {
+    if (att.originPsdPath && /\.ps[db]$/i.test(att.originPsdPath)) {
+      return att.originPsdPath
+    }
+    if (att.kind === 'psd' || /\.ps[db]$/i.test(att.sourcePath)) {
+      return att.sourcePath
+    }
+  }
+  return existing
+}
+
+export function summarizeTitle(prompt: string, attachments: AttachmentItem[], _kind?: 'flow' | 'chat'): string {
+  const cleaned = prompt.trim().replace(/\s+/g, ' ')
+  if (cleaned) return cleaned.slice(0, 32)
+  if (attachments.length > 0) return attachments[0].name.slice(0, 32)
+  return 'Session'
+}
+
+export function captureOriginalSourceAttachments(
+  existing: AttachmentItem[] | undefined,
+  incoming: AttachmentItem[]
+): AttachmentItem[] | undefined {
+  if (existing && existing.length > 0) return existing
+  if (incoming.length === 0) return existing
+  return incoming.map((att) => ({
+    ...att,
+    selection: undefined,
+    selectionMaskDataUrl: undefined,
+    selectionDraftOptions: undefined
+  }))
+}
+
+export function sessionForSend(state: AppState, settings: AppSettings) {
+  const session = state.sessions.find((item) => item.id === state.activeSessionId)
+  if (session) return session
+  const workspace = state.workspaces.find((ws) => ws.id === state.activeWorkspaceId)
+  if (workspace) return startChat(workspace, settings, state.draftModels, state.draftControlMode)
+  state.openWorkspaceModal()
+}
+
+export function withMessage(sessions: Session[], session: Session) {
+  return sessions.some((item) => item.id === session.id)
+    ? sessions.map((item) => item.id === session.id ? session : item)
+    : [session, ...sessions]
+}
