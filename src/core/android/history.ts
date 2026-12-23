@@ -71,6 +71,7 @@ export function createHistory(getEnv: GetEnv): NonNullable<AritsiaBridge['histor
         size: rec.size,
         quality: rec.quality,
         background: rec.background,
+        geminiLayerMode: rec.geminiLayerMode,
         seed: rec.seed,
         requestId: rec.requestId,
         maskPath: rec.maskPath,

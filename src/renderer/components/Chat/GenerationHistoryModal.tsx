@@ -26,6 +26,7 @@ interface GenerationHistoryModalProps {
     size?: string
     quality?: 'auto' | 'low' | 'medium' | 'high'
     background?: 'auto' | 'transparent' | 'opaque'
+    geminiLayerMode?: GenerationRecord['geminiLayerMode']
     seed?: number
   }) => void
 }
@@ -298,6 +299,7 @@ export const GenerationHistoryModal: React.FC<GenerationHistoryModalProps> = ({
                               size: rec.size,
                               quality: rec.quality as 'auto' | 'low' | 'medium' | 'high',
                               background: rec.background as 'auto' | 'transparent' | 'opaque',
+                              geminiLayerMode: rec.geminiLayerMode,
                               seed: rec.seed
                             })
                             onClose()

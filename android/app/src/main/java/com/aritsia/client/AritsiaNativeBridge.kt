@@ -277,6 +277,14 @@ class AritsiaNativeBridge(
                 val sourcePath = params.optString("sourcePath")
                 val suggestedName = params.optString("suggestedName", File(sourcePath).name.ifBlank { "aritsia_export.png" })
                 val mimeType = params.optString("mimeType", "application/octet-stream")
+                if (mimeType == "image/svg+xml") {
+                    val source = File(sourcePath)
+                    val workspace = source.parentFile?.name ?: error("Missing workspace")
+                    val expected = File(File(generatedDir.canonicalFile, workspace), source.name)
+                    require(source.canonicalFile == expected && source.extension == "svg") {
+                        "Expected a generated SVG in this workspace"
+                    }
+                }
                 activity.saveFileSuspending(sourcePath, suggestedName, mimeType)
             }
 

@@ -37,7 +37,8 @@ export const PROVIDER_PRESETS: Array<{
       { id: 'gemini-2.5-flash', enabled: true, kind: 'text' },
       { id: 'gemini-2.5-flash-image', enabled: true, kind: 'image' },
       { id: 'gemini-3-pro-image-preview', enabled: true, kind: 'image' },
-      { id: 'gemini-3.1-flash-image-preview', enabled: true, kind: 'image' }
+      { id: 'gemini-3.1-flash-image-preview', enabled: true, kind: 'image' },
+      { id: 'gemini-nano-banana-3', enabled: true, kind: 'image' }
     ]
   },
   {

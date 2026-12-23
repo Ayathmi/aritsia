@@ -1,7 +1,7 @@
 import type { ImageRequestSlice, GetAppState, SetAppState } from './app-state'
 import type { Session, TimelineItem, ImageGenerationParams, AttachmentItem } from '@shared/types'
 import {
-  captureOriginalSourceAttachments, findPrimaryPsd, sessionForSend, summarizeTitle, withMessage
+  captureOriginalSourceAttachments, findPrimaryPsd, imageDefaults, selectedImageConfig, sessionForSend, summarizeTitle, withMessage
 } from './request-context'
 
 export function createImageRequestSlice(set: SetAppState, get: GetAppState): ImageRequestSlice {
@@ -25,8 +25,8 @@ export function createImageRequestSlice(set: SetAppState, get: GetAppState): Ima
         return
       }
 
-      const model = session.selectedImageModel || st.settings.defaultImageModel
-      const imageProviderId = session.selectedImageProviderId || st.settings.defaultImageProviderId
+      const agent = session.subAgents?.find((sub) => sub.id === st.activeAgentBySession[session.id])
+      const { imageModel: model, imageProviderId, nanoBanana3 } = selectedImageConfig(st.settings, session, agent)
       if (imageProviderId && !st.settings.providers.some((p) => p.id === imageProviderId)) {
         st.showToast(st.settings.locale === 'zh_CN' ? '原供应商已移除，请重新选择生图模型' : 'Provider removed. Select an image model again.')
         return
@@ -60,11 +60,8 @@ export function createImageRequestSlice(set: SetAppState, get: GetAppState): Ima
         model,
         prompt: promptText,
         negativePrompt: st.imageNegativePrompt.trim() || undefined,
-        seed: st.imageSeed,
-        size: st.imageSize,
-        quality: st.imageQuality,
-        background: st.imageBackground,
-        n: st.imageCount,
+        ...(!nanoBanana3 && { seed: st.imageSeed }),
+        ...imageDefaults(st, nanoBanana3, override),
         attachments: [...attachments]
       }
 
@@ -136,6 +133,7 @@ export function createImageRequestSlice(set: SetAppState, get: GetAppState): Ima
         if (!item.imageParams) return
         await st.sendImageGeneration({
           prompt: item.imageParams.prompt,
+          geminiLayerMode: item.imageParams.geminiLayerMode,
           attachments: item.imageParams.attachments,
           originPromptItemId: item.originPromptItemId,
           sourcePsdPath: item.sourcePsdPath || session.primaryPsdPath

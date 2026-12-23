@@ -30,6 +30,10 @@ export function stripGeminiModelPrefix(modelId: string): string {
   return (modelId || '').trim().replace(/^models\//i, '')
 }
 
+export function isNanoBanana3(modelId: string): boolean {
+  return /(?:^|\/)(?:gemini-)?nano-banana-3(?:$|[-:])/i.test(modelId.trim())
+}
+
 export function parseBase64ImageData(
   rawInput: string,
   fallbackMime?: string
@@ -60,12 +64,16 @@ export function parseBase64ImageData(
     else mimeType = 'image/png'
   }
 
-  let ext = 'png'
-  if (mimeType.includes('jpeg') || mimeType.includes('jpg')) ext = 'jpg'
-  else if (mimeType.includes('webp')) ext = 'webp'
-  else if (mimeType.includes('gif')) ext = 'gif'
+  return { base64: b64, mimeType, ext: imageFileExtension(mimeType) }
+}
 
-  return { base64: b64, mimeType, ext }
+export function imageFileExtension(mimeType: string): string {
+  const type = mimeType.toLowerCase().split(';')[0].trim()
+  if (type === 'image/svg+xml') return 'svg'
+  if (type.includes('jpeg') || type.includes('jpg')) return 'jpg'
+  if (type.includes('webp')) return 'webp'
+  if (type.includes('gif')) return 'gif'
+  return 'png'
 }
 
 function pushIfPresent(
@@ -101,6 +109,14 @@ function extractFromMarkdownOrString(text: string, out: RawImageCandidate[]): vo
   }
 }
 
+function geminiFileUrl(uri: string): string | undefined {
+  if (/^https?:\/\//i.test(uri)) return uri
+  // Cloud Storage output requires a readable object. Never forward provider credentials.
+  const storage = /^gs:\/\/([\w.-]+)\/(.+)$/.exec(uri)
+  if (storage) return 'https://storage.googleapis.com/' + storage[1] + '/' +
+    storage[2].split('/').map(encodeURIComponent).join('/')
+}
+
 function extractFromGeminiParts(parts: unknown[], out: RawImageCandidate[]): void {
   const textNotes: string[] = []
   const startIdx = out.length
@@ -123,14 +139,16 @@ function extractFromGeminiParts(parts: unknown[], out: RawImageCandidate[]): voi
           : typeof inline.mime_type === 'string'
             ? inline.mime_type
             : 'image/png'
-      out.push({ b64: inline.data.trim(), mimeType: mime })
+      if (/^image\//i.test(mime)) out.push({ b64: inline.data.trim(), mimeType: mime })
     }
 
     const fileData = (part.fileData || part.file_data) as Record<string, unknown> | undefined
     if (fileData && typeof fileData === 'object') {
       const uri = fileData.fileUri || fileData.file_uri
-      if (typeof uri === 'string' && /^https?:\/\//i.test(uri)) {
-        out.push({ url: uri })
+      const mime = fileData.mimeType || fileData.mime_type
+      const url = typeof uri === 'string' && geminiFileUrl(uri)
+      if (url && (!mime || (typeof mime === 'string' && /^image\//i.test(mime)))) {
+        out.push(typeof mime === 'string' ? { url, mimeType: mime } : { url })
       }
     }
   }
@@ -141,6 +159,28 @@ function extractFromGeminiParts(parts: unknown[], out: RawImageCandidate[]): voi
       if (!out[i].revisedPrompt) out[i].revisedPrompt = note
     }
   }
+}
+
+/** Each native candidate is an independent result. Keep related parts together. */
+function geminiGroups(candidates: unknown): RawImageCandidate[][] {
+  const groups: RawImageCandidate[][] = []
+  if (!Array.isArray(candidates)) return groups
+  for (const candidate of candidates) {
+    const parts = candidate?.content?.parts
+    if (!Array.isArray(parts)) continue
+    const images: RawImageCandidate[] = []
+    extractFromGeminiParts(parts, images)
+    if (images.length) groups.push(images)
+  }
+  return groups
+}
+
+export function extractGeminiImageGroups(json: Record<string, unknown>): RawImageCandidate[][] {
+  const groups = geminiGroups(json.candidates)
+  if (groups.length) return groups
+  // Some compatible gateways use a flat data[] / images[] envelope.
+  const flat = extractRawImageCandidates({ ...json, candidates: undefined })
+  return flat.length ? [flat] : []
 }
 
 /**
@@ -172,14 +212,7 @@ export function extractRawImageCandidates(json: Record<string, unknown>): RawIma
   }
 
   // 2. Google Gemini / Nano Banana native `candidates[].content.parts[]`
-  if (Array.isArray(json.candidates)) {
-    for (const cand of json.candidates as Array<Record<string, unknown>>) {
-      const content = cand?.content as Record<string, unknown> | undefined
-      if (Array.isArray(content?.parts)) {
-        extractFromGeminiParts(content.parts, candidates)
-      }
-    }
-  }
+  for (const group of geminiGroups(json.candidates)) candidates.push(...group)
 
   // 2b. Google Imagen `generatedImages[]` / `predictions[]`
   if (Array.isArray(json.generatedImages)) {
@@ -441,9 +474,11 @@ export function sizeToGeminiImageConfig(
       ).label
       if (dimensions[2] !== ':' && supportsImageSize) {
         const maxDim = Math.max(w, h)
-        if (maxDim >= 3200) cfg.imageSize = '4K'
+        if (isNanoBanana3(modelId) && maxDim >= 6400) cfg.imageSize = '8K'
+        else if (maxDim >= 3200) cfg.imageSize = '4K'
         else if (maxDim >= 1800) cfg.imageSize = '2K'
         else if (flash31 && maxDim <= 512) cfg.imageSize = '512'
+        else if (isNanoBanana3(modelId) && quality !== 'high') cfg.imageSize = '1K'
       }
     }
   }

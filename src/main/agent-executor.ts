@@ -8,6 +8,7 @@ import type {
   AttachmentItem,
   ControlMode,
   GeneratedImageItem,
+  ImageGenerationDefaults,
   ImageGenerationParams,
   ImageInspectResult,
   IterationGoal,
@@ -30,7 +31,7 @@ import type { PythonRuntimeManager } from './python-runtime'
 import type { McpClientManager } from './mcp-manager'
 import type { AuditLogManager } from './audit-log'
 import type { SubAgentManager } from './subagent-manager'
-import { canAgentCommunicate, waitForUserAsk } from '../core/pure-engine'
+import { agentLayerMode, canAgentCommunicate, waitForUserAsk } from '../core/pure-engine'
 import {
   adobePlaceImage,
   adobeScreenshot,
@@ -178,12 +179,7 @@ export interface AgentToolContext {
   textModel?: string
   imageProviderId?: string
   imageModel: string
-  imageDefaults: {
-    size: string
-    quality: ImageGenerationParams['quality']
-    background: ImageGenerationParams['background']
-    n: number
-  }
+  imageDefaults: ImageGenerationDefaults
   settings: AppSettings
   history: TimelineItem[]
   officeAttachmentHistory?: TimelineItem[]
@@ -763,6 +759,7 @@ export async function executeSafeAgentTool(
           throw new Error('No image generation model configured in Settings.')
         }
 
+        const geminiLayerMode = agentLayerMode(ctx.settings, model, ctx.imageProviderId, args.layer_mode, ctx.imageDefaults.geminiLayerMode)
         const explicitReferences = await resolveImageEditReferences(args, imageContext)
         const useSource = args.use_source_images ?? !explicitReferences.length
         const sourceAttachments = [
@@ -796,6 +793,7 @@ export async function executeSafeAgentTool(
         const genParams: ImageGenerationParams = {
           model,
           prompt,
+          geminiLayerMode,
           size:
             typeof args.size === 'string' && args.size.trim()
               ? args.size.trim()
@@ -916,7 +914,8 @@ export async function executeSafeAgentTool(
         if (
           (ctx.controlMode === 'auto_generate' || ctx.controlMode === 'unrestricted') &&
           (ctx.settings.autoMergePsdInAutoMode ?? true) &&
-          images.length > 0
+          images.length > 0 &&
+          !images[0].geminiLayer // A single background layer is not a complete PSD edit.
         ) {
           const sourcePsd = findLatestSourcePsdPath(
             ctx.primaryPsdPath,

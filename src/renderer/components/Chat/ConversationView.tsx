@@ -811,6 +811,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             size: p.size,
             quality: p.quality,
             background: p.background,
+            geminiLayerMode: p.geminiLayerMode,
             negativePrompt: p.negativePrompt ?? '',
             seed: p.seed
           })

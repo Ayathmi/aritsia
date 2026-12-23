@@ -27,7 +27,6 @@ import {
   getResponsesApiTools
 } from '@shared/agent-tools'
 import {
-  extractGeminiBlockReason,
   extractRawImageCandidates,
   parseBase64ImageData,
   parseImageSseEvent,
@@ -46,6 +45,7 @@ import {
   pruneHistoryForPrompt,
   resolveEffectiveImageConfig,
   resolveEffectiveTextConfig,
+  supportsGeminiLayers,
   sleepAbortable,
   withAutoRetry
 } from '../core/pure-engine'
@@ -54,6 +54,7 @@ import { buildOfficeWorkingCopyContext } from '../core/office-tools'
 import { buildGeneratedImageContext, getReferenceImageMimeType } from '../core/generated-image-tools'
 import { prepareMessageTurn, runTextTurn, TextRequestError, type TextFrameDisposition, type TextSseEvent } from '../core/text-turn'
 import { geminiEndpoint, geminiHeaders, geminiImageBody } from '../core/gemini'
+import { collectGeminiImages, GeminiImageResultError } from '../core/gemini-images'
 import { listRemoteModels } from '../core/model-discovery'
 
 function guessMimeType(filePath: string): string {
@@ -657,15 +658,15 @@ function saveBase64Image(
   return filePath
 }
 
-async function downloadImageToFile(url: string, destDir: string, signal?: AbortSignal): Promise<string> {
+async function downloadImageToFile(
+  url: string, destDir: string, signal?: AbortSignal,
+  fileName = `gen_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.png`
+): Promise<string> {
   const res = await fetch(url, { signal })
   if (!res.ok) throw new HttpRequestError(res.status, `Failed to download generated image: HTTP ${res.status}`)
   const arr = await res.arrayBuffer()
   fs.mkdirSync(destDir, { recursive: true })
-  const filePath = path.join(
-    destDir,
-    `gen_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.png`
-  )
+  const filePath = path.join(destDir, fileName)
   fs.writeFileSync(filePath, Buffer.from(arr))
   return filePath
 }
@@ -690,6 +691,9 @@ export async function runImageGenerationWithRetry(
     targetModel: string
   ): Promise<GeneratedImageItem[]> => {
     const cfg = resolveEffectiveImageConfig(req.settings, targetProviderId)
+    if (req.params.geminiLayerMode && !supportsGeminiLayers(req.settings, targetModel, targetProviderId)) {
+      throw new Error('Layered image generation requires Gemini Nano Banana 3 with Google generateContent.')
+    }
     const isLocalEngine = cfg.apiType === 'comfyui' || cfg.apiType === 'sd_webui'
     if (!cfg.apiKey && !isLocalEngine) {
       throw new Error('Image API key is not configured')
@@ -712,6 +716,9 @@ export async function runImageGenerationWithRetry(
       params: safeParams
     }
 
+    if (cfg.apiType === 'gemini') {
+      return executeGeminiImageGeneration(effectiveReq, cfg.baseUrl, cfg.apiKey)
+    }
     const { result } = await withAutoRetry(
       async () => {
         switch (cfg.apiType) {
@@ -723,8 +730,6 @@ export async function runImageGenerationWithRetry(
             return await executeBailianImageGeneration(effectiveReq, cfg.baseUrl, cfg.apiKey)
           case 'scnet':
             return await executeScnetImageGeneration(effectiveReq, cfg.baseUrl, cfg.apiKey)
-          case 'gemini':
-            return await executeGeminiImageGeneration(effectiveReq, cfg.baseUrl, cfg.apiKey)
           case 'comfyui':
             return await executeComfyUiImageGeneration(effectiveReq, cfg.baseUrl)
           case 'sd_webui':
@@ -766,7 +771,7 @@ export async function runImageGenerationWithRetry(
     const isAbort =
       primaryErr instanceof Error &&
       (primaryErr.name === 'AbortError' || /abort/i.test(primaryErr.message))
-    if (isAbort) throw primaryErr
+    if (isAbort || primaryErr instanceof GeminiImageResultError) throw primaryErr
 
     const candidates: Array<{ providerId?: string; model?: string }> = []
     if (Array.isArray(req.settings.taskRouting?.failoverImageList)) {
@@ -781,11 +786,12 @@ export async function runImageGenerationWithRetry(
       const m = (cand.model || '').trim()
       if (!m) continue
       if (cand.providerId === req.providerId && m === req.params.model) continue
+      if (req.params.geminiLayerMode && !supportsGeminiLayers(req.settings, m, cand.providerId)) continue
       try {
         return await executeSingleProvider(cand.providerId, m)
       } catch (e) {
         const subAbort = e instanceof Error && (e.name === 'AbortError' || /abort/i.test(e.message))
-        if (subAbort) throw e
+        if (subAbort || e instanceof GeminiImageResultError) throw e
         lastErr = e
       }
     }
@@ -1124,7 +1130,6 @@ async function executeGeminiImageGeneration(
 ): Promise<GeneratedImageItem[]> {
   const { params, generatedDir, signal } = req
   const endpoint = geminiEndpoint(baseUrl, params.model)
-  const targetCount = Math.max(1, Math.min(10, params.n))
   const parts: Array<Record<string, unknown>> = []
 
   for (const att of params.attachments || []) {
@@ -1146,31 +1151,17 @@ async function executeGeminiImageGeneration(
 
   const headers = geminiHeaders(baseUrl, apiKey)
   const body = JSON.stringify(geminiImageBody(params, parts))
-  const out: GeneratedImageItem[] = []
-  while (out.length < targetCount) {
+  return collectGeminiImages(req, async () => {
     const res = await fetch(endpoint, { method: 'POST', headers, body, signal })
     if (!res.ok) throw new HttpRequestError(res.status, await parseErrorResponse(res))
-    const json = (await res.json()) as Record<string, unknown>
-    const batch = await extractImagesFromGenericResponse(json, generatedDir, signal)
-    if (batch.length === 0) {
-      const blocked = extractGeminiBlockReason(json)
-      throw new Error(blocked || 'Google Gemini / Nano Banana returned no image data')
-    }
-    out.push(...batch)
-
-    if (out.length < targetCount && batch[0]?.path) {
-      req.emit({
-        requestId: req.requestId,
-        sessionId: req.sessionId,
-        itemId: req.itemId,
-        type: 'partial_image',
-        imagePath: batch[0].path,
-        partialIndex: out.length
-      })
-    }
-  }
-
-  return out.slice(0, targetCount)
+    return res.text()
+  }, async (fileName, source) => {
+    if ('url' in source) return downloadImageToFile(source.url, generatedDir, signal, fileName)
+    fs.mkdirSync(generatedDir, { recursive: true })
+    const filePath = path.join(generatedDir, fileName)
+    fs.writeFileSync(filePath, Buffer.from(source.base64, 'base64'))
+    return filePath
+  })
 }
 
 /**

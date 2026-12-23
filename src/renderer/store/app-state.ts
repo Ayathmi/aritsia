@@ -136,6 +136,7 @@ export interface ComposerSlice extends ComposerDraft {
     size?: ImageGenerationParams['size']
     quality?: ImageGenerationParams['quality']
     background?: ImageGenerationParams['background']
+    geminiLayerMode?: ImageGenerationParams['geminiLayerMode']
     n?: number
     negativePrompt?: string
     seed?: number | undefined
@@ -151,6 +152,7 @@ export interface ImageRequestSlice {
   activeImageTasks: Record<string, ActiveImageTask>
   sendImageGeneration: (override?: {
     prompt?: string
+    geminiLayerMode?: ImageGenerationParams['geminiLayerMode']
     attachments?: AttachmentItem[]
     originPromptItemId?: string
     sourcePsdPath?: string

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { executeSafeAgentTool, type AgentToolContext } from '../src/main/agent-executor'
@@ -120,6 +120,37 @@ const combinations = hosts.flatMap((host) => protocols.map((protocol) => ({ host
 afterEach(() => vi.unstubAllGlobals())
 
 describe('desktop chat → generate_image → native Gemini', () => {
+  it('uses a raster default, returns all layer IDs, and does not merge a background alone into a PSD', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aritsia-image-layers-'))
+    const primaryPsdPath = join(dir, 'original.psd')
+    const parts = ['QUJD', 'REVG', 'R0hJ'].map(data => ({ inlineData: { mimeType: 'image/png', data } }))
+    const { params, requests } = createHarness('desktop', 'chat_completions', () => ({
+      json: { candidates: [{ content: { parts } }] }
+    }))
+    params.settings.imageApi.apiType = 'gemini'
+    const call = vi.fn(async () => ({ width: 1024, height: 1024 }))
+    const ctx = {
+      ...params, controlMode: 'auto_generate', generatedDir: dir, generatedCountThisTurn: 0, generatedImages: new Map(),
+      imageModel: 'gemini-nano-banana-3', primaryPsdPath,
+      imageDefaults: { n: 1, size: 'auto', quality: 'auto', background: 'auto', geminiLayerMode: 'raster' },
+      storage: { getWorkspace: () => null, getStorageRoot: () => dir, getPsdLayerCacheDir: () => dir },
+      emitText: params.emit, usageStore: { record: vi.fn() }, python: { call }
+    } as unknown as AgentToolContext
+    try {
+      writeFileSync(primaryPsdPath, '')
+      const response = await executeSafeAgentTool('draw', 'generate_image', '{"prompt":"A lighthouse"}', ctx)
+      expect(requests).toHaveLength(1)
+      expect(response.payload).toMatchObject({
+        ok: true, imageCount: 3,
+        images: parts.map((_, index) => ({ image_id: expect.any(String), layer: { count: 3, index } }))
+      })
+      expect(ctx.generatedImages.size).toBe(3)
+      expect(call).not.toHaveBeenCalledWith('merge_image_into_psd', expect.anything())
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it.each([200, 403, 503])('routes the selected image provider and handles HTTP %i', async (status) => {
     const dir = mkdtempSync(join(tmpdir(), 'aritsia-image-tool-'))
     const prompt = '水墨风格的江南小镇，清晨薄雾'

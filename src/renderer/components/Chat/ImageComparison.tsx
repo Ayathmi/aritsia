@@ -1,4 +1,16 @@
 import { ChevronsLeftRight } from 'lucide-react'
+import type { TimelineItem } from '@shared/types'
+
+export function comparisonSourcePath(item: Pick<TimelineItem, 'imageParams' | 'attachments'>): string | undefined {
+  const references = item.imageParams?.attachments ?? item.attachments
+  const selected = references?.find((att) => att.selection || att.kind === 'selection')
+  if (!selected) return references?.[0]?.path
+
+  // The desktop agent may replace path with a converted crop. For GIF frames
+  // and PSD layers, path is the editable image, not the enclosing document.
+  if (selected.kind === 'image' || selected.kind === 'selection') return selected.sourcePath || selected.path
+  return selected.path
+}
 
 interface ImageComparisonProps {
   before: { path: string; label: string }

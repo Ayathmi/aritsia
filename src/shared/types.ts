@@ -259,6 +259,7 @@ export interface GenerationRecord {
   size: string
   quality: string
   background: string
+  geminiLayerMode?: GeminiLayerMode
   seed?: number
   requestId?: string
   maskPath?: string
@@ -800,11 +801,19 @@ export interface GeneratedImageItem {
   revisedPrompt?: string
   width?: number
   height?: number
+  /** Gemini raster layers in back-to-front order, with the background at index 0. */
+  geminiLayer?: { groupId: string; index: number; count: number }
+  /** The preview in path stays a bitmap. The original SVG is for file export only. */
+  layeredSvgPath?: string
+  layeredSvgMissing?: boolean
 }
+
+export type GeminiLayerMode = 'raster' | 'svg'
 
 export interface ImageGenerationParams {
   model: string
   prompt: string
+  geminiLayerMode?: GeminiLayerMode
   negativePrompt?: string
   seed?: number
   size: string
@@ -814,6 +823,8 @@ export interface ImageGenerationParams {
   inputFidelity?: 'low' | 'high'
   attachments: AttachmentItem[]
 }
+
+export type ImageGenerationDefaults = Pick<ImageGenerationParams, 'size' | 'quality' | 'background' | 'geminiLayerMode' | 'n'>
 
 export type TimelineItemRole = 'user' | 'assistant' | 'image_result' | 'system'
 

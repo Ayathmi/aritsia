@@ -1,6 +1,6 @@
 import type { AttachmentItem } from '@shared/types'
 import { describeGeneratedImage, resolveImageEditReferences, type GeneratedImageContext } from '../generated-image-tools'
-import { isLocalOnlyAttachment } from '../pure-engine'
+import { agentLayerMode, isLocalOnlyAttachment } from '../pure-engine'
 import { readImageDimensions } from './environment'
 import type { ModelRequests } from './model-requests'
 import type { Tasks } from './tasks'
@@ -27,6 +27,8 @@ export function createImageTool(
     }
 
     // Collect latest sendable (non-PSD) attachments
+    const model = ctx.imageModel || ctx.settings.defaultImageModel
+    const geminiLayerMode = agentLayerMode(ctx.settings, model, ctx.imageProviderId, args.layer_mode, ctx.imageDefaults.geminiLayerMode)
     const explicitReferences = await resolveImageEditReferences(args, imageContext)
     let refAtts: AttachmentItem[] = []
     const useSource = args.use_source_images ?? args.use_latest_attachments ?? !explicitReferences.length
@@ -43,7 +45,8 @@ export function createImageTool(
       }
     }
     const imgParams = {
-      model: ctx.imageModel || ctx.settings.defaultImageModel,
+      model,
+      geminiLayerMode,
       prompt,
       size: typeof args.size === 'string' && args.size ? args.size : ctx.imageDefaults.size,
       quality:

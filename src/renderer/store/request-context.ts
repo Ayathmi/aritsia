@@ -1,6 +1,26 @@
-import type { AppSettings, AttachmentItem, Session } from '@shared/types'
+import type { AppSettings, AttachmentItem, GeminiLayerMode, ImageGenerationDefaults, Session } from '@shared/types'
+import { supportsGeminiLayers } from '../../core/pure-engine'
 import type { AppState } from './app-state'
-import { startChat } from './composer-drafts'
+import { startChat, type ModelChoice } from './composer-drafts'
+
+export function selectedImageConfig(settings: AppSettings, selection: ModelChoice, agent?: ModelChoice | null) {
+  const imageModel = agent?.selectedImageModel || selection.selectedImageModel || settings.defaultImageModel
+  const imageProviderId = agent?.selectedImageProviderId || selection.selectedImageProviderId || settings.defaultImageProviderId
+  return { imageModel, imageProviderId, nanoBanana3: supportsGeminiLayers(settings, imageModel, imageProviderId) }
+}
+
+export function imageDefaults(
+  state: AppState, nanoBanana3: boolean, override?: { geminiLayerMode?: GeminiLayerMode }
+): ImageGenerationDefaults {
+  const mode = override && 'geminiLayerMode' in override ? override.geminiLayerMode : state.geminiLayerMode
+  return {
+    size: state.imageSize,
+    quality: state.imageQuality,
+    background: state.imageBackground,
+    n: state.imageCount,
+    ...(mode && nanoBanana3 && { geminiLayerMode: mode })
+  }
+}
 
 export function findPrimaryPsd(attachments: AttachmentItem[], existing?: string): string | undefined {
   for (const att of attachments) {

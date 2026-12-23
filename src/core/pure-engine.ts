@@ -8,6 +8,7 @@ import type {
   AskQuestionState,
   CompactionStrategy,
   AttachmentItem,
+  GeminiLayerMode,
   ProviderConfig,
   ProviderModelEntry,
   StatsBucketPoint,
@@ -26,6 +27,7 @@ import {
   normalizeBaseUrl
 } from '@shared/models'
 import { extname } from './path-utils'
+import { isNanoBanana3 } from '@shared/image-response'
 import { formatOfficeToolHistory, isOfficeToolHistory } from './office-tools'
 import { validateEndpointBaseUrl, wrapUntrustedContent } from '@shared/security'
 
@@ -485,9 +487,30 @@ export function resolveEffectiveTextConfig(settings: AppSettings, providerId?: s
   return { apiType, ...endpointCredentials(provider ?? settings.textApi, getDefaultTextBaseUrl(apiType)) }
 }
 
-export function resolveEffectiveImageConfig(settings: AppSettings, providerId?: string) {
+function imageProvider(settings: AppSettings, providerId?: string) {
   const id = providerId || settings.defaultImageProviderId
-  const provider = settings.providers?.find((p) => id ? p.id === id : p.enableImageModels !== false)
+  return settings.providers?.find((p) => id ? p.id === id : p.enableImageModels !== false)
+}
+
+export function supportsGeminiLayers(settings: AppSettings, model: string, providerId?: string) {
+  return isNanoBanana3(model) && (imageProvider(settings, providerId)?.imageApiType ?? settings.imageApi.apiType) === 'gemini'
+}
+
+export function agentLayerMode(
+  settings: AppSettings, model: string, providerId: string | undefined,
+  requested: unknown, defaultMode?: GeminiLayerMode
+): GeminiLayerMode | undefined {
+  if (requested === 'standard') return undefined
+  if (requested === undefined) return defaultMode && supportsGeminiLayers(settings, model, providerId) ? defaultMode : undefined
+  if (requested !== 'raster' && requested !== 'svg') throw new Error('layer_mode must be standard, raster or svg.')
+  if (!supportsGeminiLayers(settings, model, providerId)) {
+    throw new Error('Layered output requires gemini-nano-banana-3 with Google generateContent.')
+  }
+  return requested
+}
+
+export function resolveEffectiveImageConfig(settings: AppSettings, providerId?: string) {
+  const provider = imageProvider(settings, providerId)
   const apiType = provider?.imageApiType ?? settings.imageApi.apiType
   const source = provider ?? (settings.useSameApiKey ? settings.textApi : settings.imageApi)
   return { apiType, ...endpointCredentials(source, getDefaultImageBaseUrl(apiType)) }

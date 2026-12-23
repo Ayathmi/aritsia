@@ -39,6 +39,7 @@ import { isSupportedArtFile, resolveModelProfile } from '@shared/models'
 import { compileWorkflowToPrompt } from '@shared/workflow-engine'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { selectedImageConfig } from '../../store/request-context'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { ChatDialog } from './ChatDialog'
 import { PsdLayerPopover } from './PsdLayerPopover'
@@ -103,6 +104,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const imageSize = useAppStore((s) => s.imageSize)
   const imageQuality = useAppStore((s) => s.imageQuality)
   const imageBackground = useAppStore((s) => s.imageBackground)
+  const geminiLayerMode = useAppStore((s) => s.geminiLayerMode)
   const imageCount = useAppStore((s) => s.imageCount)
   const imageNegativePrompt = useAppStore((s) => s.imageNegativePrompt)
   const imageSeed = useAppStore((s) => s.imageSeed)
@@ -167,6 +169,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const isBusyForCurrentMode = composerMode === 'text' ? isStreamingText : isGeneratingImg
 
   const selection = session ?? draftModels
+  const { imageModel, imageProviderId, nanoBanana3 } = selectedImageConfig(settings, selection, activeSubAgent)
+  const layerMode = nanoBanana3 ? geminiLayerMode : undefined
   const providers = settings.providers || []
   const currentProviderId =
     composerMode === 'text'
@@ -175,16 +179,12 @@ export const Composer: React.FC<ComposerProps> = ({
         settings.defaultTextProviderId ||
         providers[0]?.id ||
         ''
-      : activeSubAgent?.selectedImageProviderId ||
-        selection.selectedImageProviderId ||
-        settings.defaultImageProviderId ||
-        providers[0]?.id ||
-        ''
+      : imageProviderId || providers[0]?.id || ''
 
   const currentModel =
     composerMode === 'text'
       ? activeSubAgent?.selectedTextModel || selection.selectedTextModel || settings.defaultTextModel
-      : activeSubAgent?.selectedImageModel || selection.selectedImageModel || settings.defaultImageModel
+      : imageModel
 
   const currentEffort = activeSubAgent?.selectedReasoningEffort ?? selection.selectedReasoningEffort ?? settings.reasoningEffort ?? ''
   const reasoning = composerMode === 'text' ? resolveModelProfile(currentModel, settings.modelProfiles) : null
@@ -302,17 +302,23 @@ export const Composer: React.FC<ComposerProps> = ({
     { value: 'high', label: t(locale, 'qualityHigh'), icon: <SignalHigh size={15} aria-hidden /> }
   ]
 
-  const bgOptions = [
-    { value: 'auto', label: t(locale, 'bgAuto'), icon: <Sparkles size={15} aria-hidden /> },
+  const bgOptions: MenuOption[] = [
+    { value: 'auto', label: t(locale, nanoBanana3 ? 'bgLayersAuto' : 'bgAuto'), icon: <Sparkles size={15} aria-hidden /> },
     { value: 'transparent', label: t(locale, 'bgTransparent'), icon: <SquareDashed size={15} aria-hidden /> },
     { value: 'opaque', label: t(locale, 'bgOpaque'), icon: <Square size={15} aria-hidden /> }
   ]
+  if (nanoBanana3) {
+    bgOptions.push(
+      { value: 'raster', label: t(locale, 'bgLayersPng'), detail: t(locale, 'bgLayersPngDetail'), icon: <Layers size={15} aria-hidden /> },
+      { value: 'svg', label: t(locale, 'bgLayersSvg'), detail: t(locale, 'bgLayersSvgDetail'), icon: <Layers size={15} aria-hidden /> }
+    )
+  }
 
   const countOptions = Array.from({ length: 10 }, (_, idx) => {
     const n = idx + 1
     return {
       value: String(n),
-      label: locale === 'zh_CN' ? `${n}${t(locale, 'countSuffix')}` : `×${n}`
+      label: zh ? `${n}${t(locale, layerMode ? 'layerSetSuffix' : 'countSuffix')}` : `×${n}`
     }
   })
 
@@ -401,22 +407,24 @@ export const Composer: React.FC<ComposerProps> = ({
                 }
                 className="w-full resize-none bg-transparent text-[15px] leading-[1.55] ag-negative-prompt focus:outline-none min-h-[24px] max-h-[min(120px,19dvh)]"
               />
-              <div className="flex items-center gap-2.5">
-                <span className="text-[12px] text-ag-secondary shrink-0">
-                  {locale === 'zh_CN' ? '随机种子' : 'Random Seed'}
-                </span>
-                <input
-                  type="number"
-                  value={imageSeed ?? ''}
-                  onChange={(e) => {
-                    const raw = e.target.value.trim()
-                    setImageOptions({ seed: raw === '' ? undefined : Number(raw) })
-                  }}
-                  placeholder={locale === 'zh_CN' ? '随机' : 'Random'}
-                  aria-label={locale === 'zh_CN' ? '随机种子' : 'Random seed'}
-                  className="md-field w-28 min-w-0"
-                />
-              </div>
+              {!nanoBanana3 && (
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[12px] text-ag-secondary shrink-0">
+                    {locale === 'zh_CN' ? '随机种子' : 'Random Seed'}
+                  </span>
+                  <input
+                    type="number"
+                    value={imageSeed ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim()
+                      setImageOptions({ seed: raw === '' ? undefined : Number(raw) })
+                    }}
+                    placeholder={locale === 'zh_CN' ? '随机' : 'Random'}
+                    aria-label={locale === 'zh_CN' ? '随机种子' : 'Random seed'}
+                    className="md-field w-28 min-w-0"
+                  />
+                </div>
+              )}
             </div>
           )}
           <div
@@ -788,21 +796,25 @@ export const Composer: React.FC<ComposerProps> = ({
               <MenuSelect
                 compact
                 side="top"
-                label={t(locale, 'backgroundLabel')}
+                label={t(locale, nanoBanana3 ? 'bgLayersLabel' : 'backgroundLabel')}
+                width={nanoBanana3 ? 268 : undefined}
                 compactLabel={
                   <span className="ag-param-short">
-                    <Blend size={14} aria-hidden />{shortBackground[imageBackground]}
+                    {nanoBanana3 ? <Layers size={14} aria-hidden /> : <Blend size={14} aria-hidden />}
+                    {layerMode ? (layerMode === 'svg' ? 'SVG' : 'PNG') : shortBackground[imageBackground]}
                   </span>
                 }
                 valueClassName="ag-param-name truncate"
-                value={imageBackground}
+                value={layerMode ?? imageBackground}
                 options={bgOptions}
-                onChange={(background) => setImageOptions({ background: background as ImageGenerationParams['background'] })}
+                onChange={(value) => setImageOptions(value === 'raster' || value === 'svg'
+                  ? { background: 'auto', geminiLayerMode: value }
+                  : { background: value as ImageGenerationParams['background'], geminiLayerMode: undefined })}
               />
               <MenuSelect
                 compact
                 side="top"
-                label={t(locale, 'countLabel')}
+                label={t(locale, layerMode ? 'layerSetCount' : 'countLabel')}
                 value={String(imageCount)}
                 options={countOptions}
                 onChange={(n) => setImageOptions({ n: Number(n) })}
@@ -816,7 +828,7 @@ export const Composer: React.FC<ComposerProps> = ({
               >
                 <SlidersHorizontal aria-hidden size={15} />
                 <span className="ag-advanced-label">{locale === 'zh_CN' ? '更多设置' : 'More settings'}</span>
-                {(imageNegativePrompt || imageSeed !== undefined) && <span className="size-1.5 rounded-full bg-ag-accent" />}
+                {(imageNegativePrompt || (!nanoBanana3 && imageSeed !== undefined)) && <span className="size-1.5 rounded-full bg-ag-accent" />}
               </button>
             </div>
           )}
@@ -934,11 +946,12 @@ export const Composer: React.FC<ComposerProps> = ({
         open={batchModalOpen}
         workspaceId={workspaceId}
         sessionId={session?.id || 'draft'}
-        imageProviderId={session?.selectedImageProviderId || settings.defaultImageProviderId}
-        imageModel={session?.selectedImageModel || settings.defaultImageModel}
+        imageProviderId={imageProviderId}
+        imageModel={imageModel}
         imageSize={imageSize}
         imageQuality={imageQuality}
         imageBackground={imageBackground}
+        geminiLayerMode={layerMode}
         onClose={() => setBatchModalOpen(false)}
       />
 

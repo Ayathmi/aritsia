@@ -174,6 +174,7 @@ export function registerImageHandlers(services: ImageServices): void {
             size: payload.params.size,
             quality: payload.params.quality,
             background: payload.params.background,
+            geminiLayerMode: payload.params.geminiLayerMode,
             seed: payload.params.seed,
             requestId: payload.requestId,
             maskPath: maskAtt?.selection?.inpaintMaskPath,

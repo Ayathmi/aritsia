@@ -6,7 +6,7 @@ import type {
   ControlMode,
   GifDisassembleResult,
   ImageGenEvent,
-  ImageGenerationParams,
+  ImageGenerationDefaults,
   IterationGoal,
   McpServerConfig,
   McpServerRuntimeState,
@@ -211,12 +211,7 @@ export const aritsiaApi: AritsiaBridge = {
       imageProviderId?: string
       imageModel?: string
       primaryPsdPath?: string
-      imageDefaults?: {
-        size: string
-        quality: ImageGenerationParams['quality']
-        background: ImageGenerationParams['background']
-        n: number
-      }
+      imageDefaults?: ImageGenerationDefaults
       activeGoal?: IterationGoal | null
       history: TimelineItem[]
     }): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('openai:sendText', payload),
@@ -273,6 +268,7 @@ export const aritsiaApi: AritsiaBridge = {
 
     mergeToPsd: (payload) => ipcRenderer.invoke('art:mergeToPsd', payload),
 
+    exportLayeredSvg: (payload) => ipcRenderer.invoke('art:exportLayeredSvg', payload),
     exportPng: (payload) => ipcRenderer.invoke('art:exportPng', payload),
 
     renderOfficeScreenshots: (payload: {

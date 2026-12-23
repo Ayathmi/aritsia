@@ -10,6 +10,31 @@ export function registerExportHandlers(
   { storage, python }: Pick<IpcServices, 'storage' | 'python'>
 ): void {
   ipcMain.handle(
+    'art:exportLayeredSvg',
+    async (event, payload: { workspaceId: string; svgPath: string }) => {
+      assertAuthorizedSender(event)
+      const ws = storage.getWorkspace(assertNonEmptyString(payload?.workspaceId, 'workspaceId'))
+      const source = assertNonEmptyString(payload?.svgPath, 'svgPath')
+      if (!ws) throw new Error('Workspace not found')
+      const root = storage.getWorkspaceGeneratedDir(ws)
+      const relative = path.relative(root, source)
+      if (!/^(?:batch-[a-zA-Z0-9]+[\\/])?gen_[\w-]+\.svg$/.test(relative)) {
+        throw new Error('Expected a generated SVG in this workspace')
+      }
+      const result = await dialog.showSaveDialog(getMainWindow() ?? undefined!, {
+        defaultPath: path.join(ws.primaryFolder || storage.getStorageRoot(), path.basename(source)),
+        filters: [{ name: 'Layered SVG (*.svg)', extensions: ['svg'] }]
+      })
+      if (result.canceled || !result.filePath) return { canceled: true }
+      // Copy the original bytes, including embedded images and editable text.
+      const file = path.join(fs.realpathSync.native(root), relative)
+      if (fs.realpathSync.native(file) !== file) throw new Error('Unexpected SVG link')
+      await fs.promises.copyFile(file, result.filePath)
+      return { canceled: false, outputPath: result.filePath }
+    }
+  )
+
+  ipcMain.handle(
     'art:exportPng',
     async (
       _ev,

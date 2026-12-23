@@ -293,6 +293,11 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
           enum: ['auto', 'transparent', 'opaque'],
           description: 'Optional background setting.'
         },
+        layer_mode: {
+          type: 'string',
+          enum: ['standard', 'raster', 'svg'],
+          description: 'Only for gemini-nano-banana-3 on Google generateContent. Choose raster for aligned PNG layers from back to front, svg for an editable layered SVG with PNG preview (up to 2K), or standard for a single flattened image. Omit to follow the user’s setting. For layered output, n counts complete sets.'
+        },
         n: {
           type: 'integer',
           minimum: 1,

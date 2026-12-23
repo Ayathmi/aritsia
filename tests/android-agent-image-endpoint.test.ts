@@ -29,7 +29,7 @@ interface NativeHttpRequest {
 
 // Stub only native I/O. The text turn must dispatch a real generate_image tool and
 // feed its result into the next text request, even if the image gateway refuses it.
-function createHost(status: number, spawnChild = false) {
+function createHost(status: number, spawnChild = false, layer_mode?: 'svg' | 'raster') {
   const text: NativeHttpRequest[] = []
   const images: NativeHttpRequest[] = []
   const saved: string[] = []
@@ -62,7 +62,7 @@ function createHost(status: number, spawnChild = false) {
             text.push(params)
             const call = spawnChild && text.length === 1
               ? { id: 'spawn', type: 'function', function: { name: 'spawn_subagent', arguments: JSON.stringify({ task: prompt }) } }
-              : { id: 'make-image', type: 'function', function: { name: 'generate_image', arguments: JSON.stringify({ prompt }) } }
+              : { id: 'make-image', type: 'function', function: { name: 'generate_image', arguments: JSON.stringify({ prompt, layer_mode }) } }
             const choice = text.length <= (spawnChild ? 2 : 1)
               ? { message: { tool_calls: [call] }, finish_reason: 'tool_calls' }
               : { message: { content: 'Finished.' }, finish_reason: 'stop' }
@@ -75,6 +75,7 @@ function createHost(status: number, spawnChild = false) {
               return reply({ status, ok: false, text: JSON.stringify({ error: { message: '服务拥挤无法使用' } }) })
             }
             const parts = [{ inlineData: { mimeType: 'image/png', data: 'QUJD' } }]
+            if (layer_mode === 'svg') parts.unshift({ inlineData: { mimeType: 'image/svg+xml', data: 'PHN2Zy8+' } })
             return reply({ status: 200, ok: true, text: JSON.stringify({ candidates: [{ content: { parts } }] }) })
           }
           default: throw new Error('Unexpected Android operation ' + method)
@@ -88,6 +89,26 @@ function createHost(status: number, spawnChild = false) {
 }
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('forwards an Android Agent SVG request and returns one preview ID for both files', async () => {
+  const { bridge, text, images, saved } = createHost(200, false, 'svg')
+  const [workspace] = await bridge.workspace.list()
+  const session = await bridge.session.create({ workspaceId: workspace.id, kind: 'chat' })
+  const result = await bridge.openai.sendText({
+    requestId: 'svg', sessionId: session.id, workspaceId: workspace.id, itemId: 'reply',
+    providerId: 'chat', model: 'text-model', imageProviderId: 'creative', imageModel: 'gemini-nano-banana-3',
+    imageDefaults: { size: 'auto', quality: 'auto', background: 'auto', n: 1, geminiLayerMode: 'raster' },
+    controlMode: 'auto_generate',
+    history: [{ id: 'user', role: 'user', mode: 'text', createdAt: 1, content: 'Generate an editable poster' }]
+  })
+  expect(result).toEqual({ ok: true })
+  expect(images).toHaveLength(1)
+  expect(JSON.parse(images[0].body).generationConfig.imageConfig.task).toBe('SVG_LAYERING')
+  expect(saved.sort()).toEqual(['PHN2Zy8+', 'QUJD'])
+  const response = JSON.parse(text[1].body).messages.at(-1)
+  expect(JSON.parse(response.content)).toMatchObject({ ok: true, count: 1, images: [{ layered_svg: true }] })
+  expect(response.content).not.toContain('/app/')
+})
 
 it.each([200, 403])('routes Android generate_image to the selected native Gemini relay once (HTTP %i)', async (status) => {
   const { bridge, text, images, saved } = createHost(status)

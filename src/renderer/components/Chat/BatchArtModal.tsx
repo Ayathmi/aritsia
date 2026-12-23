@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Layers, FolderArchive, Plus, Play, Square, CheckCircle2, Loader2, ExternalLink, Trash2 } from 'lucide-react'
-import type { AttachmentItem } from '@shared/types'
+import type { AttachmentItem, GeminiLayerMode } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { t } from '@shared/i18n'
@@ -15,6 +15,7 @@ interface BatchArtModalProps {
   imageSize: string
   imageQuality: 'auto' | 'low' | 'medium' | 'high'
   imageBackground: 'auto' | 'transparent' | 'opaque'
+  geminiLayerMode?: GeminiLayerMode
   onClose: () => void
 }
 
@@ -22,7 +23,7 @@ interface BatchItemState {
   id: string
   attachment: AttachmentItem
   status: 'pending' | 'running' | 'done' | 'error'
-  outputPath?: string
+  outputPaths?: string[]
   error?: string
 }
 
@@ -51,6 +52,7 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
   imageSize,
   imageQuality,
   imageBackground,
+  geminiLayerMode,
   onClose
 }) => {
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
@@ -141,12 +143,15 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
               size: imageSize,
               quality: imageQuality,
               background: imageBackground,
+              geminiLayerMode,
               n: 1,
               attachments: [current.attachment]
             }
           })
           if (res.ok && res.images?.[0]?.path) {
-            updateItem({ status: 'done', outputPath: res.images[0].path })
+            const outputPaths = res.images.flatMap((image) =>
+              image.layeredSvgPath ? [image.path, image.layeredSvgPath] : [image.path])
+            updateItem({ status: 'done', outputPaths })
           } else if (res.error === 'ABORTED' || run.cancelled) {
             run.cancelled = true
             updateItem({ status: 'pending' })
@@ -171,7 +176,7 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
   }
 
   const handleArchiveOutputs = async () => {
-    const completed = items.filter((i) => i.status === 'done' && i.outputPath)
+    const completed = items.filter((i) => i.status === 'done')
     if (completed.length === 0 || !window.aritsia.history) return
     const res = await window.aritsia.history.archiveBatch({
       workspaceId,
@@ -179,11 +184,9 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
       role: roleName,
       version: versionTag,
       template: archiveTemplate,
-      items: completed.map((c) => ({
-        imagePath: c.outputPath!,
-        name: c.attachment.name,
-        size: imageSize
-      }))
+      items: completed.flatMap((c) => (c.outputPaths ?? []).map((imagePath) => ({
+        imagePath, name: c.attachment.name, size: imageSize
+      })))
     })
     setArchiveResultRoot(res.targetRoot)
     showToast(
@@ -199,7 +202,7 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
     <ChatDialog
       icon={Layers}
       title={locale === 'zh_CN' ? '批处理出图与结构化归档' : 'Batch Art Pipeline & Archiver'}
-      detail={imageModel + ' (' + imageSize + ')'}
+      detail={[imageModel, imageSize, geminiLayerMode && t(locale, geminiLayerMode === 'raster' ? 'bgLayersPng' : 'bgLayersSvg')].filter(Boolean).join(' · ')}
       className="max-w-[820px]"
       onClose={handleClose}
     >
@@ -244,15 +247,15 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <img
-                  src={window.aritsia.toFileUrl(it.outputPath || it.attachment.path)}
+                  src={window.aritsia.toFileUrl(it.outputPaths?.[0] || it.attachment.path)}
                   alt={it.attachment.name}
                   className="w-10 h-10 rounded-lg object-cover bg-checkerboard shrink-0"
                 />
                 <div className="min-w-0">
                   <div className="text-sm text-ag-text truncate">{it.attachment.name}</div>
-                  <div className="text-[11px] text-ag-muted truncate">
+                  <div className="text-[11px] text-ag-muted truncate" title={it.outputPaths?.join('\n')}>
                     {it.status === 'done'
-                      ? it.outputPath
+                      ? it.outputPaths?.join(' · ')
                       : it.error || it.status}
                   </div>
                 </div>

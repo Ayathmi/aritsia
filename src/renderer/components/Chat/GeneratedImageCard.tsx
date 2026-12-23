@@ -21,7 +21,7 @@ import type { GeneratedImageItem, TimelineItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { ChatImageActions } from './ChatImageActions'
-import { ImageComparison } from './ImageComparison'
+import { comparisonSourcePath, ImageComparison } from './ImageComparison'
 
 interface GeneratedImageCardProps {
   workspaceId: string
@@ -54,12 +54,12 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
   const [selectedIdx, setSelectedIdx] = useState(0)
   const [compareMode, setCompareMode] = useState(false)
   const [sliderPos, setSliderPos] = useState(50)
-  const [savingImage, setSavingImage] = useState(false)
+  const [savingFormat, setSavingFormat] = useState<'png' | 'svg' | null>(null)
+  const savingImage = savingFormat !== null
 
   const images = item.images || []
   const activeImage = images[selectedIdx] || images[0]
-  const sourceRefAtt = item.imageParams?.attachments?.[0]
-  const sourceRefPath = sourceRefAtt?.selection?.extractedPath || sourceRefAtt?.path
+  const sourceRefPath = comparisonSourcePath(item)
   const isZh = locale === 'zh_CN'
   const interrupted = item.interrupted && !activeImage
   const busy = (item.isStreaming && !interrupted && !item.error) || savingImage
@@ -68,26 +68,35 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
     : isZh ? '展开生成结果' : 'Expand image results'
   const imageCount = isZh ? `${images.length} 张` : `${images.length} ${images.length === 1 ? 'image' : 'images'}`
 
-  const handleAndroidDirectSave = async () => {
-    if (!activeImage || savingImage) return
-    setSavingImage(true)
+  const layerGroups = [...new Set(images.flatMap((img) => img.geminiLayer ? [img.geminiLayer.groupId] : []))]
+  const layerLabel = (layer: NonNullable<GeneratedImageItem['geminiLayer']>) => {
+    const position = t(locale, 'layerPosition', { index: layer.index + 1, count: layer.count })
+    if (layerGroups.length < 2) return position
+    return t(locale, 'layerSet', { number: layerGroups.indexOf(layer.groupId) + 1 }) + ' · ' + position
+  }
+
+  const handleSave = async (format: 'png' | 'svg') => {
+    const source = format === 'svg' ? activeImage?.layeredSvgPath : activeImage?.path
+    if (!source || savingImage) return
+    setSavingFormat(format)
     try {
-      const suggested =
-        activeImage.path.split(/[\\/]/).pop() || `aritsia_${Date.now()}.png`
-      const res = await window.aritsia.art.exportPng({
-        workspaceId,
-        imagePath: activeImage.path,
-        suggestedName: suggested,
-        model: item.model,
-        prompt: item.content
-      })
+      const suggested = source.split(/[\\/]/).pop() || `aritsia_${Date.now()}.${format}`
+      const res = format === 'svg'
+        ? await window.aritsia.art.exportLayeredSvg({ workspaceId, svgPath: source })
+        : await window.aritsia.art.exportPng({
+            workspaceId,
+            imagePath: source,
+            suggestedName: suggested,
+            model: item.model,
+            prompt: item.content
+          })
       if (!res.canceled) {
         showToast(t(locale, 'imageSavedToast', { path: res.outputPath || suggested }))
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err))
     } finally {
-      setSavingImage(false)
+      setSavingFormat(null)
     }
   }
 
@@ -186,13 +195,26 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
               </button>
             )}
 
-            {/* Multi-image selector strip if n > 1 */}
+            {activeImage.geminiLayer && activeImage.geminiLayer.count > 1 && (
+              <div className="flex items-center gap-1.5 text-xs text-ag-secondary">
+                <Layers className="size-3.5 shrink-0" aria-hidden="true" />
+                {layerLabel(activeImage.geminiLayer)} · {t(locale, 'bottomToTop')}
+              </div>
+            )}
+            {(activeImage.layeredSvgMissing || activeImage.geminiLayer?.count === 1) && (
+              <div role="status" className="flex items-center gap-1.5 text-xs text-ag-warn">
+                <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                {t(locale, activeImage.layeredSvgMissing ? 'missingLayeredSvg' : 'singleLayerResult')}
+              </div>
+            )}
+
             {images.length > 1 && (
               <div className="flex items-center gap-2 overflow-x-auto pb-1">
                 {images.map((img, idx) => (
                   <button
                     key={img.id}
                     type="button"
+                    title={img.geminiLayer ? layerLabel(img.geminiLayer) : undefined}
                     aria-pressed={idx === selectedIdx}
                     onClick={() => setSelectedIdx(idx)}
                     className={`w-16 h-16 rounded-lg bg-checkerboard overflow-hidden border-2 shrink-0 transition ${
@@ -203,7 +225,7 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
                   >
                     <img
                       src={window.aritsia.toFileUrl(img.path)}
-                      alt={isZh ? `第 ${idx + 1} 张` : `Variant ${idx + 1}`}
+                      alt={img.geminiLayer ? layerLabel(img.geminiLayer) : isZh ? `第 ${idx + 1} 张` : `Variant ${idx + 1}`}
                       className="w-full h-full object-cover"
                     />
                   </button>
@@ -282,20 +304,27 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
             </button>
           )}
 
+          {activeImage?.layeredSvgPath && (
+            <button type="button" disabled={savingImage} onClick={() => void handleSave('svg')} className="ag-toolbar-action">
+              {savingFormat === 'svg' ? <Loader2 className="size-3.5 animate-spin" /> : <Layers className="size-3.5" />}
+              {t(locale, 'saveLayeredSvgBtn')}
+            </button>
+          )}
+
           {activeImage &&
             (isAndroid ? (
               <button
                 type="button"
                 disabled={savingImage}
-                onClick={() => void handleAndroidDirectSave()}
+                onClick={() => void handleSave('png')}
                 className={saveAction}
               >
-                {savingImage ? (
+                {savingFormat === 'png' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <Download className="w-3.5 h-3.5" />
                 )}
-                <span>{t(locale, 'saveImageBtn')}</span>
+                <span>{t(locale, 'saveImageBtn')}{activeImage.layeredSvgPath ? ' PNG' : ''}</span>
               </button>
             ) : (
               <button

@@ -9,6 +9,7 @@ import type {
   GenerationRecord,
   GifDisassembleResult,
   ImageGenEvent,
+  ImageGenerationDefaults,
   ImageGenerationParams,
   IterationGoal,
   McpServerConfig,
@@ -213,12 +214,7 @@ export interface AritsiaBridge {
       imageProviderId?: string
       imageModel?: string
       primaryPsdPath?: string
-      imageDefaults?: {
-        size: string
-        quality: ImageGenerationParams['quality']
-        background: ImageGenerationParams['background']
-        n: number
-      }
+      imageDefaults?: ImageGenerationDefaults
       activeGoal?: IterationGoal | null
       history: TimelineItem[]
     }) => Promise<{ ok: boolean; error?: string }>
@@ -348,6 +344,11 @@ export interface AritsiaBridge {
       backupPath?: string | null
       mtimeMs?: number
     }>
+
+    exportLayeredSvg: (payload: {
+      workspaceId: string
+      svgPath: string
+    }) => Promise<{ canceled: boolean; outputPath?: string }>
 
     exportPng: (payload: {
       workspaceId: string

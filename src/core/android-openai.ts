@@ -30,7 +30,6 @@ import {
   getResponsesApiTools
 } from '@shared/agent-tools'
 import {
-  extractGeminiBlockReason,
   extractRawImageCandidates,
   parseBase64ImageData,
   parseImageSseEvent,
@@ -44,6 +43,7 @@ import {
   pruneHistoryForPrompt,
   resolveEffectiveImageConfig,
   resolveEffectiveTextConfig,
+  supportsGeminiLayers,
   sleepAbortable,
   withAutoRetry
 } from './pure-engine'
@@ -52,6 +52,7 @@ import { buildOfficeWorkingCopyContext } from './office-tools'
 import { buildGeneratedImageContext, getReferenceImageMimeType } from './generated-image-tools'
 import { prepareMessageTurn, runTextTurn, TextRequestError, type TextFrameDisposition, type TextProtocol, type TextSseEvent } from './text-turn'
 import { geminiEndpoint, geminiHeaders, geminiImageBody } from './gemini'
+import { collectGeminiImages } from './gemini-images'
 import { listRemoteModels } from './model-discovery'
 import { validateEndpointBaseUrl } from '@shared/security'
 import { runContextCompaction } from './compaction'
@@ -546,6 +547,9 @@ export async function runImageGenerationNativeWithRetry(
   req: NativeGenerateImagesParams
 ): Promise<GeneratedImageItem[]> {
   const cfg = resolveEffectiveImageConfig(req.settings, req.providerId)
+  if (req.params.geminiLayerMode && !supportsGeminiLayers(req.settings, req.params.model, req.providerId)) {
+    throw new Error('Layered image generation requires Gemini Nano Banana 3 with Google generateContent.')
+  }
   const endpoint = validateEndpointBaseUrl(cfg.baseUrl)
   if (!endpoint.ok) throw new Error(endpoint.error || 'Invalid Image API Base URL')
   if (!cfg.apiKey) throw new Error('Image API key is not configured')
@@ -557,6 +561,7 @@ export async function runImageGenerationNativeWithRetry(
     type: 'start'
   })
 
+  if (cfg.apiType === 'gemini') return executeGeminiImageNative(req, cfg.baseUrl, cfg.apiKey)
   const { result } = await withAutoRetry(
     async () => {
       switch (cfg.apiType) {
@@ -568,8 +573,6 @@ export async function runImageGenerationNativeWithRetry(
           return await executeBailianImageNative(req, cfg.baseUrl, cfg.apiKey)
         case 'scnet':
           return await executeScnetImageNative(req, cfg.baseUrl, cfg.apiKey)
-        case 'gemini':
-          return await executeGeminiImageNative(req, cfg.baseUrl, cfg.apiKey)
         case 'images':
         default:
           return await executeImagesApiNative(req, cfg.baseUrl, cfg.apiKey)
@@ -1089,7 +1092,6 @@ async function executeGeminiImageNative(
 ): Promise<GeneratedImageItem[]> {
   const { params, generatedDir } = req
   const endpoint = geminiEndpoint(baseUrl, params.model)
-  const targetCount = Math.max(1, Math.min(10, params.n))
   const parts: Array<Record<string, unknown>> = []
 
   for (const att of params.attachments || []) {
@@ -1111,33 +1113,20 @@ async function executeGeminiImageNative(
 
   const headers = geminiHeaders(baseUrl, apiKey)
   const body = JSON.stringify(geminiImageBody(params, parts))
-  const out: GeneratedImageItem[] = []
-  while (out.length < targetCount) {
-    if (req.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+  return collectGeminiImages(req, async () => {
     const res = await invokeNative<NativeHttpResponse>('http.request', {
       requestId: req.requestId, url: endpoint, method: 'POST', headers, body
     })
-    if (req.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    req.signal.throwIfAborted()
     if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
-    const json = JSON.parse(res.text || '{}') as Record<string, unknown>
-    const batch = await extractImagesFromResponseNative(json, generatedDir, req.requestId)
-    if (batch.length === 0) {
-      const blocked = extractGeminiBlockReason(json)
-      throw new Error(blocked || 'Google Gemini / Nano Banana returned no image data')
+    return res.text
+  }, async (fileName, source) => {
+    const filePath = joinPath(generatedDir, fileName)
+    if ('url' in source) {
+      await invokeNative('http.downloadFile', { requestId: req.requestId, url: source.url, destPath: filePath })
+    } else {
+      await invokeNative('fs.writeBase64', { path: filePath, base64: source.base64 })
     }
-    out.push(...batch)
-
-    if (out.length < targetCount && batch[0]?.path) {
-      req.emit({
-        requestId: req.requestId,
-        sessionId: req.sessionId,
-        itemId: req.itemId,
-        type: 'partial_image',
-        imagePath: batch[0].path,
-        partialIndex: out.length
-      })
-    }
-  }
-
-  return out.slice(0, targetCount)
+    return filePath
+  })
 }

@@ -1,4 +1,4 @@
-import { extractGeminiBlockReason, sizeToGeminiImageConfig, stripGeminiModelPrefix } from '@shared/image-response'
+import { extractGeminiBlockReason, isNanoBanana3, sizeToGeminiImageConfig, stripGeminiModelPrefix } from '@shared/image-response'
 import { redactSensitiveText } from '@shared/security'
 import type { ImageGenerationParams, ModelProfile } from '@shared/types'
 
@@ -108,16 +108,30 @@ export function prepareGeminiTurn(
 }
 
 export function geminiImageBody(params: ImageGenerationParams, images: Data[]) {
-  const imageConfig = sizeToGeminiImageConfig(params.size, params.quality, params.model)
-  const prompt = [params.prompt.trim(), params.negativePrompt?.trim() && 'Avoid: ' + params.negativePrompt.trim()]
-    .filter(Boolean).join('\n\n')
+  const size = sizeToGeminiImageConfig(params.size, params.quality, params.model)
+  const nano3 = isNanoBanana3(params.model)
+  const mode = nano3 ? params.geminiLayerMode : undefined
+  // Raster decomposition is prompt-driven. TRANSPARENT would also erase the base plate.
+  const imageConfig = !nano3 ? size : mode === 'svg'
+    ? { ...size, task: 'SVG_LAYERING', imageSize: size.imageSize === '1K' ? '1K' : '2K' }
+    : {
+        ...size,
+        background: mode === 'raster' ? 'AUTO' : params.background.toUpperCase(),
+        imageOutputOptions: { mimeType: 'image/png' }
+      }
+  const prompt = [
+    params.prompt.trim(),
+    params.negativePrompt?.trim() && 'Avoid: ' + params.negativePrompt.trim(),
+    mode === 'svg' && 'Create an editable layered SVG. Keep the background, movable objects and live text on separate named layers.',
+    mode === 'raster' && 'Return separate, aligned, full-canvas PNG layers in back-to-front order. First give the complete opaque background without the subjects, then each foreground element on transparency at its original position. Do not combine the layers into a grid.'
+  ].filter(Boolean).join('\n\n')
   const parts = prompt ? [{ text: prompt }, ...images] : images
   return {
     contents: [{ role: 'user', parts }],
     generationConfig: {
       responseModalities: ['TEXT', 'IMAGE'],
       ...(Object.keys(imageConfig).length && { imageConfig }),
-      ...(params.seed !== undefined && { seed: params.seed })
+      ...(!nano3 && params.seed !== undefined && { seed: params.seed })
     }
   }
 }

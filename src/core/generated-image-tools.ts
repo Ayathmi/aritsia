@@ -11,7 +11,12 @@ export interface GeneratedImageContext {
 }
 
 export function describeGeneratedImage(image: GeneratedImageItem) {
-  return { image_id: image.id, fileName: basename(image.path), width: image.width, height: image.height }
+  return {
+    image_id: image.id, fileName: basename(image.path), width: image.width, height: image.height,
+    ...(image.geminiLayer && { layer: image.geminiLayer }),
+    ...(image.layeredSvgPath && { layered_svg: true }),
+    ...(image.layeredSvgMissing && { layered_svg: false })
+  }
 }
 
 export function buildGeneratedImageContext(item: TimelineItem): string {

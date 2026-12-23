@@ -116,6 +116,7 @@ export class GenerationHistoryStore {
       size: input.size,
       quality: input.quality,
       background: input.background,
+      geminiLayerMode: input.geminiLayerMode,
       seed: input.seed,
       requestId: input.requestId,
       maskPath: input.maskPath,

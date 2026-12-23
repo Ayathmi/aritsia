@@ -1,5 +1,6 @@
 import type { ImageGenerationParams, ModelCapabilities, ModelPricing, ModelProfile } from './types'
 import { isImageModelId, isReasoningModel } from './models'
+import { isNanoBanana3 } from './image-response'
 
 /**
  * F09: Infer structured model capabilities from model ID + optional user ModelProfile override.
@@ -94,7 +95,7 @@ export function downgradeUnsupportedImageParams(
   const notices: string[] = []
   const lower = (modelId || '').toLowerCase()
 
-  if (next.background === 'transparent' && !lower.includes('gpt-image')) {
+  if (next.background === 'transparent' && !lower.includes('gpt-image') && !isNanoBanana3(modelId)) {
     next.background = 'auto'
     notices.push(`Model "${modelId}" may not support transparent background; normalized to auto.`)
   }

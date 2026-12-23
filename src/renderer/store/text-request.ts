@@ -3,7 +3,7 @@ import { t } from '@shared/i18n'
 import type { Session, TimelineItem, ControlMode } from '@shared/types'
 import { createInitialQueueState } from '@shared/timelineQueue'
 import {
-  captureOriginalSourceAttachments, findPrimaryPsd, sessionForSend, summarizeTitle, withMessage
+  captureOriginalSourceAttachments, findPrimaryPsd, imageDefaults, selectedImageConfig, sessionForSend, summarizeTitle, withMessage
 } from './request-context'
 
 export function createTextRequestSlice(set: SetAppState, get: GetAppState): TextRequestSlice {
@@ -39,7 +39,7 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
         activeSub?.selectedTextProviderId ||
         session.selectedTextProviderId ||
         st.settings.defaultTextProviderId
-      const imageProviderId = session.selectedImageProviderId || st.settings.defaultImageProviderId
+      const { imageModel, imageProviderId, nanoBanana3 } = selectedImageConfig(st.settings, session, activeSub)
       if (textProviderId && !st.settings.providers.some((p) => p.id === textProviderId)) {
         st.showToast(st.settings.locale === 'zh_CN' ? '原供应商已移除，请重新选择文本模型' : 'Provider removed. Select a text model again.')
         return
@@ -179,14 +179,9 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
         reasoningEffort: resolvedEffort,
         controlMode: effectiveControlMode,
         imageProviderId,
-        imageModel: updatedSession.selectedImageModel || st.settings.defaultImageModel,
+        imageModel,
         primaryPsdPath: updatedSession.primaryPsdPath,
-        imageDefaults: {
-          size: st.imageSize,
-          quality: st.imageQuality,
-          background: st.imageBackground,
-          n: st.imageCount
-        },
+        imageDefaults: imageDefaults(st, nanoBanana3),
         activeGoal:
           !activeSub && supportsGoalMode && nextGoal && nextGoal.status !== 'ended'
             ? nextGoal

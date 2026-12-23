@@ -11,6 +11,7 @@ export interface ComposerDraft {
   imageSize: ImageGenerationParams['size']
   imageQuality: ImageGenerationParams['quality']
   imageBackground: ImageGenerationParams['background']
+  geminiLayerMode?: ImageGenerationParams['geminiLayerMode']
   imageCount: number
   imageNegativePrompt: string
   imageSeed?: number
@@ -22,7 +23,7 @@ export interface ComposerDraft {
 export function emptyComposer(): ComposerDraft {
   return {
     composerMode: 'text', composerPrompt: '', composerAttachments: [],
-    imageSize: 'auto', imageQuality: 'auto', imageBackground: 'auto',
+    imageSize: 'auto', imageQuality: 'auto', imageBackground: 'auto', geminiLayerMode: undefined,
     imageCount: 1, imageNegativePrompt: '', imageSeed: undefined, advancedImageOptions: false,
     draftControlMode: undefined, draftModels: {}
   }

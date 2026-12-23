@@ -296,6 +296,19 @@ export function createArt(getEnv: GetEnv, loadSettings: AritsiaBridge['settings'
       }
     },
 
+    exportLayeredSvg: async ({ workspaceId, svgPath }) => {
+      const dir = joinPath((await getEnv()).generatedDir, sanitizeFsName(workspaceId, 'ws'))
+      const name = basename(svgPath)
+      if (!/^gen_[\w-]+\.svg$/.test(name) || svgPath !== joinPath(dir, name)) {
+        throw new Error('Expected a generated SVG in this workspace')
+      }
+      return invokeNative<{ canceled: boolean; outputPath?: string }>('dialog.saveFile', {
+        sourcePath: svgPath,
+        suggestedName: name,
+        mimeType: 'image/svg+xml'
+      })
+    },
+
     exportPng: async (payload) => {
       const settings = await loadSettings()
       const saveImage = (sourcePath: string) =>

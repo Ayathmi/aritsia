@@ -3,6 +3,7 @@ import { createDefaultSettings } from '../src/core/pure-engine'
 import { generateChatTitle } from '../src/core/chat-title'
 import { textInstructions, workspaceInstructions } from '../src/shared/agent-instructions'
 import { useAppStore } from '../src/renderer/store/useAppStore'
+import { agentLayerMode, supportsGeminiLayers } from '../src/core/pure-engine'
 import type { Session } from '../src/shared/types'
 
 const state = useAppStore.getState
@@ -52,6 +53,50 @@ async function setup() {
 }
 
 describe('Composer drafts', () => {
+  it('keeps Gemini output mode through reload, retry and text defaults without leaking to other models', async () => {
+    const { api, settings } = await setup()
+    const model = 'models/gemini-nano-banana-3'
+    Object.assign(settings.providers[1], { imageApiType: 'gemini' })
+    state().openDraft('a')
+    state().setComposerMode('image')
+    state().setComposerPrompt('Split the scene into layers')
+    await state().setSessionModels(null, { selectedImageProviderId: 'p2', selectedImageModel: model })
+    state().setImageOptions({ geminiLayerMode: 'raster', n: 2, seed: 123 })
+    reset()
+    await state().bootstrap()
+    expect(state().geminiLayerMode).toBe('raster')
+    await state().sendImageGeneration()
+    expect(api.openai.generateImage.mock.calls[0][0].params).toMatchObject({ geminiLayerMode: 'raster', n: 2 })
+    expect(api.openai.generateImage.mock.calls[0][0].params).not.toHaveProperty('seed')
+    const first = state().sessions[0].items[0]
+    useAppStore.setState({ activeImageTasks: {} })
+    state().setImageOptions({ geminiLayerMode: 'svg' })
+    await state().retryImageResult(first, 'f')
+    expect(api.openai.generateImage.mock.calls[1][0].params.geminiLayerMode).toBe('raster')
+    await state().sendTextMessage('Generate an editable poster')
+    expect(api.openai.sendText.mock.calls[0][0].imageDefaults.geminiLayerMode).toBe('svg')
+    useAppStore.setState({ activeImageTasks: {} })
+    await state().setSessionModels(state().activeSessionId, { selectedImageModel: 'gemini-3-pro-image' })
+    await state().sendImageGeneration({ prompt: 'A flat poster' })
+    expect(api.openai.generateImage.mock.calls[2][0].params).not.toHaveProperty('geminiLayerMode')
+    expect(api.openai.generateImage.mock.calls[2][0].params.seed).toBe(123)
+    state().setImageOptions({ geminiLayerMode: undefined, background: 'transparent' })
+    expect(state().geminiLayerMode).toBeUndefined()
+  })
+
+  it('limits explicit layer requests to Google generateContent on Nano Banana 3', () => {
+    const settings = createDefaultSettings('/home')
+    const model = 'gemini-nano-banana-3'
+    settings.imageApi.apiType = 'images'
+    expect(supportsGeminiLayers(settings, model)).toBe(false)
+    expect(() => agentLayerMode(settings, model, undefined, 'svg')).toThrow('generateContent')
+    settings.imageApi.apiType = 'gemini'
+    expect(agentLayerMode(settings, model, undefined, 'raster', 'svg')).toBe('raster')
+    expect(agentLayerMode(settings, model, undefined, undefined, 'svg')).toBe('svg')
+    expect(agentLayerMode(settings, model, undefined, 'standard', 'raster')).toBeUndefined()
+    expect(agentLayerMode(settings, 'other-image', undefined, undefined, 'raster')).toBeUndefined()
+  })
+
   it('restores one unsent draft, including its original workspace and image and reasoning controls', async () => {
     const { api, storage } = await setup()
     state().openDraft('b')

@@ -1,0 +1,42 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { GeneratedImageItem } from '../src/shared/types'
+import { GeneratedImageCard } from '../src/renderer/components/Chat/GeneratedImageCard'
+
+afterEach(() => vi.unstubAllGlobals())
+
+function card(images: GeneratedImageItem[], platform = 'win32') {
+  vi.stubGlobal('window', { aritsia: { platform, art: {}, toFileUrl: (path: string) => 'local/' + path } })
+  return renderToStaticMarkup(
+    <GeneratedImageCard
+      workspaceId="demo"
+      item={{ id: 'result', role: 'image_result', mode: 'image', content: '', createdAt: 0, images }}
+      onOpenMerge={vi.fn()} onOpenLightbox={vi.fn()} onEditGenerated={vi.fn()} onMaskGenerated={vi.fn()}
+    />
+  )
+}
+
+it.each(['win32', 'android'])('offers the SVG download but only renders the preview on %s', (platform) => {
+  const html = card([{ id: 'a', path: 'composite.png', layeredSvgPath: 'gen_original.svg' }], platform)
+  expect(html).toContain('另存分层 SVG')
+  expect(html).toContain('src="local/composite.png"')
+  expect(html).not.toContain('gen_original.svg')
+})
+
+it('distinguishes an ordinary image from missing layers and missing SVGs', () => {
+  const image = { id: 'a', path: 'single.png' }
+  expect(card([image])).not.toContain('分层 SVG')
+  const missing = card([{ ...image, layeredSvgMissing: true }])
+  expect(missing).toContain('仅返回了合成预览')
+  expect(missing).not.toContain('另存分层 SVG')
+  expect(card([{ ...image, geminiLayer: { groupId: 'one', index: 0, count: 1 } }])).toContain('未拆分图层')
+})
+
+it('labels PNG layers in output order and restarts numbering for the next set', () => {
+  const html = card(['a', 'b'].flatMap((groupId) => [0, 1, 2].map((index) => ({
+    id: groupId + index, path: groupId + index + '.png', geminiLayer: { groupId, index, count: 3 }
+  }))))
+  expect(html).toContain('第 1 组 · 图层 1/3 · 从底层到顶层')
+  expect(html).toContain('alt="第 2 组 · 图层 1/3"')
+  expect(html).toContain('alt="第 2 组 · 图层 3/3"')
+})

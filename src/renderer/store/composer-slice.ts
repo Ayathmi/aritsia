@@ -93,6 +93,7 @@ export function createComposerSlice(set: SetAppState, get: GetAppState): Compose
         imageSize: patch.size ?? st.imageSize,
         imageQuality: patch.quality ?? st.imageQuality,
         imageBackground: patch.background ?? st.imageBackground,
+        geminiLayerMode: 'geminiLayerMode' in patch ? patch.geminiLayerMode : st.geminiLayerMode,
         imageCount: patch.n ?? st.imageCount,
         imageNegativePrompt:
           patch.negativePrompt !== undefined ? patch.negativePrompt : st.imageNegativePrompt,
