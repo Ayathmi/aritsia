@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Aritsia</title>
+  <!-- Concept prompt (built-in imagegen), redrawn as vector paths for native icon sizes.
+  Design an original trademark-quality app icon for Aritsia, a professional visual art AI studio. Square 1:1. One very bold, iconic stylized uppercase A constructed of a single folded ultramarine ribbon. The left/front leg sweeps up like the nib of a calligraphy pen, folding into a cobalt blue right leg. A precise small four-point star cut out of the crossbar in negative space is the only detail. Strong sculptural silhouette, three broad flat geometric facets in vivid blue, deep indigo and luminous sky blue, optical balance, immaculate edges like a great Swiss vector identity. The glyph is centered on a clean solid porcelain white rounded-square app tile with smooth continuous corners; fill 92 percent of the canvas with this tile. Mark fills 72 percent of tile width. The area outside the tile is fully transparent. Front view. No lettering aside from the emblem, no type, no shadows, no bevels, no fine lines, no gradients, no mockup, no extra elements. Must read instantly at 24px.
+  -->
+  <rect x="40" y="40" width="944" height="944" rx="215" fill="#fff" stroke="#E5EAF2" stroke-width="4"/>
+  <path fill="#171792" d="M360 533H645L696 667H305Z"/>
+  <path fill="#171792" d="M505 224H602Q630 224 643 254L872 812H704L507 340Z"/>
+  <path fill="#109BFA" d="M693 376L872 812H704L586 530Z"/>
+  <path fill="#133CFA" d="M135 812C229 748 260 680 323 533L417 300Q448 222 504 222H601Q627 222 640 249Q606 203 575 282L394 708Q349 812 232 812Z"/>
+  <path fill="#FFFFFF" d="M521 545C527 581 539 593 575 599C539 605 527 617 521 653C515 617 503 605 467 599C503 593 515 581 521 545Z"/>
+</svg>

@@ -5,7 +5,8 @@ import { renderPdfOfficeScreenshotsAndroid } from '../android-pdf-screenshots'
 import { executeGeneratedImageTool, type GeneratedImageContext } from '../generated-image-tools'
 import { invokeNative, type NativeEnvInfo } from '../native-protocol'
 import { executeOfficeAgentTool, isOfficeContentReadTool } from '../office-tools'
-import { extname, isPosixToolPathAllowed, joinPath } from '../path-utils'
+import { extname, isPosixPathInsideRoots, isPosixToolPathAllowed, joinPath } from '../path-utils'
+import type { ToolAudit } from '../tool-audit'
 import { callPython } from './environment'
 import { ensureWorkspaceDirectories } from './workspaces'
 import type { ToolArgs, ToolContext, ToolResult } from './tool-context'
@@ -15,7 +16,8 @@ export async function inspectWorkspace(
   args: ToolArgs,
   ctx: ToolContext,
   ws: Workspace | undefined,
-  env: NativeEnvInfo
+  env: NativeEnvInfo,
+  audit: ToolAudit
 ): Promise<ToolResult> {
   const allowedRoots = [
     ...(ws?.folders || []),
@@ -24,6 +26,15 @@ export async function inspectWorkspace(
     env.cacheDir,
     env.psdLayerCacheDir
   ]
+  const checkPath = (candidate: string, label: string) => {
+    if (!isPosixToolPathAllowed(candidate, allowedRoots, ctx.controlMode)) {
+      audit.classify('out_of_workspace_blocked', candidate)
+      throw new Error(`Access denied: ${label} is outside active workspace sandbox.`)
+    }
+    if (ctx.controlMode === 'unrestricted' && !isPosixPathInsideRoots(candidate, allowedRoots)) {
+      audit.classify('unrestricted_access', candidate, `External ${label} access`)
+    }
+  }
   if (toolName === 'list_workspace_files') {
     const allFiles: WorkspaceFileEntry[] = []
     const requestedDir = typeof args.directory === 'string' ? args.directory.trim() : ''
@@ -31,9 +42,7 @@ export async function inspectWorkspace(
       const candidateDir = requestedDir.startsWith('/')
         ? requestedDir
         : joinPath(ws?.primaryFolder || env.storageRoot, requestedDir)
-      if (!isPosixToolPathAllowed(candidateDir, allowedRoots, ctx.controlMode)) {
-        throw new Error('Access denied: directory is outside active workspace sandbox.')
-      }
+      checkPath(candidateDir, 'directory')
       const list = await invokeNative<WorkspaceFileEntry[]>('fs.listArtFiles', {
         rootDir: candidateDir,
         maxFiles: 200
@@ -78,9 +87,7 @@ export async function inspectWorkspace(
   const candidate = requested.startsWith('/')
     ? requested
     : joinPath(ws?.primaryFolder || env.storageRoot, requested)
-  if (!isPosixToolPathAllowed(candidate, allowedRoots, ctx.controlMode)) {
-    throw new Error('Access denied: file is outside active workspace sandbox.')
-  }
+  checkPath(candidate, 'file')
   const ext = extname(candidate).toLowerCase()
   if (ext === '.psd') {
     const psd = await callPython<PsdInspectResult>('inspect_psd', {

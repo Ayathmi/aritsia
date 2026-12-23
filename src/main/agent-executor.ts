@@ -30,6 +30,7 @@ import type { UsageStore } from './usage-store'
 import type { PythonRuntimeManager } from './python-runtime'
 import type { McpClientManager } from './mcp-manager'
 import type { AuditLogManager } from './audit-log'
+import { ToolAudit, rejectedToolAudit } from '../core/tool-audit'
 import type { SubAgentManager } from './subagent-manager'
 import { agentLayerMode, canAgentCommunicate, waitForUserAsk } from '../core/pure-engine'
 import {
@@ -321,11 +322,30 @@ function buildRawCommandDisplay(toolName: string, args: Record<string, unknown>)
   return `${toolName}(${JSON.stringify(args, null, 2)})`
 }
 
+export function rejectedAgentTools(ctx: AgentToolContext) {
+  return rejectedToolAudit(ctx, (event) =>
+    ctx.auditLog?.append(event, { redactPaths: ctx.settings.redactPathsInLogs })
+  )
+}
+
 export async function executeSafeAgentTool(
   toolCallId: string,
   toolName: string,
   rawArgs: string,
   ctx: AgentToolContext
+): Promise<ToolExecutionOutput> {
+  const audit = new ToolAudit(ctx, toolCallId, toolName, rawArgs, (event) =>
+    ctx.auditLog?.append(event, { redactPaths: ctx.settings.redactPathsInLogs })
+  )
+  return audit.run(() => dispatchAgentTool(toolCallId, toolName, rawArgs, ctx, audit))
+}
+
+async function dispatchAgentTool(
+  toolCallId: string,
+  toolName: string,
+  rawArgs: string,
+  ctx: AgentToolContext,
+  audit: ToolAudit
 ): Promise<ToolExecutionOutput> {
   const activeAgentId = ctx.agentId || ctx.sessionId
   const allowed = getAllowedToolNames(ctx.controlMode, {
@@ -361,15 +381,7 @@ export async function executeSafeAgentTool(
 
   if (!authDecision.allowed) {
     const errMsg = authDecision.reason || `Permission denied: tool "${toolName}" is not permitted in control mode "${ctx.controlMode}".`
-    ctx.auditLog?.append(
-      {
-        category: 'tool_call',
-        action: toolName,
-        summary: errMsg,
-        outcome: 'blocked'
-      },
-      { redactPaths: ctx.settings.redactPathsInLogs }
-    )
+    audit.blocked = true
     return { ok: false, summary: errMsg, payload: { ok: false, error: errMsg }, exitCode: 1 }
   }
 
@@ -446,7 +458,7 @@ export async function executeSafeAgentTool(
       isZh ? 'Aritsia 需要安全操作确认' : 'Aritsia Security Confirmation',
       `${toolName}: ${argsSummary.slice(0, 80)}`
     )
-    const reply = await waitForUserAsk(confirmAsk, ctx.signal)
+    const reply = await audit.approval(confirmAsk, approveOpt, authDecision.reason || riskHeader)
     ctx.emitText({
       requestId: ctx.requestId,
       sessionId: ctx.sessionId,
@@ -460,18 +472,7 @@ export async function executeSafeAgentTool(
         answeredAt: Date.now()
       }
     })
-    const approved = !reply.skipped && reply.answer === approveOpt
-    ctx.auditLog?.append(
-      {
-        category: toolName === 'adobe_run_jsx' || toolName === 'adobe_invoke_plugin' ? 'jsx_exec' : 'tool_call',
-        action: toolName,
-        summary: approved ? `User approved ${toolName}` : `User denied ${toolName}`,
-        outcome: approved ? 'confirmed' : 'blocked',
-        detail: rawCommand.slice(0, 600)
-      },
-      { redactPaths: ctx.settings.redactPathsInLogs }
-    )
-    if (!approved) {
+    if (!reply.approved) {
       const deniedMsg = `User denied execution of "${toolName}".`
       return { ok: false, summary: deniedMsg, payload: { ok: false, error: deniedMsg }, exitCode: 1 }
     }
@@ -516,29 +517,11 @@ export async function executeSafeAgentTool(
         ctx.settings.unrestrictedAllowedDirs
       )
       if (!ok) {
-        ctx.auditLog?.append(
-          {
-            category: 'out_of_workspace_blocked',
-            action: toolName,
-            target: candidatePath,
-            summary: `Blocked ${label} outside sandbox (${ctx.controlMode})`,
-            outcome: 'blocked'
-          },
-          { redactPaths: ctx.settings.redactPathsInLogs }
-        )
+        audit.classify('out_of_workspace_blocked', candidatePath)
         throw new Error(`Access denied: ${label} is outside the active workspace sandbox.`)
       }
       if (ctx.controlMode === 'unrestricted' && !isPathInsideAllowedRoots(candidatePath, allowedRoots)) {
-        ctx.auditLog?.append(
-          {
-            category: 'unrestricted_access',
-            action: toolName,
-            target: candidatePath,
-            summary: `Accessed external ${label} in Unrestricted mode`,
-            outcome: 'allowed'
-          },
-          { redactPaths: ctx.settings.redactPathsInLogs }
-        )
+        audit.classify('unrestricted_access', candidatePath, `External ${label} access`)
       }
     }
 
@@ -821,6 +804,7 @@ export async function executeSafeAgentTool(
         const imgStartedAt = Date.now()
         const imgItemId = `msg_img_agent_${imgStartedAt}_${Math.random().toString(36).slice(2, 6)}`
         const images = await runImageGenerationWithRetry({
+          audit: ctx.auditLog,
           requestId: `${ctx.requestId}_img_${ctx.generatedCountThisTurn}`,
           sessionId: ctx.sessionId,
           itemId: imgItemId,
@@ -830,26 +814,14 @@ export async function executeSafeAgentTool(
           generatedDir: ctx.generatedDir,
           signal: ctx.signal,
           emit: (imgEv) => {
-            if (imgEv.type === 'partial_image' && imgEv.imagePath) {
+            if (imgEv.type === 'partial_image' || imgEv.type === 'retry') {
               ctx.emitText({
+                ...imgEv,
+                type: imgEv.type,
                 requestId: ctx.requestId,
                 sessionId: ctx.sessionId,
                 agentId: activeAgentId,
-                itemId: ctx.itemId,
-                type: 'partial_image',
-                imagePath: imgEv.imagePath,
-                partialIndex: imgEv.partialIndex
-              })
-            } else if (imgEv.type === 'retry') {
-              ctx.emitText({
-                requestId: ctx.requestId,
-                sessionId: ctx.sessionId,
-                agentId: activeAgentId,
-                itemId: ctx.itemId,
-                type: 'retry',
-                retryAttempt: imgEv.retryAttempt,
-                retryDelayMs: imgEv.retryDelayMs,
-                error: imgEv.error
+                itemId: ctx.itemId
               })
             }
           }
@@ -1002,18 +974,11 @@ export async function executeSafeAgentTool(
       const backupInfo = await backupActiveAdobeDocument(appTarget, backupDir)
       if (!backupInfo.ok) throw new Error(backupInfo.error)
 
-      const res = await runAdobeJsx(appTarget, script)
-      ctx.auditLog?.append(
-        {
-          category: 'jsx_exec',
-          action: `${toolName}:${appTarget}`,
-          target: backupInfo.backupPath || appTarget,
-          summary: `JSX sha256=${scriptHash} (${res.ok ? 'ok' : 'failed'})`,
-          outcome: res.ok ? 'allowed' : 'error',
-          detail: `hostVersion=${verInfo.version || 'unknown'}`
-        },
-        { redactPaths: ctx.settings.redactPathsInLogs }
+      audit.classify(
+        'jsx_exec', backupInfo.backupPath || appTarget,
+        `JSX sha256=${scriptHash} · hostVersion=${verInfo.version || 'unknown'}`, `${toolName}:${appTarget}`
       )
+      const res = await runAdobeJsx(appTarget, script)
       output = {
         ok: res.ok,
         summary: res.ok ? `JSX ok (${appTarget})` : res.error || 'JSX failed',
@@ -1275,6 +1240,7 @@ export async function executeSafeAgentTool(
 
       try {
         const subOutcome = await runTextStreamWithRetry({
+          audit: ctx.auditLog,
           requestId: childToolCtx.requestId,
           sessionId: ctx.sessionId,
           agentId: sub.id,
@@ -1295,6 +1261,7 @@ export async function executeSafeAgentTool(
           signal: childCtrl.signal,
           emit: ctx.emitText,
           onTrace: ctx.onTrace,
+          onToolRejected: rejectedAgentTools(childToolCtx),
           executeTool: (cid, nm, raw) => executeSafeAgentTool(cid, nm, raw, childToolCtx)
         })
 
@@ -1473,6 +1440,7 @@ export async function executeSafeAgentTool(
 
         try {
           const subOutcome = await runTextStreamWithRetry({
+            audit: ctx.auditLog,
             requestId: childToolCtx.requestId,
             sessionId: ctx.sessionId,
             agentId: targetId,
@@ -1490,6 +1458,7 @@ export async function executeSafeAgentTool(
             signal: childCtrl.signal,
             emit: ctx.emitText,
             onTrace: ctx.onTrace,
+            onToolRejected: rejectedAgentTools(childToolCtx),
             executeTool: (cid, nm, raw) => executeSafeAgentTool(cid, nm, raw, childToolCtx)
           })
 
@@ -1555,21 +1524,13 @@ export async function executeSafeAgentTool(
         payload: { ok: stopRes.ok, error: stopRes.error }
       }
     } else if (isExternalMcp && ctx.mcpManager) {
+      audit.classify('mcp_event', mcpMeta?.server?.name)
       output = await ctx.mcpManager.callTool(toolName, args)
       // S05: Mark turn as tainted & wrap MCP output in untrusted data boundary
       ctx.taintedByUntrustedData = true
       if (typeof output.payload.text === 'string' && output.payload.text) {
         output.payload.text = wrapUntrustedContent('mcp_tool', toolName, output.payload.text)
       }
-      ctx.auditLog?.append(
-        {
-          category: 'mcp_event',
-          action: toolName,
-          summary: output.summary,
-          outcome: output.ok ? 'allowed' : 'error'
-        },
-        { redactPaths: ctx.settings.redactPathsInLogs }
-      )
     } else {
       throw new Error(`Unknown tool: ${toolName}`)
     }

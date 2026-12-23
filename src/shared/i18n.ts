@@ -296,9 +296,8 @@ export const translations = {
     // Timeline, Reasoning, Retry, Review
     reasoningTitle: '思考过程',
     reasoningActive: '正在思考...',
-    retryingStatus: '请求失败，正在自动重试 ({attempt}/5，{delay})...',
-    retryImmediate: '立即',
-    retrySeconds: '{sec} 秒后',
+    retryingStatus: '正在重试 {attempt}/{limit}',
+    retryReason: '失败原因',
     queuedImageHint: '图像已生成，等待当前文本输出/思考阶段结束后插入时间线...',
     tokensPerSec: 'tok/s',
     retryImageBtn: '重新生图',
@@ -721,9 +720,8 @@ export const translations = {
 
     reasoningTitle: 'Reasoning',
     reasoningActive: 'Thinking...',
-    retryingStatus: 'Request failed — auto-retrying ({attempt}/5, {delay})...',
-    retryImmediate: 'immediately',
-    retrySeconds: 'in {sec}s',
+    retryingStatus: 'Retrying {attempt}/{limit}',
+    retryReason: 'Failure reason',
     queuedImageHint: 'Image generated — waiting for current text/reasoning step to finish before inserting...',
     tokensPerSec: 'tok/s',
     retryImageBtn: 'Retry Image',

@@ -16,9 +16,9 @@ val pkgVersion = if (rootPkgFile.exists()) {
     Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(rootPkgFile.readText())?.groupValues?.get(1)
 } else {
     null
-} ?: "1.0.19"
+} ?: "1.0.21"
 val pkgParts = pkgVersion.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
-val computedVersionCode = (pkgParts.getOrElse(0) { 1 } * 10000) + (pkgParts.getOrElse(1) { 0 } * 100) + pkgParts.getOrElse(2) { 19 }
+val computedVersionCode = (pkgParts.getOrElse(0) { 1 } * 10000) + (pkgParts.getOrElse(1) { 0 } * 100) + pkgParts.getOrElse(2) { 21 }
 
 val releaseKeystorePath = System.getenv("ARITSIA_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 val hasReleaseSigning = releaseKeystorePath != null && file(releaseKeystorePath).exists()

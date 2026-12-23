@@ -1,6 +1,7 @@
 import type { ImageEventsSlice, GetAppState, SetAppState } from './app-state'
 import type { Session, TimelineItem } from '@shared/types'
 import { createInitialQueueState, enqueueImageResult } from '@shared/timelineQueue'
+import { retryProgress } from './retry-progress'
 
 export function createImageEventsSlice(set: SetAppState, get: GetAppState): ImageEventsSlice {
   return {
@@ -16,6 +17,7 @@ export function createImageEventsSlice(set: SetAppState, get: GetAppState): Imag
             ...prev.activeImageTasks,
             [ev.sessionId]: {
               ...activeTask,
+              retry: undefined,
               partialImagePath: ev.imagePath,
               partialImageIndex: ev.partialIndex ?? (activeTask.partialImageIndex || 0) + 1
             }
@@ -30,8 +32,7 @@ export function createImageEventsSlice(set: SetAppState, get: GetAppState): Imag
             ...prev.activeImageTasks,
             [ev.sessionId]: {
               ...activeTask,
-              retryAttempt: ev.retryAttempt,
-              retryDelayMs: ev.retryDelayMs
+              retry: retryProgress(ev)
             }
           }
         }))

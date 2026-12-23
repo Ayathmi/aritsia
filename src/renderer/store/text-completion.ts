@@ -5,6 +5,7 @@ function closeBlocks(item: TimelineItem, event: TextStreamEvent): TimelineItem {
   return {
     ...item,
     isStreaming: false,
+    retry: undefined,
     isReasoningActive: false,
     blocks: item.blocks?.map((block) => block.type === 'reasoning' ? { ...block, active: false } : block),
     usage: event.usage ?? item.usage
@@ -43,8 +44,6 @@ export function finishRootText(session: Session, ev: TextStreamEvent, queue: Tim
     ...closeBlocks(item, ev),
     partialImagePath: undefined,
     partialImageIndex: undefined,
-    retryAttempt: undefined,
-    retryDelayMs: undefined,
     error: failed && !aborted ? ev.error : undefined
   })
   const flushed = onTextPhaseTransition(finalized, queue, 'idle', 'text_done')

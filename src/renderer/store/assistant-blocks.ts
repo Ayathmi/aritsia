@@ -5,6 +5,7 @@ import type { AssistantContentBlock, TextStreamEvent, TimelineItem } from '@shar
  * blocks interleaved with text output, tool calls, and interactive ask cards).
  */
 export function mutateAssistantItem(item: TimelineItem, ev: TextStreamEvent): TimelineItem {
+  if (item.retry) item = { ...item, retry: undefined }
   const blocks: AssistantContentBlock[] = item.blocks ? [...item.blocks] : []
   const closeActiveReasoning = () => {
     for (let i = blocks.length - 1; i >= 0; i--) {
@@ -19,8 +20,6 @@ export function mutateAssistantItem(item: TimelineItem, ev: TextStreamEvent): Ti
     return {
       ...item,
       isStreaming: true,
-      retryAttempt: undefined,
-      retryDelayMs: undefined,
       error: undefined
     }
   }

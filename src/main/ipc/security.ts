@@ -2,6 +2,8 @@ import { dialog, ipcMain } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import type { AppSettings } from '@shared/types'
+import type { ModeApproval } from '@shared/bridge-types'
+import { modeApprovalEvent } from '../../core/tool-audit'
 import { stripSecretsForExport } from '../secret-store'
 import { assertAuthorizedSender, assertNonEmptyString } from '../ipc-guard'
 import type { IpcServices } from './services'
@@ -10,6 +12,11 @@ import { getMainWindow } from './windows'
 export function registerSecurityHandlers(
   { storage, audit }: Pick<IpcServices, 'storage' | 'audit'>
 ): void {
+  ipcMain.handle('security:recordModeApproval', (ev, decision: ModeApproval) => {
+    assertAuthorizedSender(ev)
+    audit.append(modeApprovalEvent(decision))
+  })
+
   ipcMain.handle('security:getSecretStatus', (ev) => {
     assertAuthorizedSender(ev)
     return storage.getSecretProtectionStatus()

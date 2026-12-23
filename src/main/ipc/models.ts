@@ -1,3 +1,4 @@
+import { modelTrace } from '../../core/network-trace'
 import { generateChatTitle } from '../../core/chat-title'
 import { ipcMain } from 'electron'
 import type { ApiEndpointConfig } from '@shared/types'
@@ -11,13 +12,13 @@ export function registerModelsHandlers(
   { storage, audit }: Pick<IpcServices, 'storage' | 'audit'>
 ): void {
   ipcMain.handle('logo:getVendorUrl', async (_ev, vendor: ModelVendor) => {
-    return await fetchVendorLogoPath(vendor, storage.getCacheDir())
+    return await fetchVendorLogoPath(vendor, storage.getCacheDir(), audit)
   })
 
   ipcMain.handle(
     'openai:fetchModels',
     async (_ev, config: ApiEndpointConfig & { imageApiType?: string }, fallbackBaseUrl?: string) => {
-      const { all } = await fetchOpenAIModels(config, fallbackBaseUrl)
+      const { all } = await fetchOpenAIModels(config, fallbackBaseUrl, audit)
       return {
         all,
         textModels: filterTextModels(all),
@@ -34,7 +35,7 @@ export function registerModelsHandlers(
       fallbackBaseUrl?: string,
       expectedModel?: string
     ) => {
-      return await checkProviderHealth(config, fallbackBaseUrl, expectedModel)
+      return await checkProviderHealth(config, fallbackBaseUrl, expectedModel, audit)
     }
   )
 
@@ -42,19 +43,7 @@ export function registerModelsHandlers(
     assertAuthorizedSender(event)
     const settings = storage.getSettings()
     const endpoint = resolveEffectiveTextConfig(settings, input.providerId)
-    const provider = settings.providers.find((p) => p.id === (input.providerId || settings.defaultTextProviderId))
-    let status: 'ok' | 'error' = 'error'
-    try {
-      const title = await generateChatTitle(endpoint, input)
-      status = 'ok'
-      return title
-    } finally {
-      audit.recordNetwork({
-        kind: 'text', model: input.model, status,
-        endpointHost: new URL(endpoint.baseUrl).host,
-        providerName: provider?.name || 'Default',
-        estimatedBytes: Buffer.byteLength(input.prompt.slice(0, 2400)), attachmentKinds: []
-      })
-    }
+    const trace = modelTrace({ audit, settings, providerId: input.providerId }, 'text', input.model, endpoint.apiKey)
+    return generateChatTitle(endpoint, input, undefined, trace)
   })
 }

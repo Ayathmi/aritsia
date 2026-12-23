@@ -5,7 +5,6 @@ import {
   Brain,
   AlertCircle,
   AlertTriangle,
-  RefreshCw,
   Layers,
   Gauge,
   CheckCircle2,
@@ -36,6 +35,7 @@ import { useAppStore } from '../../store/useAppStore'
 import { VendorIcon } from '../ui/VendorIcon'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ChatImageActions } from './ChatImageActions'
+import { RetryStatus } from './RetryStatus'
 
 interface MessageItemProps {
   item: TimelineItem
@@ -623,11 +623,6 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     )
   }
 
-  const delayLabel =
-    item.retryDelayMs === 0
-      ? t(locale, 'retryImmediate')
-      : t(locale, 'retrySeconds', { sec: Math.round((item.retryDelayMs || 0) / 1000) })
-
   const hasVisibleOutput = renderBlocks.length > 0
 
   return (
@@ -686,23 +681,13 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         )
       })}
 
-      {item.isStreaming && !hasVisibleOutput && (
+      {item.isStreaming && !hasVisibleOutput && !item.retry && (
         <div className="flex items-center gap-1.5 py-2 text-ag-muted text-[12.5px]">
           <Loader2 className="size-4 animate-spin" aria-label={locale === 'zh_CN' ? '正在生成回复' : 'Generating response'} />
         </div>
       )}
 
-      {item.retryAttempt && (
-        <div className="flex items-center gap-2 py-2 text-xs text-ag-warn">
-          <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-          <span>
-            {t(locale, 'retryingStatus', {
-              attempt: item.retryAttempt,
-              delay: delayLabel
-            })}
-          </span>
-        </div>
-      )}
+      {item.retry && <RetryStatus locale={locale} retry={item.retry} />}
 
       {item.partialImagePath && (
         <div className="relative inline-flex max-w-full overflow-hidden rounded-xl bg-checkerboard">
@@ -727,7 +712,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         />
       )}
 
-      {item.error && !item.retryAttempt && (
+      {item.error && (
         <div role="alert" className="flex items-start gap-2 py-2 text-[13px] text-ag-danger">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span className="min-w-0 whitespace-pre-wrap select-text">{item.error}</span>

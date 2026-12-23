@@ -212,11 +212,24 @@ export interface BudgetLimits {
 
 export type McpTrustLevel = 'trusted' | 'restricted' | 'untrusted'
 
-export interface AuditLogEntry {
+export interface RequestDetails {
+  requestId?: string
+  method?: string
+  url?: string
+  statusCode?: number
+  durationMs?: number
+  attempt?: number
+  error?: string
+  requestBody?: string
+  responseBody?: string
+}
+
+export interface AuditLogEntry extends RequestDetails {
   id: string
   timestamp: number
   category:
     | 'tool_call'
+    | 'approval_request'
     | 'unrestricted_access'
     | 'out_of_workspace_blocked'
     | 'secret_access'
@@ -234,10 +247,10 @@ export interface AuditLogEntry {
   hash?: string
 }
 
-export interface NetworkAuditEntry {
+export interface NetworkAuditEntry extends RequestDetails {
   id: string
   timestamp: number
-  kind: 'text' | 'image' | 'probe' | 'models'
+  kind: 'text' | 'image' | 'probe' | 'models' | 'download'
   providerName: string
   endpointHost: string
   model: string
@@ -828,6 +841,12 @@ export type ImageGenerationDefaults = Pick<ImageGenerationParams, 'size' | 'qual
 
 export type TimelineItemRole = 'user' | 'assistant' | 'image_result' | 'system'
 
+export interface RetryProgress {
+  attempt: number
+  limit: number
+  reason: string
+}
+
 export interface TimelineItem {
   id: string
   role: TimelineItemRole
@@ -864,8 +883,7 @@ export interface TimelineItem {
   iterationRound?: number
   usage?: TokenUsageInfo
   error?: string
-  retryAttempt?: number
-  retryDelayMs?: number
+  retry?: RetryProgress
   originPromptItemId?: string
   sourcePsdPath?: string
   mergedHistory?: Array<{
@@ -1002,7 +1020,7 @@ export interface TextStreamEvent {
   usage?: TokenUsageInfo
   tokensPerSecond?: number
   retryAttempt?: number
-  retryDelayMs?: number
+  retryLimit?: number
   error?: string
   toolCall?: ToolCallRecord
   ask?: AskQuestionState
@@ -1043,7 +1061,7 @@ export interface ImageGenEvent {
   partialIndex?: number
   images?: GeneratedImageItem[]
   retryAttempt?: number
-  retryDelayMs?: number
+  retryLimit?: number
   error?: string
 }
 

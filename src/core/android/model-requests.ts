@@ -1,10 +1,10 @@
 import type { AritsiaBridge } from '@shared/bridge-types'
-import type { AttachmentItem, NetworkAuditEntry } from '@shared/types'
+import { modelTrace } from '../network-trace'
 import { redactSensitiveText, validateEndpointBaseUrl } from '@shared/security'
 import type { AndroidAuditStore } from '../android-audit'
 import { generateChatTitle } from '../chat-title'
 import { invokeNative, type NativeHttpResponse } from '../native-protocol'
-import { isLocalOnlyAttachment, resolveEffectiveImageConfig, resolveEffectiveTextConfig } from '../pure-engine'
+import { HttpRequestError, resolveEffectiveTextConfig } from '../pure-engine'
 import {
   fetchModelsNative,
   runImageGenerationNativeWithRetry as runNativeImageRequest,
@@ -14,88 +14,24 @@ import {
 type Providers = Pick<AritsiaBridge['openai'], 'generateTitle' | 'fetchModels' | 'checkProviderHealth'>
 
 export function createModelRequests(audit: AndroidAuditStore, loadSettings: AritsiaBridge['settings']['get']) {
-  const auditRequest = async <T>(
-    request: () => Promise<T>,
-    endpoint: string,
-    entry: Omit<NetworkAuditEntry, 'id' | 'timestamp' | 'originalPsdUploaded' | 'endpointHost' | 'status'>
-  ): Promise<T> => {
-    let endpointHost = ''
-    let status: NetworkAuditEntry['status'] = 'error'
-    try { endpointHost = new URL(endpoint).host } catch { /* skip invalid destinations */ }
-    try {
-      const result = await request()
-      status = 'ok'
-      return result
-    } finally {
-      if (endpointHost) await audit.recordNetwork({ ...entry, endpointHost, status }).catch(() => {})
-    }
-  }
-
-  const estimateTextBytes = (value: string) => new TextEncoder().encode(value).byteLength
-
-  const estimateAttachmentBytes = async (attachments: AttachmentItem[]): Promise<number> => {
-    const sizes = await Promise.all(attachments.map(async (attachment) => {
-      const path = attachment.selection?.submissionMode === 'inpaint_mask'
-        ? attachment.path
-        : attachment.selection?.extractedPath || attachment.path
-      if (!path) return 0
-      return invokeNative<number>('fs.fileSize', { path }).catch(() => 0)
-    }))
-    return sizes.reduce((sum, size) => sum + size, 0)
-  }
-
-  const requestText: typeof runNativeTextRequest = async (request) => {
-    const config = resolveEffectiveTextConfig(request.settings, request.providerId)
-    const provider = request.settings.providers.find((item) =>
-      item.id === (request.providerId || request.settings.defaultTextProviderId))
-    const attachments = request.history.flatMap((item) => item.attachments || [])
-    const images = attachments.filter((attachment) => !isLocalOnlyAttachment(attachment))
-    return auditRequest(() => runNativeTextRequest(request), config.apiKey ? config.baseUrl : '', {
-      kind: 'text',
-      providerName: provider?.name || 'Default',
-      model: request.model,
-      attachmentKinds: [...new Set(images.map((attachment) => attachment.kind))],
-      estimatedBytes: request.history.reduce((bytes, item) => bytes + estimateTextBytes(item.content || ''), 0) +
-        await estimateAttachmentBytes(images)
-    })
-  }
-
-  const requestImage: typeof runNativeImageRequest = async (request) => {
-    const config = resolveEffectiveImageConfig(request.settings, request.providerId)
-    const provider = request.settings.providers.find((item) =>
-      item.id === (request.providerId || request.settings.defaultImageProviderId))
-    const attachments = (request.params.attachments || []).filter((attachment) => !isLocalOnlyAttachment(attachment))
-    return auditRequest(() => runNativeImageRequest(request), config.apiKey ? config.baseUrl : '', {
-      kind: 'image',
-      providerName: provider?.name || 'Default',
-      model: request.params.model,
-      attachmentKinds: attachments.map((attachment) => attachment.kind),
-      estimatedBytes: estimateTextBytes(request.params.prompt) + await estimateAttachmentBytes(attachments)
-    })
-  }
+  const requestText: typeof runNativeTextRequest = (request) => runNativeTextRequest({ ...request, audit })
+  const requestImage: typeof runNativeImageRequest = (request) => runNativeImageRequest({ ...request, audit })
 
   const providers: Providers = {
     generateTitle: async (input) => {
       const settings = await loadSettings()
       const endpoint = resolveEffectiveTextConfig(settings, input.providerId)
-      const provider = settings.providers.find((p) => p.id === (input.providerId || settings.defaultTextProviderId))
-      return auditRequest(() => generateChatTitle(endpoint, input, async ({ url, headers, body }) => {
+      const trace = modelTrace({ audit, settings, providerId: input.providerId }, 'text', input.model, endpoint.apiKey)
+      return generateChatTitle(endpoint, input, async ({ url, headers, body }) => {
         const response = await invokeNative<NativeHttpResponse>('http.request', {
           requestId: crypto.randomUUID(), method: 'POST', url, headers, body, timeoutMs: 30000
         })
-        if (!response.ok) throw new Error(`Title request failed (HTTP ${response.status})`)
+        trace.received(response.status, !response.ok ? response.text : undefined)
+        if (!response.ok) throw new HttpRequestError(response.status, response.error || response.text || 'Title request failed')
         return JSON.parse(response.text)
-      }), endpoint.baseUrl, {
-        kind: 'text', providerName: provider?.name || 'Default', model: input.model,
-        attachmentKinds: [], estimatedBytes: estimateTextBytes(input.prompt.slice(0, 2400))
-      })
+      }, trace)
     },
-    fetchModels: (config, fallback) => {
-      const endpoint = config.useCustomBaseUrl ? config.customBaseUrl : fallback || 'https://api.openai.com'
-      return auditRequest(() => fetchModelsNative(config, fallback), endpoint, {
-        kind: 'models', providerName: '', model: '', attachmentKinds: [], estimatedBytes: 0
-      })
-    },
+    fetchModels: (config, fallback) => fetchModelsNative(config, fallback, audit),
 
     checkProviderHealth: async (config, fallbackBaseUrl, expectedModel) => {
       const started = Date.now()
@@ -127,9 +63,7 @@ export function createModelRequests(audit: AndroidAuditStore, loadSettings: Arit
         }
       }
       try {
-        const fetched = await auditRequest(() => fetchModelsNative(config, fallbackBaseUrl), targetUrl, {
-          kind: 'probe', providerName: '', model: expectedModel || '', attachmentKinds: [], estimatedBytes: 0
-        })
+        const fetched = await fetchModelsNative(config, fallbackBaseUrl, audit, { expectedModel })
         const latencyMs = Date.now() - started
         if (
           expectedModel &&

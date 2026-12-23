@@ -1,4 +1,5 @@
 import { redactSensitiveText, scanTextForPrivacyLeaks } from '@shared/security'
+import { AuditPreviews, auditText, excludeAuditBodies, networkMetadata } from '@shared/request-audit'
 import type { AuditLogEntry, NetworkAuditEntry } from '@shared/types'
 import { invokeNative } from './native-protocol'
 import { joinPath } from './path-utils'
@@ -13,6 +14,8 @@ async function digest(event: Omit<AuditLogEntry, 'hash'>): Promise<string> {
 }
 
 export class AndroidAuditStore {
+  private readonly previews = new AuditPreviews()
+  private readonly networkPreviews = new AuditPreviews()
   private pending: Promise<unknown> = Promise.resolve()
 
   constructor(private readonly getRoot: () => Promise<string>, private readonly call = invokeNative) {}
@@ -37,16 +40,18 @@ export class AndroidAuditStore {
     return (await this.read('audit.jsonl')).split(/\r?\n/).filter((line) => line.trim())
   }
 
-  async append(event: AuditEvent, redactPaths = false): Promise<void> {
+  async append(event: AuditEvent, redactPaths = true): Promise<void> {
     await this.queued(async () => {
       const lines = await this.auditLines()
       let prevHash = 'GENESIS'
       if (lines.length) {
         try { prevHash = (JSON.parse(lines[lines.length - 1]) as AuditLogEntry).hash || prevHash } catch { /* keep evidence */ }
       }
-      const redact = (input: string) => redactSensitiveText(input, { redactPaths }).slice(0, 1200)
+      const redact = (input: string) => auditText(input, redactPaths).slice(0, 1200)
+      const id = crypto.randomUUID()
       const record: Omit<AuditLogEntry, 'hash'> = {
-        id: crypto.randomUUID(), timestamp: Date.now(), category: event.category,
+        id, timestamp: Date.now(), category: event.category,
+        ...this.previews.capture(id, event, redactPaths),
         action: redact(event.action), target: event.target ? redact(event.target) : undefined,
         summary: redact(event.summary), outcome: event.outcome,
         detail: event.detail ? redact(event.detail) : undefined, prevHash
@@ -58,7 +63,7 @@ export class AndroidAuditStore {
   async list(limit = 200): Promise<AuditLogEntry[]> {
     await this.pending
     return (await this.auditLines()).slice(-Math.max(1, limit)).reverse().flatMap((line) => {
-      try { return [JSON.parse(line) as AuditLogEntry] } catch { return [] }
+      try { return [this.previews.include(JSON.parse(line) as AuditLogEntry)] } catch { return [] }
     })
   }
 
@@ -81,7 +86,10 @@ export class AndroidAuditStore {
   }
 
   async clear(): Promise<boolean> {
-    await this.queued(() => this.write('audit.jsonl', ''))
+    await this.queued(async () => {
+      await this.write('audit.jsonl', '')
+      this.previews.clear()
+    })
     return true
   }
 
@@ -95,25 +103,21 @@ export class AndroidAuditStore {
   async recordNetwork(event: NetworkEvent): Promise<void> {
     await this.queued(async () => {
       const rows = await this.readNetwork()
-      rows.unshift({
-        ...event,
-        id: crypto.randomUUID(),
-        timestamp: Date.now(),
-        providerName: redactSensitiveText(event.providerName),
-        model: redactSensitiveText(event.model),
-        originalPsdUploaded: false
-      })
+      rows.unshift(networkMetadata(event, crypto.randomUUID(), this.networkPreviews))
       await this.write('network-audit.json', JSON.stringify(rows.slice(0, 200)))
     })
   }
 
   async listNetwork(limit = 100): Promise<NetworkAuditEntry[]> {
     await this.pending
-    return (await this.readNetwork()).slice(0, Math.max(1, limit))
+    return (await this.readNetwork()).slice(0, Math.max(1, limit)).map((entry) => this.networkPreviews.include(entry))
   }
 
   async clearNetwork(): Promise<boolean> {
-    await this.queued(() => this.write('network-audit.json', '[]'))
+    await this.queued(async () => {
+      await this.write('network-audit.json', '[]')
+      this.networkPreviews.clear()
+    })
     return true
   }
 
@@ -126,7 +130,7 @@ export class AndroidAuditStore {
     ])
     const raw = JSON.stringify({
       exportedAt: new Date().toISOString(), chainVerification, auditLog: auditLog.reverse(), networkRequests
-    }, null, 2)
+    }, excludeAuditBodies, 2)
     const content = redactSensitiveText(raw, { redactPaths })
     return { content, privacyFindings: scanTextForPrivacyLeaks(content) }
   }

@@ -16,7 +16,7 @@ Aritsia is designed for professional digital art and game-studio workflows where
    - Remote AI provider Base URLs must use `https://`. Plain `http://` is permitted strictly for loopback addresses (`localhost`, `127.0.0.1`, `[::1]`) for offline Ollama / ComfyUI / SD WebUI workflows.
    - Android enforces `network_security_config.xml` (`cleartextTrafficPermitted="false"` globally, loopback only).
 3. **Local-Only PSD / Office Privacy Guarantee (`S13`)**
-   - Raw `.psd` / `.psb` files are parsed locally by the offline bundled Python engine and are **never** uploaded to remote model endpoints (verified in the Network Request Privacy Audit log).
+   - Raw `.psd` / `.psb` files are parsed locally by the offline bundled Python engine and are **never** uploaded to remote model endpoints. Review the attachment types under Security → Security Audit Log.
 4. **Canonical Path & Symlink Defense (`S06`)**
    - Agent file tools enforce canonical `fs.realpathSync` boundary verification, reject `..` traversal, UNC paths, null bytes, and symlinks pointing outside authorized workspace roots.
    - Unrestricted Mode requires explicit user risk confirmation, displays a persistent top-bar warning banner, automatically resets to Read-Only on restart, and supports an optional directory allowlist.
@@ -31,7 +31,8 @@ Aritsia is designed for professional digital art and game-studio workflows where
    - Electron enforces `contextIsolation: true`, `nodeIntegration: false`, `webSecurity: true`, Content-Security-Policy, `will-navigate` guards, and IPC sender frame verification.
    - Offline Python engines enforce pixel count limits (`120 MP`), file size ceilings, GIF frame caps, and ZIP Bomb compression-ratio checks before reading `.docx`/`.xlsx`/`.pptx`/`.psd`/`.psb`.
 7. **Tamper-Evident Audit Logging & AI Provenance (`S13`, `S15`, `S16`)**
-   - High-risk tool invocations, PSD writes, JSX executions, rollbacks, and blocked accesses are recorded in a SHA-256 hash-chained `audit.jsonl` log with integrity verification and redacted export.
+   - Tool calls, approval decisions, PSD writes, JSX executions, rollbacks, and blocked accesses are recorded in a SHA-256 hash-chained `audit.jsonl` log. Chain verification covers these events. Network metadata is kept separately for the latest 200 exchanges, in memory on desktop and in local app storage on Android.
+   - The unified table shows per-attempt diagnostics. Request bodies and response summaries are bounded, redacted previews held only in memory for the latest 200 events of each log. These previews can contain private prompts and tool arguments. They are excluded from exported reports. Check error messages, paths and provider metadata before sharing a report.
    - Exported PNG images optionally embed non-intrusive PNG `tEXt` AI provenance metadata and subtle corner watermarks.
    - GitHub Releases publish `SHA256SUMS.txt` alongside all installers and APKs for binary integrity verification.
 

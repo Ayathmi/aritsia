@@ -3,13 +3,14 @@ import {
   type RawImageCandidate
 } from '@shared/image-response'
 import type { GeneratedImageItem, ImageGenEvent, ImageGenerationParams } from '@shared/types'
-import { redactSensitiveText } from '@shared/security'
-import { isAbortError, withAutoRetry } from './pure-engine'
+import { isAbortError, retryEvent, withAutoRetry } from './pure-engine'
+import type { NetworkTrace } from './network-trace'
 
 /** Once a provider has produced a result, failover would repeat a billable operation. */
 export class GeminiImageResultError extends Error {}
 
 interface GeminiRequest {
+  trace?: NetworkTrace
   requestId: string
   sessionId: string
   itemId: string
@@ -73,9 +74,8 @@ export async function collectGeminiImages(
     while (completed < target) {
       const { result: body } = await withAutoRetry(send, {
         signal,
-        onRetry: (retryAttempt, retryDelayMs, error) => req.emit({
-          requestId, sessionId, itemId, type: 'retry', retryAttempt, retryDelayMs,
-          error: redactSensitiveText(error.message)
+        onRetry: (attempt, _delay, error, limit) => req.emit({
+          requestId, sessionId, itemId, ...retryEvent(attempt, limit, error, req.trace)
         })
       })
       received = true

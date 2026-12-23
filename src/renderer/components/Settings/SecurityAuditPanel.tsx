@@ -6,7 +6,7 @@ import {
   Upload,
   RefreshCw,
   FileSearch,
-  Globe,
+  Trash2,
   CheckCircle2,
   AlertTriangle
 } from 'lucide-react'
@@ -17,7 +17,11 @@ import type {
   SecretProtectionStatus
 } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
+import { useAndroidBackHandler } from '../../utils/back-navigation'
+import { ChatDialog } from '../Chat/ChatDialog'
+import { MenuSelect } from '../ui/MenuSelect'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
+import { AuditRequests } from './AuditRequests'
 
 export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => {
   const settings = useAppStore((s) => s.settings)!
@@ -26,14 +30,17 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
   const isAndroid = window.aritsia.platform === 'android'
 
   const [secretStatus, setSecretStatus] = useState<SecretProtectionStatus | null>(null)
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
+  const [records, setRecords] = useState<Array<AuditLogEntry | NetworkAuditEntry>>([])
   const [chainStatus, setChainStatus] = useState<{
     valid: boolean
     checkedCount: number
     brokenAtId?: string
   } | null>(null)
-  const [netLogs, setNetLogs] = useState<NetworkAuditEntry[]>([])
   const [busy, setBusy] = useState(false)
+  const [clearScope, setClearScope] = useState<string>()
+  const zh = locale === 'zh_CN'
+  const dismissClear = () => setClearScope(undefined)
+  useAndroidBackHandler(!!clearScope, dismissClear)
 
   const security = window.aritsia.security
   const reportError = (error: unknown) => showToast(error instanceof Error ? error.message : String(error))
@@ -41,11 +48,12 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
   const refreshAll = async () => {
     setBusy(true)
     try {
-      await Promise.all([
-        security.getSecretStatus().then(setSecretStatus),
-        security.listAuditLogs(80).then(setAuditLogs),
-        security.listNetworkAudit(50).then(setNetLogs)
+      const [events, requests] = await Promise.all([
+        security.listAuditLogs(200),
+        security.listNetworkAudit(200)
       ])
+      setRecords([...events, ...requests])
+      setChainStatus(null)
     } catch (error) {
       reportError(error)
     } finally {
@@ -54,9 +62,26 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
   }
 
   useEffect(() => {
-    void refreshAll()
-    return security.onSecretStatusChanged(() => void refreshAll())
+    const refresh = () => {
+      void security.getSecretStatus().then(setSecretStatus).catch(reportError)
+      void refreshAll()
+    }
+    refresh()
+    return security.onSecretStatusChanged(refresh)
   }, [security])
+
+  const clearRecords = async () => {
+    dismissClear()
+    setBusy(true)
+    try {
+      if (clearScope !== 'network') await security.clearAuditLogs()
+      if (clearScope !== 'events') await security.clearNetworkAudit()
+    } catch (error) {
+      reportError(error)
+    } finally {
+      await refreshAll()
+    }
+  }
 
   const protectionFailed = secretStatus?.failed === true || (isAndroid && secretStatus?.available === false)
 
@@ -207,153 +232,64 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
 
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[14px] font-medium text-ag-text flex items-center gap-2">
-            <Globe className="w-4 h-4 text-ag-accent" />
-            <span>{locale === 'zh_CN' ? '网络请求隐私审计' : 'Network Privacy Audit'}</span>
+          <h2 className="flex items-center gap-2">
+            <FileSearch className="size-4 text-ag-secondary" aria-hidden />
+            {zh ? '安全审计日志' : 'Security Audit Log'}
           </h2>
           <div className="flex flex-wrap items-center gap-1">
             <button
-              type="button"
-              onClick={() => void refreshAll()}
-              aria-label={locale === 'zh_CN' ? '刷新审计' : 'Refresh audit'}
-              className="md-icon-button"
+              type="button" onClick={() => void refreshAll()} disabled={busy}
+              aria-label={zh ? '刷新审计' : 'Refresh audit'} className="md-icon-button"
             >
-              <RefreshCw className={`size-[18px] ${busy ? 'animate-spin' : ''}`} />
+              <RefreshCw className={'size-[18px] ' + (busy ? 'animate-spin' : '')} />
             </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await security.clearNetworkAudit().then(refreshAll).catch(reportError)
-              }}
-              className="md-button md-danger"
-            >
-              {locale === 'zh_CN' ? '清空' : 'Clear'}
-            </button>
-          </div>
-        </div>
-        <div className="max-h-[160px] overflow-y-auto border-y border-ag-border divide-y divide-ag-border text-xs [overflow-wrap:anywhere]">
-          {netLogs.length === 0 ? (
-            <div className="p-4 text-center text-ag-muted">
-              {locale === 'zh_CN' ? '暂无外发请求记录' : 'No outbound requests recorded yet'}
-            </div>
-          ) : (
-            netLogs.map((n) => (
-              <div key={n.id} className="px-3 py-2 flex items-center justify-between gap-2">
-                <div className="min-w-0 text-ag-text">
-                  <span className="uppercase text-ag-accent mr-1.5">{n.kind}</span>
-                  <span>{n.endpointHost}</span>
-                  <span className="text-ag-muted ml-1.5">· {n.model}</span>
-                </div>
-                <div className="flex items-center gap-2 shrink-0 text-[10.5px]">
-                  <span className={n.status === 'ok' ? 'text-ag-success' : 'text-ag-danger'}>
-                    {n.status === 'ok' ? (locale === 'zh_CN' ? '成功' : 'OK') : (locale === 'zh_CN' ? '失败' : 'Failed')}
-                  </span>
-                  <span className="text-ag-muted">
-                    ≈ {(n.estimatedBytes / 1024).toFixed(1)} KB
-                  </span>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </section>
-
-      <section className="space-y-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h2 className="text-[14px] font-medium text-ag-text flex items-center gap-2">
-            <FileSearch className="w-4 h-4 text-ag-warn" />
-            <span>
-              {locale === 'zh_CN'
-                ? `安全审计日志 (${auditLogs.length})`
-                : `Security Audit Log (${auditLogs.length})`}
-            </span>
-          </h2>
-          <div className="flex flex-wrap items-center gap-1">
-            <button
-              type="button"
-              onClick={() => void handleVerifyChain()}
-              className="md-button"
-            >
-              <ShieldCheck className="size-[18px] text-ag-success" />
-              <span>{locale === 'zh_CN' ? '校验完整性' : 'Verify Chain'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleExportAudit()}
-              className="md-button"
-            >
-              <Upload className="size-[18px]" />
-              <span>{locale === 'zh_CN' ? '导出报告' : 'Export Report'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await security.clearAuditLogs().then(async () => {
-                  setChainStatus(null)
-                  await refreshAll()
-                }).catch(reportError)
-              }}
-              className="md-button md-danger"
-            >
-              {locale === 'zh_CN' ? '清空' : 'Clear'}
-            </button>
-          </div>
-        </div>
-
-        {chainStatus && (
-          <div
-            className={`px-3 py-1.5 rounded-lg dark:bg-ag-hover text-xs flex items-center gap-1.5 ${
-              chainStatus.valid
-                ? 'bg-ag-success/10 text-ag-success'
-                : 'bg-ag-danger/15 text-ag-danger'
-            }`}
-          >
-            {chainStatus.valid ? (
+            <button type="button" onClick={() => void handleVerifyChain()} disabled={busy} className="md-button md-compact">
               <ShieldCheck className="size-[18px]" />
-            ) : (
-              <ShieldAlert className="size-[18px]" />
-            )}
-            <span>
-              {chainStatus.valid
-                ? `SHA-256 chain valid across ${chainStatus.checkedCount} entries`
-                : `Integrity mismatch at entry ${chainStatus.brokenAtId}`}
-            </span>
+              {zh ? '校验完整性' : 'Verify chain'}
+            </button>
+            <button type="button" onClick={() => void handleExportAudit()} disabled={busy} className="md-button md-compact">
+              <Upload className="size-[18px]" />
+              {zh ? '导出报告' : 'Export report'}
+            </button>
+            <button type="button" className="md-icon-button md-danger" aria-label={zh ? '清空日志' : 'Clear logs'}
+              disabled={busy || !records.length} onClick={() => setClearScope('all')}>
+              <Trash2 className="size-[18px]" />
+            </button>
           </div>
-        )}
-
-        <div className="max-h-[210px] overflow-y-auto border-y border-ag-border divide-y divide-ag-border text-xs [overflow-wrap:anywhere]">
-          {auditLogs.length === 0 ? (
-            <div className="p-4 text-center text-ag-muted">
-              {locale === 'zh_CN' ? '暂无高危/写入审计记录' : 'No audit events recorded yet'}
-            </div>
-          ) : (
-            auditLogs.map((log) => (
-              <div key={log.id} className="px-3 py-2 space-y-0.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-ag-text">
-                    [{log.category}] {log.action}
-                  </span>
-                  <span
-                    className={`shrink-0 text-[11px] font-medium ${
-                      log.outcome === 'blocked' || log.outcome === 'error'
-                        ? 'text-ag-danger'
-                        : log.outcome === 'confirmed'
-                          ? 'text-ag-warn'
-                          : 'text-ag-success'
-                    }`}
-                  >
-                    {log.outcome}
-                  </span>
-                </div>
-                <div className="text-ag-secondary [overflow-wrap:anywhere]">{log.summary}</div>
-                <div className="text-[10px] text-ag-muted font-mono">
-                  {new Date(log.timestamp).toLocaleString()} · #{log.hash?.slice(0, 12)}
-                </div>
-              </div>
-            ))
-          )}
         </div>
+        <p className="text-xs leading-relaxed text-ag-secondary">
+          {zh
+            ? '点击记录查看详情。脱敏后的请求体和响应摘要仅在本次运行中保留，网络请求和安全事件各限最近 200 条。导出报告不包含这些正文。'
+            : 'Select a row for details. Redacted request bodies and response summaries stay in memory for this run only, up to 200 network requests and 200 audit events. Reports exclude these bodies.'}
+        </p>
+        {chainStatus && (
+          <p role="status" className={'flex items-center gap-2 text-xs ' + (chainStatus.valid ? 'text-ag-success' : 'text-ag-danger')}>
+            {chainStatus.valid ? <ShieldCheck className="size-4" /> : <ShieldAlert className="size-4" />}
+            {chainStatus.valid
+              ? (zh ? '安全事件校验通过，共 ' + chainStatus.checkedCount + ' 条' : 'Audit chain verified across ' + chainStatus.checkedCount + ' events')
+              : (zh ? '安全事件校验失败，记录 ' : 'Integrity check failed at event ') + (chainStatus.brokenAtId || chainStatus.checkedCount)}
+          </p>
+        )}
+        <AuditRequests locale={locale} entries={records} />
       </section>
+      {clearScope && (
+        <ChatDialog role="alertdialog" icon={Trash2} title={zh ? '清空日志' : 'Clear logs'} className="max-w-md" onClose={dismissClear}>
+          <div className="space-y-4 px-4 pb-4 sm:px-6">
+            <p className="text-sm text-ag-secondary">
+              {zh ? '将永久删除所选范围的全部日志，包括筛选中隐藏的记录。' : 'This permanently deletes all logs in the selected scope, including hidden rows.'}
+            </p>
+            <MenuSelect label={zh ? '清空范围' : 'Clear scope'} value={clearScope} onChange={setClearScope} options={[
+              { value: 'all', label: zh ? '全部日志' : 'All logs' },
+              { value: 'network', label: zh ? '模型通信与网络请求' : 'Model and network requests' },
+              { value: 'events', label: zh ? '工具调用、提权请求与安全事件' : 'Tools, approvals and security events' }
+            ]} />
+            <div className="flex justify-end gap-2">
+              <button type="button" className="md-button" onClick={dismissClear}>{zh ? '取消' : 'Cancel'}</button>
+              <button type="button" className="md-button md-filled md-danger" onClick={() => void clearRecords()}>{zh ? '清空' : 'Clear'}</button>
+            </div>
+          </div>
+        </ChatDialog>
+      )}
     </>
   )
 }

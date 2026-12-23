@@ -71,15 +71,14 @@ export function createImageTool(
       generatedDir: ctx.generatedDir,
       signal: ctx.signal,
       emit: (imgEv) => {
-        if (imgEv.type === 'partial_image' && imgEv.imagePath) {
+        if (imgEv.type === 'partial_image' || imgEv.type === 'retry') {
           emitText({
+            ...imgEv,
+            type: imgEv.type,
             requestId: ctx.requestId,
             sessionId: ctx.sessionId,
             agentId: ctx.agentId,
-            itemId: ctx.itemId,
-            type: 'partial_image',
-            imagePath: imgEv.imagePath,
-            partialIndex: imgEv.partialIndex
+            itemId: ctx.itemId
           })
         } else {
           emitImage(imgEv)

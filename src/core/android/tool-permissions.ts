@@ -1,7 +1,7 @@
 import type { AskQuestionState, Workspace } from '@shared/types'
 import { evaluateToolAuthorization } from '@shared/capability-policy'
 import { isOfficeAgentTool } from '@shared/agent-tools'
-import { waitForUserAsk } from '../pure-engine'
+import type { ToolAudit } from '../tool-audit'
 import type { Tasks } from './tasks'
 import type { ToolArgs, ToolContext } from './tool-context'
 
@@ -12,7 +12,8 @@ export async function authorizeTool(
   allowed: string[],
   ctx: ToolContext,
   ws: Workspace | undefined,
-  { emitText, notifyAndroid }: Tasks
+  { emitText, notifyAndroid }: Tasks,
+  audit: ToolAudit
 ): Promise<void> {
   const officeTool = isOfficeAgentTool(toolName)
   const savesGeneratedImage = toolName === 'copy_generated_image_to_workspace'
@@ -33,7 +34,10 @@ export async function authorizeTool(
     toolCallsThisTurn: ctx.protectedToolCallsThisTurn || 0,
     generatedImagesThisTurn: ctx.generatedCountThisTurn
   })
-  if (!decision.allowed) throw new Error(decision.reason || 'Tool operation is not permitted.')
+  if (!decision.allowed) {
+    audit.blocked = true
+    throw new Error(decision.reason || 'Tool operation is not permitted.')
+  }
   ctx.protectedToolCallsThisTurn = (ctx.protectedToolCallsThisTurn || 0) + 1
   if (decision.requiresConfirmation) {
     const zh = ctx.settings.locale === 'zh_CN'
@@ -60,7 +64,7 @@ export async function authorizeTool(
       zh ? 'Aritsia 需要安全操作确认' : 'Aritsia Security Confirmation',
       toolName, false, ctx.sessionId, ctx.agentId
     )
-    const reply = await waitForUserAsk(ask, ctx.signal)
+    const reply = await audit.approval(ask, approve, decision.reason || operation)
     emitText({
       ...askEvent,
       type: 'ask_resolved',
@@ -71,6 +75,6 @@ export async function authorizeTool(
         answeredAt: Date.now()
       }
     })
-    if (reply.skipped || reply.answer !== approve) throw new Error('Tool operation was declined.')
+    if (!reply.approved) throw new Error('Tool operation was declined.')
   }
 }

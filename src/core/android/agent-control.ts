@@ -1,3 +1,4 @@
+import type { NetworkRecorder } from '@shared/request-audit'
 import type { AritsiaBridge } from '@shared/bridge-types'
 import type { Session, SubAgentSession, TimelineItem, TraceEvent } from '@shared/types'
 import { runContextCompactionNative } from '../android-openai'
@@ -8,7 +9,8 @@ import type { Tasks } from './tasks'
 export function createAgentControl(
   { loadSessions, persistSession }: SessionStore,
   { emitText, subAgentControllers }: Tasks,
-  loadSettings: AritsiaBridge['settings']['get']
+  loadSettings: AritsiaBridge['settings']['get'],
+  audit?: NetworkRecorder
 ) {
   const appendTraceEvent = async (rootSessionId: string, ev: TraceEvent) => {
     const map = await loadSessions()
@@ -146,6 +148,7 @@ export function createAgentControl(
       const settings = await loadSettings()
       const startAt = Date.now()
       const outcome = await runContextCompactionNative({
+        audit,
         settings,
         providerId: payload.providerId,
         model: payload.model,

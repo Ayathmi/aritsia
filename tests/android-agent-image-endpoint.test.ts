@@ -70,9 +70,10 @@ function createHost(status: number, spawnChild = false, layer_mode?: 'svg' | 'ra
           }
           case 'http.request': {
             images.push(params)
-            // A retry would incorrectly appear to succeed and save an unwanted image.
-            if (status === 403 && images.length === 1) {
-              return reply({ status, ok: false, text: JSON.stringify({ error: { message: '服务拥挤无法使用' } }) })
+            // The second request should happen only for transient errors.
+            if (status !== 200 && images.length === 1) {
+              const message = status === 503 ? '服务拥挤无法使用 image-key' : '服务拥挤无法使用'
+              return reply({ status, ok: false, text: JSON.stringify({ error: { message } }) })
             }
             const parts = [{ inlineData: { mimeType: 'image/png', data: 'QUJD' } }]
             if (layer_mode === 'svg') parts.unshift({ inlineData: { mimeType: 'image/svg+xml', data: 'PHN2Zy8+' } })
@@ -110,17 +111,37 @@ it('forwards an Android Agent SVG request and returns one preview ID for both fi
   expect(response.content).not.toContain('/app/')
 })
 
-it.each([200, 403])('routes Android generate_image to the selected native Gemini relay once (HTTP %i)', async (status) => {
+it.each([200, 403, 503])('routes Android generate_image to the selected native Gemini relay (HTTP %i)', async (status) => {
   const { bridge, text, images, saved } = createHost(status)
   const [workspace] = await bridge.workspace.list()
   const session = await bridge.session.create({ workspaceId: workspace.id, kind: 'chat' })
+  const retry = vi.fn()
+  const detach = bridge.openai.onTextEvent((event) => {
+    if (event.type === 'retry') retry(event)
+  })
   const result = await bridge.openai.sendText({
     requestId: 'turn', sessionId: session.id, workspaceId: workspace.id, itemId: 'reply',
     providerId: 'chat', model: 'text-model', imageProviderId: 'creative', imageModel, controlMode: 'auto_generate',
     history: [{ id: 'user', role: 'user', mode: 'text', createdAt: 1, content: 'Generate a poster' }]
   })
+  detach()
   expect(result).toEqual({ ok: true })
-  expect(images).toHaveLength(1)
+  expect(images).toHaveLength(status === 503 ? 2 : 1)
+  const audit = await bridge.security.listNetworkAudit()
+  const calls = audit.filter((row) => row.kind === 'image').reverse()
+  expect(calls).toHaveLength(images.length)
+  expect(calls[0]).toMatchObject({
+    method: 'POST', statusCode: status, attempt: 1, requestBody: expect.stringContaining(prompt),
+    status: status === 200 ? 'ok' : 'error'
+  })
+  if (status !== 200) expect(calls[0].error).toContain('服务拥挤无法使用')
+  if (status === 503) expect(calls[1]).toMatchObject({ status: 'ok', attempt: 2 })
+  expect(audit.filter((row) => row.kind === 'text')).toHaveLength(2)
+  expect(JSON.stringify(audit)).not.toContain('image-key')
+  expect(retry).toHaveBeenCalledTimes(status === 503 ? 1 : 0)
+  if (status === 503) expect(retry).toHaveBeenCalledWith(expect.objectContaining({
+    itemId: 'reply', requestId: 'turn', retryAttempt: 1, retryLimit: 5, error: '503: 服务拥挤无法使用 [REDACTED]'
+  }))
   expect(images[0]).toMatchObject({
     url: 'https://creative.tokenfree.dev/v1beta/models/gemini-3-pro-image:generateContent',
     method: 'POST', headers: { Authorization: 'Bearer image-key', 'Content-Type': 'application/json' }

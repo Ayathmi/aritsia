@@ -27,6 +27,7 @@ import { useAppStore } from '../../store/useAppStore'
 import { useAndroidPhoneLayout } from '../../utils/android-layout'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { MessageItem } from './MessageItem'
+import { RetryStatus } from './RetryStatus'
 import { GeneratedImageCard } from './GeneratedImageCard'
 import { Composer } from './Composer'
 import { AnchoredPopover } from '../ui/AnchoredPopover'
@@ -575,26 +576,19 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                   <Sparkles className="w-4 h-4 text-ag-accent animate-pulse" />
                   <span>{activeImageTask.params.model}</span>
                 </div>
-                <span className="text-[11.5px] text-ag-accent">
-                  {activeImageTask.retryAttempt
-                    ? t(locale, 'retryingStatus', {
-                        attempt: activeImageTask.retryAttempt,
-                        delay:
-                          activeImageTask.retryDelayMs === 0
-                            ? t(locale, 'retryImmediate')
-                            : t(locale, 'retrySeconds', {
-                                sec: Math.round((activeImageTask.retryDelayMs || 0) / 1000)
-                              })
-                      })
-                    : activeImageTask.partialImagePath
+                {!activeImageTask.retry && (
+                  <span className="text-[11.5px] text-ag-accent">
+                    {activeImageTask.partialImagePath
                       ? locale === 'zh_CN'
                         ? `正在渲染中间预览 #${activeImageTask.partialImageIndex || 1}...`
                         : `Streaming partial preview #${activeImageTask.partialImageIndex || 1}...`
                       : locale === 'zh_CN'
                         ? '正在生成图像...'
                         : 'Generating image...'}
-                </span>
+                  </span>
+                )}
               </div>
+              {activeImageTask.retry && <RetryStatus locale={locale} retry={activeImageTask.retry} />}
 
               {activeImageTask.partialImagePath ? (
                 <div className="relative rounded-2xl overflow-hidden bg-checkerboard flex justify-center">
@@ -611,7 +605,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                 </div>
               ) : (
                 <div className="flex items-center gap-2 text-ag-secondary">
-                  <div className="size-4 shrink-0 rounded-full border-2 border-ag-accent/30 border-t-ag-accent animate-spin" />
+                  {!activeImageTask.retry && <div className="size-4 shrink-0 rounded-full border-2 border-ag-accent/30 border-t-ag-accent animate-spin" />}
                   <span className="text-[13px] line-clamp-3">
                     {activeImageTask.params.prompt}
                   </span>

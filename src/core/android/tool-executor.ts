@@ -3,12 +3,12 @@ import { getAllowedToolNames, isOfficeAgentTool, parseToolArguments } from '@sha
 import type { Workspace } from '@shared/types'
 import type { GeneratedImageContext } from '../generated-image-tools'
 import type { NativeEnvInfo } from '../native-protocol'
+import { ToolAudit } from '../tool-audit'
 import type { AgentControl } from './agent-control'
 import { callPython, type GetEnv } from './environment'
 import { generatedFiles, inspectWorkspace, officeFiles } from './file-tools'
 import type { ImageTool } from './image-tool'
 import { askUser, prepareImagePrompt, setIterationGoal } from './interactive-tools'
-import type { SettingsStore } from './settings'
 import type { SubAgentTools } from './subagent-tools'
 import type { Tasks } from './tasks'
 import type { ExecuteTool, ToolArgs, ToolContext, ToolResult } from './tool-context'
@@ -17,7 +17,6 @@ import { authorizeTool } from './tool-permissions'
 interface ToolServices {
   getEnv: GetEnv
   loadWorkspaces: AritsiaBridge['workspace']['list']
-  logAudit: SettingsStore['logAudit']
   tasks: Tasks
   appendTraceEvent: AgentControl['appendTraceEvent']
   generateImage: ImageTool
@@ -25,7 +24,7 @@ interface ToolServices {
 }
 
 export function createToolExecutor({
-  getEnv, loadWorkspaces, logAudit, tasks, appendTraceEvent, generateImage, subAgents
+  getEnv, loadWorkspaces, tasks, appendTraceEvent, generateImage, subAgents
 }: ToolServices): ExecuteTool {
   const { emitText } = tasks
 
@@ -34,7 +33,8 @@ export function createToolExecutor({
     args: ToolArgs,
     ctx: ToolContext,
     ws: Workspace | undefined,
-    env: NativeEnvInfo
+    env: NativeEnvInfo,
+    audit: ToolAudit
   ): Promise<ToolResult> => {
     const imageContext: GeneratedImageContext = {
       workspaceRoot: ws?.primaryFolder,
@@ -46,7 +46,7 @@ export function createToolExecutor({
     switch (toolName) {
       case 'list_workspace_files':
       case 'inspect_art_file':
-        return inspectWorkspace(toolName, args, ctx, ws, env)
+        return inspectWorkspace(toolName, args, ctx, ws, env, audit)
       case 'list_generated_images':
       case 'copy_generated_image_to_workspace':
         return generatedFiles(toolName, args, imageContext)
@@ -70,13 +70,20 @@ export function createToolExecutor({
   }
 
   const executeTool: ExecuteTool = async (callId, toolName, rawArgs, ctx) => {
+    const audit = new ToolAudit(ctx, callId, toolName, rawArgs, ctx.logAudit)
+    return audit.run(() => performTool(callId, toolName, rawArgs, ctx, audit))
+  }
+
+  const performTool = async (
+    callId: string, toolName: string, rawArgs: string, ctx: ToolContext, audit: ToolAudit
+  ): Promise<ToolResult> => {
     const allowed = getAllowedToolNames(ctx.controlMode, {
       enableAdobeTools: false,
       enableOfficeTools: ctx.settings.enableOfficeTools === true,
       allowSubAgents: true
     })
     if (!allowed.includes(toolName)) {
-      await logAudit({ category: 'tool_call', action: toolName, outcome: 'blocked', summary: `Blocked in ${ctx.controlMode}` })
+      audit.blocked = true
       return {
         ok: false,
         summary: `Blocked: ${toolName}`,
@@ -120,8 +127,8 @@ export function createToolExecutor({
     const wss = await loadWorkspaces()
     const ws = wss.find((w) => w.id === ctx.workspaceId)
     try {
-      await authorizeTool(toolName, args, rawCommand, allowed, ctx, ws, tasks)
-      const { ok, summary, payload, previewImages } = await dispatch(toolName, args, ctx, ws, env)
+      await authorizeTool(toolName, args, rawCommand, allowed, ctx, ws, tasks, audit)
+      const { ok, summary, payload, previewImages } = await dispatch(toolName, args, ctx, ws, env, audit)
 
       const endedAt = Date.now()
       const exitCode = ok ? 0 : 1
@@ -166,18 +173,10 @@ export function createToolExecutor({
           error: ok ? undefined : summary
         }
       })
-      await logAudit({ category: 'tool_call', action: toolName, outcome: ok ? 'allowed' : 'error', summary: ok ? 'Tool completed' : 'Tool failed' })
       return { ok, summary, payload }
     } catch (err) {
       const endedAt = Date.now()
       const errMsg = err instanceof Error ? err.message : String(err)
-      const denied = errMsg.startsWith('Access denied:')
-      await logAudit({
-        category: denied ? 'out_of_workspace_blocked' : 'tool_call',
-        action: toolName,
-        outcome: denied ? 'blocked' : 'error',
-        summary: denied ? 'Access outside the workspace was blocked' : 'Tool failed'
-      })
       await appendTraceEvent(ctx.sessionId, {
         id: `tr_tlerr_${endedAt}_${Math.random().toString(36).slice(2, 5)}`,
         kind: 'span',

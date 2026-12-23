@@ -24,6 +24,47 @@ function makeSession(): Session {
 }
 
 describe('renderer request isolation', () => {
+  it('shows each retry reason on its own request and clears it on progress or completion', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { aritsia: { session: { save: vi.fn() } } })
+    const text = { requestId: 'text', sessionId: 'session', itemId: 'text-item' }
+    const image = { requestId: 'image', sessionId: 'session', itemId: 'image-item' }
+    useAppStore.setState({
+      sessions: [makeSession()],
+      activeTextTasks: { session: { ...text, liveTokensPerSecond: 0 } },
+      activeImageTasks: {
+        session: {
+          ...image, startedAt: 0,
+          params: { model: 'img', prompt: 'image', size: 'auto', quality: 'auto', background: 'auto', n: 1, attachments: [] }
+        }
+      }
+    })
+    const { handleTextEvent, handleImageEvent } = useAppStore.getState()
+    const assistant = () => useAppStore.getState().sessions[0].items[0]
+    const imageTask = () => useAppStore.getState().activeImageTasks.session
+    const first = { type: 'retry' as const, retryAttempt: 1, retryLimit: 3, error: 'HTTP 503' }
+    handleTextEvent({ ...text, ...first })
+    handleImageEvent({ ...image, ...first, error: 'HTTP 429' })
+    handleImageEvent({ ...image, ...first, requestId: 'old' })
+    expect(assistant().retry).toEqual({ attempt: 1, limit: 3, reason: 'HTTP 503' })
+    expect(assistant().error).toBeUndefined()
+    expect(imageTask().retry).toEqual({ attempt: 1, limit: 3, reason: 'HTTP 429' })
+    handleTextEvent({ ...text, ...first, retryAttempt: 2, error: 'socket closed' })
+    expect(assistant().retry).toEqual({ attempt: 2, limit: 3, reason: 'socket closed' })
+    handleTextEvent({ ...text, type: 'text_delta', delta: 'Recovered' })
+    handleImageEvent({ ...image, type: 'partial_image', imagePath: 'preview.png' })
+    expect(assistant().retry).toBeUndefined()
+    expect(imageTask().retry).toBeUndefined()
+    handleTextEvent({ ...text, ...first })
+    handleTextEvent({ ...text, type: 'error', error: 'HTTP 403' })
+    expect(assistant().error).toBe('HTTP 403')
+    expect(assistant().retry).toBeUndefined()
+    handleImageEvent({ ...image, ...first })
+    handleImageEvent({ ...image, type: 'done', images: [{ id: 'img', path: 'done.png' }] })
+    expect(imageTask()).toBeUndefined()
+    expect(useAppStore.getState().sessions[0].items.at(-1)?.retry).toBeUndefined()
+  })
+
   it('does not let a batch result or a stale preview change an active image request', () => {
     const save = vi.fn()
     vi.stubGlobal('window', { aritsia: { session: { save } } })
@@ -103,7 +144,10 @@ describe('renderer request isolation', () => {
     const { handleTextEvent } = useAppStore.getState()
     handleTextEvent({ ...root, type: 'text_delta', delta: 'first' })
     handleTextEvent({ ...child, type: 'reasoning_delta', delta: 'planning' })
+    handleTextEvent({ ...child, type: 'retry', retryAttempt: 1, retryLimit: 5, error: 'HTTP 503' })
+    expect(useAppStore.getState().sessions[0].subAgents![0].items[0].retry?.reason).toBe('HTTP 503')
     handleTextEvent({ ...child, type: 'error', error: 'ABORTED' })
+    expect(useAppStore.getState().sessions[0].subAgents![0].items[0].retry).toBeUndefined()
     const midway = useAppStore.getState()
     expect(midway.activeTextTasks.session).toMatchObject(root)
     expect(midway.activeTextTasks.child).toBeUndefined()

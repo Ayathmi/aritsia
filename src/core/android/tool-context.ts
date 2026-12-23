@@ -1,10 +1,12 @@
 import type { AritsiaBridge } from '@shared/bridge-types'
 import type { AppSettings, ControlMode, GeneratedImageItem, IterationGoal, TimelineItem } from '@shared/types'
+import type { SettingsStore } from './settings'
 
 type TextTurn = Parameters<AritsiaBridge['openai']['sendText']>[0]
 
 /** Per turn. A child gets its own history, generated images, budget counters and signal. */
 export interface ToolContext {
+  logAudit: SettingsStore['logAudit']
   requestId: string
   workspaceId: string
   sessionId: string

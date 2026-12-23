@@ -116,6 +116,7 @@ export const aritsiaApi: AritsiaBridge = {
   },
 
   security: {
+    recordModeApproval: (decision) => ipcRenderer.invoke('security:recordModeApproval', decision),
     getSecretStatus: () => ipcRenderer.invoke('security:getSecretStatus'),
     onSecretStatusChanged: (callback: () => void) => {
       const listener = () => callback()

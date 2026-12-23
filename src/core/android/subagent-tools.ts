@@ -5,6 +5,7 @@ import type { ModelRequests } from './model-requests'
 import type { SessionStore } from './sessions'
 import type { Tasks } from './tasks'
 import type { ExecuteTool, ToolArgs, ToolContext, ToolResult } from './tool-context'
+import { rejectedToolAudit } from '../tool-audit'
 
 export function createSubAgentTools(
   { loadSessions, persistSession }: SessionStore,
@@ -100,6 +101,7 @@ export function createSubAgentTools(
       const childHistory = [userItem]
       const childToolCtx = {
         ...ctx,
+        requestId: `subreq_${subId}`,
         agentId: subId,
         itemId: assistantItemId,
         history: childHistory,
@@ -111,7 +113,7 @@ export function createSubAgentTools(
         officeContentRead: false
       }
       const outcome = await requestText({
-        requestId: `subreq_${now}`,
+        requestId: childToolCtx.requestId,
         sessionId: ctx.sessionId,
         agentId: subId,
         itemId: assistantItemId,
@@ -128,6 +130,7 @@ export function createSubAgentTools(
         signal: subCtrl.signal,
         emit: (ev) => emitText({ ...ev, agentId: subId }),
         onTrace: (tr) => void appendTraceEvent(ctx.sessionId, tr),
+        onToolRejected: rejectedToolAudit(childToolCtx, ctx.logAudit),
         executeTool: (cId, tName, rArgs) => executeTool(cId, tName, rArgs, childToolCtx)
       })
 

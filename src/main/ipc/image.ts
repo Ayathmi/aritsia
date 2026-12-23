@@ -3,7 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import type { AttachmentItem, ImageGenEvent, ImageInspectResult, TraceEvent } from '@shared/types'
 import type { GenerateImageRequest } from '@shared/bridge-types'
-import { resolveEffectiveImageConfig, runImageGenerationWithRetry } from '../openai-service'
+import { runImageGenerationWithRetry } from '../openai-service'
 import { isAbortError, isLocalOnlyAttachment } from '../../core/pure-engine'
 import type { IpcServices } from './services'
 import { sendToRenderer } from './windows'
@@ -93,25 +93,8 @@ export function registerImageHandlers(services: ImageServices): void {
           }
         }
 
-        const imgCfg = resolveEffectiveImageConfig(settings, payload.providerId)
-        const imgProviderName =
-          (settings.providers || []).find((p) => p.id === (payload.providerId || settings.defaultImageProviderId))?.name ||
-          'Default'
-        let imgHost = 'api.openai.com'
-        try {
-          imgHost = new URL(imgCfg.baseUrl).host
-        } catch {
-          // fallback
-        }
-        const sentImgBytes = normalizedAttachments.reduce((acc, att) => {
-          try {
-            return acc + (att.path && fs.existsSync(att.path) ? fs.statSync(att.path).size : 0)
-          } catch {
-            return acc
-          }
-        }, Buffer.byteLength(payload.params.prompt || '', 'utf-8'))
-
         const images = await runImageGenerationWithRetry({
+          audit,
           requestId: payload.requestId,
           sessionId: payload.sessionId,
           itemId: payload.itemId,
@@ -121,16 +104,6 @@ export function registerImageHandlers(services: ImageServices): void {
           generatedDir: batchOutputDir ?? generatedDir,
           signal: controller.signal,
           emit
-        })
-
-        audit.recordNetwork({
-          kind: 'image',
-          providerName: imgProviderName,
-          endpointHost: imgHost,
-          model: payload.params.model,
-          attachmentKinds: normalizedAttachments.map((a) => a.kind),
-          estimatedBytes: sentImgBytes,
-          status: 'ok'
         })
 
         for (const img of images) {

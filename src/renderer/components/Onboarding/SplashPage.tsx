@@ -1,3 +1,4 @@
+import iconUrl from '../../../../build/icon.png'
 import React, { useEffect, useRef } from 'react'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
@@ -248,41 +249,10 @@ export const SplashPage: React.FC<SplashPageProps> = ({ onNext }) => {
       l2Ctx.fillRect(0, 0, width, height)
       l2Ctx.restore()
 
-      // =========================================================================
-      // LAYER 3 (TOP): Pure White Fluorescent Feathered Tapered Sine Waves
-      // Placed above Layer 2 so the raster affects ONLY the aurora below it
-      // =========================================================================
       ctx.save()
       ctx.scale(dpr, dpr)
       ctx.clearRect(0, 0, width, height)
-
-      // Composite Bottom (Aurora) diffused through Middle (Fluted Glass Raster)
       ctx.drawImage(layer2Raster, 0, 0, width, height)
-
-      // Draw Top Layer: Feathered, tapered fluorescent sine waves (white in dark mode, deep ink in light mode)
-      const isLightMode = document.documentElement.classList.contains('light')
-      const topRgb = isLightMode ? '24,28,42' : '255,255,255'
-      const makeTopFadeGrad = (peakAlpha: number) => {
-        const g = ctx.createLinearGradient(marginX, 0, width - marginX, 0)
-        g.addColorStop(0, `rgba(${topRgb},0)`)
-        g.addColorStop(0.08, `rgba(${topRgb},${peakAlpha * 0.52})`)
-        g.addColorStop(0.24, `rgba(${topRgb},${peakAlpha})`)
-        g.addColorStop(0.76, `rgba(${topRgb},${peakAlpha})`)
-        g.addColorStop(0.92, `rgba(${topRgb},${peakAlpha * 0.52})`)
-        g.addColorStop(1, `rgba(${topRgb},0)`)
-        return g
-      }
-
-      const drawWhiteFluorescentWave = (pts: typeof wave1, intensity: number) => {
-        drawTaperedRibbon(ctx, pts, 16, makeTopFadeGrad(0.26 * intensity), 16, 1)
-        drawTaperedRibbon(ctx, pts, 6.8, makeTopFadeGrad(0.65 * intensity), 6, 1)
-        drawTaperedRibbon(ctx, pts, 3.1, makeTopFadeGrad(0.96 * intensity), 1.6, 1)
-        drawTaperedRibbon(ctx, pts, 1.4, makeTopFadeGrad(1.0 * intensity), 0.5, 1)
-      }
-
-      drawWhiteFluorescentWave(wave2, 0.92)
-      drawWhiteFluorescentWave(wave1, 1.0)
-
       ctx.restore()
       if (!motion.matches) animId = requestAnimationFrame(render)
     }
@@ -302,7 +272,10 @@ export const SplashPage: React.FC<SplashPageProps> = ({ onNext }) => {
   return (
     <div className="flex-1 flex flex-col items-center overflow-y-auto bg-ag-bg select-none px-5 py-6">
       <div className="my-auto flex flex-col items-center w-full max-w-[720px] text-center">
-        <canvas ref={canvasRef} aria-hidden className="w-full max-h-[38dvh] object-contain aspect-[720/320]" />
+        <div className="relative grid w-full place-items-center">
+          <canvas ref={canvasRef} aria-hidden className="w-full max-h-[38dvh] object-contain aspect-[720/320]" />
+          <img src={iconUrl} alt="" draggable={false} className="absolute w-[24%] max-w-[18dvh]" />
+        </div>
         <h1 className="text-[36px] sm:text-[46px] font-medium tracking-tight text-ag-text">Aritsia</h1>
         <p className="mt-2 text-[16px] sm:text-[18px] text-ag-secondary">{t(locale, 'splashSubtitle')}</p>
         <button

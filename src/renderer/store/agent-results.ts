@@ -93,7 +93,7 @@ export function applyAgentResult(set: SetAppState, st: AppState, session: Sessio
     const updatedSess = updateItemsForAgent({ ...session, items: nextItems }, ev.agentId, (items) =>
       items.map((it) =>
         it.id === ev.itemId
-          ? { ...it, partialImagePath: undefined, partialImageIndex: undefined }
+          ? { ...it, retry: undefined, partialImagePath: undefined, partialImageIndex: undefined }
           : it
       )
     )
@@ -118,6 +118,7 @@ export function applyAgentResult(set: SetAppState, st: AppState, session: Sessio
         it.id === ev.itemId
           ? {
               ...it,
+              retry: undefined,
               partialImagePath: ev.imagePath,
               partialImageIndex: ev.partialIndex ?? (it.partialImageIndex || 0) + 1
             }
@@ -141,6 +142,7 @@ export function applyAgentResult(set: SetAppState, st: AppState, session: Sessio
         it.id === ev.itemId
           ? {
               ...it,
+              retry: undefined,
               partialImagePath: undefined,
               partialImageIndex: undefined,
               images: [...(it.images || []), inlineImg]

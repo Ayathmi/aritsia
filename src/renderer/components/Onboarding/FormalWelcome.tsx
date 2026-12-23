@@ -1,3 +1,4 @@
+import iconUrl from '../../../../build/icon.png'
 import React from 'react'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
@@ -13,23 +14,7 @@ export const FormalWelcome: React.FC<FormalWelcomeProps> = ({ onEnter }) => {
     <div className="flex-1 flex flex-col items-center justify-center relative overflow-hidden bg-ag-bg select-none">
       <div className="pointer-events-none absolute inset-0 dark:hidden bg-[radial-gradient(circle_at_center,rgb(var(--ag-accent-rgb)/0.1),transparent_65%)]" />
       <div className="z-10 flex flex-col items-center animate-ag-fade-up -mt-8 px-4 text-center">
-        <div className="mb-6 text-ag-accent">
-          <svg width="30" height="30" viewBox="0 0 32 32" fill="none">
-            <path
-              d="M3 16C7.5 8 12.5 8 16 16C19.5 24 24.5 24 29 16"
-              stroke="currentColor"
-              strokeWidth="2.3"
-              strokeLinecap="round"
-            />
-            <path
-              d="M3 16C7.5 24 12.5 24 16 16C19.5 8 24.5 8 29 16"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-              opacity="0.6"
-            />
-          </svg>
-        </div>
+        <img src={iconUrl} width="64" height="64" alt="" className="mb-6" draggable={false} />
 
         <h1 className="text-[26px] sm:text-[34px] font-medium tracking-tight text-ag-text mb-10">
           {t(locale, 'formalWelcomeTitle')}

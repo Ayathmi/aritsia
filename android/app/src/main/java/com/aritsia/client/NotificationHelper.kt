@@ -62,7 +62,7 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(context, CHANNEL_RUNNING)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title.ifBlank { "Aritsia 正在后台运行" })
             .setContentText(detail.ifBlank { "正在处理 AI 任务..." })
             .setOngoing(true)
@@ -106,7 +106,7 @@ object NotificationHelper {
         )
 
         val notif = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title.ifBlank { "Aritsia" })
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

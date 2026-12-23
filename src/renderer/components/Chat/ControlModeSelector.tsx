@@ -17,10 +17,25 @@ const HIGH_RISK_MODES = new Set<ControlMode>(['auto_generate', 'accelerate', 'un
 
 export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value, onChange }) => {
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
-  const [pendingConfirmMode, setPendingConfirmMode] = useState<ControlMode | null>(null)
+  const [pending, setPending] = useState<{ from: ControlMode; to: ControlMode; started: number } | null>(null)
+  const pendingConfirmMode = pending?.to
   const confirmedSessionModesRef = useRef<Set<ControlMode>>(new Set())
-  useAndroidBackHandler(!!pendingConfirmMode, () => setPendingConfirmMode(null))
   const isZh = locale === 'zh_CN'
+
+  const resolveMode = (approved: boolean) => {
+    if (!pending) return
+    const { from, to, started } = pending
+    setPending(null)
+    void window.aritsia.security.recordModeApproval({
+      from, to, approved, durationMs: Math.max(0, Date.now() - started)
+    }).catch((error) => useAppStore.getState().showToast(String(error)))
+    if (approved) {
+      confirmedSessionModesRef.current.add(to)
+      onChange(to)
+    }
+  }
+  const cancelMode = () => resolveMode(false)
+  useAndroidBackHandler(!!pending, cancelMode)
 
   const handleSelectMode = (mode: ControlMode) => {
     if (mode === value) return
@@ -29,7 +44,7 @@ export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value,
       HIGH_RISK_MODES.has(mode) &&
       (mode === 'unrestricted' || !confirmedSessionModesRef.current.has(mode))
     ) {
-      setPendingConfirmMode(mode)
+      setPending({ from: value, to: mode, started: Date.now() })
       return
     }
     onChange(mode)
@@ -59,7 +74,7 @@ export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value,
             ? `确认切换至「${t(locale, `mode_${pendingConfirmMode}_name`)}」？`
             : `Switch to "${t(locale, `mode_${pendingConfirmMode}_name`)}"?`}
           className="max-w-md"
-          onClose={() => setPendingConfirmMode(null)}
+          onClose={cancelMode}
         >
           <p className="px-4 sm:px-6 text-sm leading-relaxed text-ag-secondary [overflow-wrap:anywhere]">
             {pendingConfirmMode === 'unrestricted'
@@ -77,19 +92,14 @@ export const ControlModeSelector: React.FC<ControlModeSelectorProps> = ({ value,
           <div className="flex flex-wrap items-center justify-end gap-2 p-4 sm:px-6 sm:pb-6">
             <button
               type="button"
-              onClick={() => setPendingConfirmMode(null)}
+              onClick={cancelMode}
               className="md-button"
             >
               {isZh ? '取消' : 'Cancel'}
             </button>
             <button
               type="button"
-              onClick={() => {
-                const next = pendingConfirmMode
-                confirmedSessionModesRef.current.add(next)
-                setPendingConfirmMode(null)
-                onChange(next)
-              }}
+              onClick={() => resolveMode(true)}
               className={pendingConfirmMode === 'unrestricted' ? 'md-button md-danger md-filled' : 'md-button md-filled'}
             >
               {isZh ? '确认切换' : 'Confirm'}

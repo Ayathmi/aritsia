@@ -1,3 +1,5 @@
+import type { NetworkRecorder } from '@shared/request-audit'
+import { NetworkTrace } from '../core/network-trace'
 import fs from 'fs'
 import path from 'path'
 import { VENDOR_LOGO_SLUGS, type ModelVendor } from '@shared/models'
@@ -11,7 +13,8 @@ const inFlight = new Map<string, Promise<string | null>>()
  */
 export async function fetchVendorLogoPath(
   vendor: ModelVendor,
-  cacheDir: string
+  cacheDir: string,
+  audit?: NetworkRecorder
 ): Promise<string | null> {
   if (vendor === 'unknown') return null
   const slug = VENDOR_LOGO_SLUGS[vendor]
@@ -31,9 +34,10 @@ export async function fetchVendorLogoPath(
       `https://unpkg.com/@lobehub/icons-static-png@latest/dark/${slug}.png`,
       `https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@latest/dark/${slug}.png`
     ]
+    const trace = new NetworkTrace(audit, { kind: 'download', providerName: vendor, model: '' })
     for (const url of urls) {
       try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(8_000) })
+        const res = await trace.run(() => trace.fetch(url, { signal: AbortSignal.timeout(8_000) }))
         if (!res.ok) continue
         const buf = Buffer.from(await res.arrayBuffer())
         if (buf.length < 100) continue

@@ -65,6 +65,49 @@
   transform: rotate(180deg);
 }
 
+.ag-audit-list {
+  container-type: inline-size;
+  scroll-padding-top: 36px;
+}
+
+.ag-audit-list :is(th, td) {
+  padding: 9px 6px;
+  font-weight: 400;
+}
+
+/* The settings sidebar can leave tablet layouts with a phone-sized content area. */
+@container (max-width: 540px) {
+  .ag-audit-list :is(table, tbody) {
+    display: block;
+  }
+
+  .ag-audit-list thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  .ag-audit-list tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "type time" "request status";
+    align-items: center;
+    padding-block: 6px;
+  }
+
+  .ag-audit-list td {
+    min-width: 0;
+    padding-block: 3px;
+  }
+
+  .ag-audit-list td:first-child { grid-area: time; text-align: end; }
+  .ag-audit-list td:nth-child(2) { grid-area: type; }
+  .ag-audit-list td:nth-child(3) { grid-area: request; }
+  .ag-audit-list td:last-child { grid-area: status; }
+}
+
 .ag-write-modes {
   width: 100%;
   max-width: 32rem;

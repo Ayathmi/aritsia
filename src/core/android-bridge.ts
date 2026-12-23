@@ -34,14 +34,13 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
   const { stats, recordUsage } = createUsageStore(getEnv)
 
   const tasks = createTasks(store.notificationsEnabled)
-  const control = createAgentControl(sessions, tasks, loadSettings)
+  const control = createAgentControl(sessions, tasks, loadSettings, audit)
   const { requestText, requestImage, providers } = createModelRequests(audit, loadSettings)
   const { appendTraceEvent } = control
-  const generation = { getEnv, loadSettings, tasks, appendTraceEvent, recordUsage }
+  const generation = { audit, getEnv, loadSettings, tasks, appendTraceEvent, recordUsage, logAudit: store.logAudit }
   const executeTool = createToolExecutor({
     getEnv,
     loadWorkspaces: workspace.list,
-    logAudit: store.logAudit,
     tasks,
     appendTraceEvent,
     generateImage: createImageTool(requestImage, tasks, recordUsage),
@@ -49,7 +48,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
   })
 
   return {
-    ...createHost(getEnv),
+    ...createHost(getEnv, audit),
     settings: store.settings,
     security: createSecurity(getEnv, audit, store),
     workspace,

@@ -1,3 +1,5 @@
+import { modelTrace } from '../../core/network-trace'
+import type { NetworkRecorder } from '@shared/request-audit'
 import type { AppSettings, TextStreamEvent, TimelineItem, TraceEvent } from '@shared/types'
 import { getModelContextLimit } from '@shared/models'
 import { estimateTimelineTokens, getActiveContextSlice, shouldAutoCompact } from '../../core/pure-engine'
@@ -12,15 +14,18 @@ export async function compactTextHistory(
   signal: AbortSignal,
   activeAgentId: string,
   emit: (event: TextStreamEvent) => void,
-  onTrace: (trace: TraceEvent) => void
+  onTrace: (trace: TraceEvent) => void,
+  audit?: NetworkRecorder
 ): Promise<TimelineItem[]> {
   const { history, model } = payload
   const contextLimit = getModelContextLimit(model, settings.modelProfiles)
   if (!shouldAutoCompact(estimateTimelineTokens(history), contextLimit, settings)) return history
 
   const cmpStart = Date.now()
+  const endpoint = resolveEffectiveTextConfig(settings, payload.providerId)
   const cmpOutcome = await runContextCompaction({
-    endpoint: resolveEffectiveTextConfig(settings, payload.providerId),
+    endpoint,
+    trace: modelTrace({ ...payload, audit, settings }, 'text', payload.model, endpoint.apiKey),
     model: payload.model,
     items: history,
     strategy: settings.compactionStrategy,

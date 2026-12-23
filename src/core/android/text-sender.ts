@@ -9,9 +9,10 @@ import { estimateTimelineTokens, getActiveContextSlice, isAbortError, shouldAuto
 import type { GenerationServices } from './generation-services'
 import type { ModelRequests } from './model-requests'
 import type { ExecuteTool } from './tool-context'
+import { rejectedToolAudit } from '../tool-audit'
 
 export function createTextSender(
-  { getEnv, loadSettings, tasks, appendTraceEvent, recordUsage }: GenerationServices,
+  { audit, getEnv, loadSettings, tasks, appendTraceEvent, recordUsage, logAudit }: GenerationServices,
   loadWorkspaces: AritsiaBridge['workspace']['list'],
   requestText: ModelRequests['requestText'],
   executeTool: ExecuteTool
@@ -54,6 +55,7 @@ export function createTextSender(
       if (shouldAutoCompact(estimateTimelineTokens(effectiveHistory), ctxLimit, settings)) {
         const cmpStart = Date.now()
         const cmpOutcome = await runContextCompactionNative({
+          audit,
           settings,
           providerId: payload.providerId,
           model: payload.model,
@@ -94,6 +96,7 @@ export function createTextSender(
       }
 
       const toolCtx = {
+        logAudit,
         requestId: payload.requestId,
         workspaceId: payload.workspaceId,
         sessionId: payload.sessionId,
@@ -141,6 +144,7 @@ export function createTextSender(
         signal,
         emit: (ev) => emitText({ ...ev, agentId: ev.agentId ?? activeAgentId }),
         onTrace: (tr) => void appendTraceEvent(payload.sessionId, tr),
+        onToolRejected: rejectedToolAudit(toolCtx, logAudit),
         executeTool:
           controlMode === 'read_only'
             ? undefined

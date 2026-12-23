@@ -7,6 +7,7 @@ import { updateItemsForAgent } from './conversation-items'
 import { applyAgentResult } from './agent-results'
 import { applyAgentNotification } from './agent-events'
 import { finishRootText, finishSubAgent } from './text-completion'
+import { retryProgress } from './retry-progress'
 import type { StreamSaves } from './stream-saves'
 
 export function createTextEventsSlice(set: SetAppState, get: GetAppState, saves: StreamSaves): TextEventsSlice {
@@ -195,24 +196,10 @@ export function createTextEventsSlice(set: SetAppState, get: GetAppState, saves:
 
       if (ev.type === 'retry') {
         const updatedSession = updateItemsForAgent(session, ev.agentId, (items) =>
-          items.map((it) =>
-            it.id === ev.itemId
-              ? { ...it, retryAttempt: ev.retryAttempt, retryDelayMs: ev.retryDelayMs, error: ev.error }
-              : it
-          )
+          items.map((it) => it.id === ev.itemId ? { ...it, retry: retryProgress(ev) } : it)
         )
         set((prev) => ({
-          sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? updatedSession : s)),
-          activeTextTasks: activeTask
-            ? {
-                ...prev.activeTextTasks,
-                [taskKey]: {
-                  ...activeTask,
-                  retryAttempt: ev.retryAttempt,
-                  retryDelayMs: ev.retryDelayMs
-                }
-              }
-            : prev.activeTextTasks
+          sessions: prev.sessions.map((s) => (s.id === ev.sessionId ? updatedSession : s))
         }))
         return
       }

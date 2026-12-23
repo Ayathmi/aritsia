@@ -1,3 +1,4 @@
+import type { NetworkTrace } from './network-trace'
 import type { CompactionStrategy, TextApiType, TimelineItem } from '@shared/types'
 import {
   buildTranscriptForCompaction,
@@ -12,6 +13,7 @@ import { requestShortText, type SendShortTextRequest } from './short-text'
 export async function runContextCompaction(params: {
   endpoint: { apiKey: string; apiType: TextApiType; baseUrl: string }
   model: string
+  trace?: NetworkTrace
   items: TimelineItem[]
   strategy?: Partial<CompactionStrategy>
   signal?: AbortSignal
@@ -34,6 +36,7 @@ export async function runContextCompaction(params: {
   if (!params.model) throw new Error('Select a text model for context compaction.')
   let summary = await requestShortText({
     endpoint: params.endpoint,
+    trace: params.trace,
     model: params.model,
     system: COMPACTION_SYSTEM_PROMPT,
     prompt: `Compact the following conversation history:\n\n${transcript}`,

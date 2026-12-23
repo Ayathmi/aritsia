@@ -1,3 +1,5 @@
+import type { NetworkRecorder } from '@shared/request-audit'
+import { NetworkTrace } from '../network-trace'
 import type { AritsiaBridge } from '@shared/bridge-types'
 import type { PythonRuntimeStatus } from '@shared/types'
 import { guessOfficeMimeType, isOfficeDocFile, type ModelVendor } from '@shared/models'
@@ -22,7 +24,7 @@ const VENDOR_LOGO_URLS: Partial<Record<ModelVendor, string>> = {
 type AndroidHost = Pick<AritsiaBridge,
   'platform' | 'getPathForFile' | 'toFileUrl' | 'window' | 'python' | 'dialog' | 'logo' | 'mcp' | 'shell'>
 
-export function createHost(getEnv: GetEnv): AndroidHost {
+export function createHost(getEnv: GetEnv, audit?: NetworkRecorder): AndroidHost {
   const openedJsonListeners = new Set<(paths: string[]) => void>()
   let pendingOpenedJson: string[] = []
   const receiveOpenedJson = async () => {
@@ -121,11 +123,12 @@ export function createHost(getEnv: GetEnv): AndroidHost {
           const target = joinPath(env.cacheDir, 'logos', `${vendor}.svg`)
           const exists = await invokeNative<boolean>('fs.exists', { path: target })
           if (exists) return target
-          const dl = await invokeNative<{ path: string }>('http.downloadFile', {
+          const trace = new NetworkTrace(audit, { kind: 'download', providerName: vendor, model: '' })
+          const dl = await trace.download(url, () => invokeNative<{ path: string }>('http.downloadFile', {
             requestId: `logo_${vendor}`,
             url,
             destPath: target
-          })
+          }))
           return dl.path || null
         } catch {
           return null

@@ -1,3 +1,4 @@
+import { modelTrace } from '../../core/network-trace'
 import { ipcMain } from 'electron'
 import type { TimelineItem } from '@shared/types'
 import { resolveUserAsk } from '../../core/pure-engine'
@@ -6,7 +7,7 @@ import { resolveEffectiveTextConfig } from '../openai-service'
 import type { IpcServices } from './services'
 
 export function registerAgentHandlers(
-  { storage, subAgentManager }: Pick<IpcServices, 'storage' | 'subAgentManager'>
+  { storage, subAgentManager, audit }: Pick<IpcServices, 'storage' | 'subAgentManager' | 'audit'>
 ): void {
   ipcMain.handle(
     'agent:answerAsk',
@@ -45,6 +46,7 @@ export function registerAgentHandlers(
       const startAt = Date.now()
       const outcome = await runContextCompaction({
         endpoint,
+        trace: modelTrace({ ...payload, audit, settings }, 'text', payload.model, endpoint.apiKey),
         model: payload.model,
         items: payload.items,
         strategy: settings.compactionStrategy

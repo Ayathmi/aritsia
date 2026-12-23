@@ -2,9 +2,9 @@ import { workspaceInstructions } from '@shared/agent-instructions'
 import { ipcMain } from 'electron'
 import type { ControlMode, TextStreamEvent, TraceEvent } from '@shared/types'
 import { renderPdfOfficeScreenshots } from '../pdf-screenshots'
-import { isAbortError, isLocalOnlyAttachment } from '../../core/pure-engine'
-import { resolveEffectiveTextConfig, runTextStreamWithRetry } from '../openai-service'
-import { executeSafeAgentTool, type AgentToolContext } from '../agent-executor'
+import { isAbortError } from '../../core/pure-engine'
+import { runTextStreamWithRetry } from '../openai-service'
+import { executeSafeAgentTool, rejectedAgentTools, type AgentToolContext } from '../agent-executor'
 import type { AritsiaBridge } from '@shared/bridge-types'
 import { saveOfficeDocumentToDevice } from './office-export'
 import { compactTextHistory } from './auto-compaction'
@@ -80,7 +80,7 @@ export function registerTextHandlers(services: TextServices): void {
 
       try {
         const effectiveHistory = await compactTextHistory(
-          payload, settings, controller.signal, activeAgentId, emit, onTrace
+          payload, settings, controller.signal, activeAgentId, emit, onTrace, audit
         )
 
         const toolCtx: AgentToolContext = {
@@ -123,19 +123,9 @@ export function registerTextHandlers(services: TextServices): void {
           toolCallsThisTurn: 0
         }
 
-        // S13: Record Network Privacy Audit entry (verifying raw PSD is never uploaded)
-        const textCfg = resolveEffectiveTextConfig(settings, payload.providerId)
-        const lastUserForAudit = [...effectiveHistory].reverse().find((it) => it.role === 'user')
-        const sentAttKinds = (lastUserForAudit?.attachments || [])
-          .filter((a) => !isLocalOnlyAttachment(a))
-          .map((a) => a.kind)
-        const textProviderName =
-          (settings.providers || []).find((p) => p.id === (payload.providerId || settings.defaultTextProviderId))?.name ||
-          'Default'
-        const textHost = new URL(textCfg.baseUrl).host
-
         const executeTextAttempt = (provId: string | undefined, mdl: string) =>
           runTextStreamWithRetry({
+            audit,
             requestId: payload.requestId,
             sessionId: payload.sessionId,
             agentId: activeAgentId,
@@ -156,6 +146,7 @@ export function registerTextHandlers(services: TextServices): void {
             signal: controller.signal,
             emit,
             onTrace,
+            onToolRejected: rejectedAgentTools(toolCtx),
             executeTool:
               controlMode === 'read_only'
                 ? undefined
@@ -163,16 +154,6 @@ export function registerTextHandlers(services: TextServices): void {
           })
 
         const outcome = await runWithTextFailover(payload, settings.taskRouting, executeTextAttempt)
-
-        audit.recordNetwork({
-          kind: 'text',
-          providerName: textProviderName,
-          endpointHost: textHost,
-          model: payload.model,
-          attachmentKinds: sentAttKinds,
-          estimatedBytes: Math.round((outcome.usage.inputTokens || 100) * 4),
-          status: 'ok'
-        })
 
         usageStore.record({
           kind: 'text',

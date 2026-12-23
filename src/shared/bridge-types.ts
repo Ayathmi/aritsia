@@ -42,6 +42,13 @@ export interface GenerateImageRequest {
   params: ImageGenerationParams
 }
 
+export interface ModeApproval {
+  from: ControlMode
+  to: ControlMode
+  approved: boolean
+  durationMs: number
+}
+
 export interface AritsiaBridge {
   platform: AritsiaPlatform
   getPathForFile: (file: File) => string
@@ -108,6 +115,7 @@ export interface AritsiaBridge {
   }
 
   security: {
+    recordModeApproval: (decision: ModeApproval) => Promise<void>
     getSecretStatus: () => Promise<SecretProtectionStatus>
     onSecretStatusChanged: (cb: () => void) => () => void
     deleteProviderSecret: (providerId: string) => Promise<boolean>

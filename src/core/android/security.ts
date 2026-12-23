@@ -2,6 +2,7 @@ import type { AritsiaBridge } from '@shared/bridge-types'
 import type { SecretProtectionStatus } from '@shared/types'
 import { importSafeConfigTemplate, stripSecretsForExport } from '@shared/safe-config'
 import type { AndroidAuditStore } from '../android-audit'
+import { modeApprovalEvent } from '../tool-audit'
 import { invokeNative } from '../native-protocol'
 import { joinPath } from '../path-utils'
 import type { GetEnv } from './environment'
@@ -30,6 +31,7 @@ export function createSecurity(
   }
 
   return {
+    recordModeApproval: (decision) => logAudit(modeApprovalEvent(decision)),
     getSecretStatus: async (): Promise<SecretProtectionStatus> => {
       await loadSettings()
       return secretStore.status()

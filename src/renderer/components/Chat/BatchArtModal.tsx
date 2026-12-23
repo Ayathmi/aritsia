@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Layers, FolderArchive, Plus, Play, Square, CheckCircle2, Loader2, ExternalLink, Trash2 } from 'lucide-react'
-import type { AttachmentItem, GeminiLayerMode } from '@shared/types'
+import type { AttachmentItem, GeminiLayerMode, RetryProgress } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { t } from '@shared/i18n'
 import { ChatDialog } from './ChatDialog'
+import { RetryStatus } from './RetryStatus'
+import { retryProgress } from '../../store/retry-progress'
 
 interface BatchArtModalProps {
   open: boolean
@@ -24,6 +26,7 @@ interface BatchItemState {
   attachment: AttachmentItem
   status: 'pending' | 'running' | 'done' | 'error'
   outputPaths?: string[]
+  retry?: RetryProgress
   error?: string
 }
 
@@ -128,6 +131,11 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
         const requestId = `batch_${crypto.randomUUID()}`
         run.requestId = requestId
         const prompt = promptTemplate.replace(/\{name\}/g, current.attachment.name.replace(/\.[^.]+$/, ''))
+        const unsubscribe = window.aritsia.openai.onImageEvent((event) => {
+          if (!run.cancelled && event.requestId === requestId && (event.type === 'retry' || event.type === 'partial_image')) {
+            updateItem({ retry: retryProgress(event) })
+          }
+        })
 
         try {
           const res = await window.aritsia.openai.generateImage({
@@ -165,6 +173,8 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
               : { status: 'error', error: err instanceof Error ? err.message : String(err) }
           )
         } finally {
+          unsubscribe()
+          updateItem({ retry: undefined })
           run.requestId = null
         }
       }
@@ -253,15 +263,15 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
                 />
                 <div className="min-w-0">
                   <div className="text-sm text-ag-text truncate">{it.attachment.name}</div>
-                  <div className="text-[11px] text-ag-muted truncate" title={it.outputPaths?.join('\n')}>
-                    {it.status === 'done'
-                      ? it.outputPaths?.join(' · ')
-                      : it.error || it.status}
-                  </div>
+                  {it.retry ? <RetryStatus locale={locale} retry={it.retry} /> : (
+                    <div className={it.error ? 'text-xs text-ag-danger select-text [overflow-wrap:anywhere]' : 'text-[11px] text-ag-muted truncate'} title={it.outputPaths?.join('\n')}>
+                      {it.status === 'done' ? it.outputPaths?.join(' · ') : it.error || it.status}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="shrink-0 flex items-center gap-1.5">
-                {it.status === 'running' && <Loader2 className="w-4 h-4 animate-spin text-ag-accent" />}
+                {it.status === 'running' && !it.retry && <Loader2 className="w-4 h-4 animate-spin text-ag-accent" />}
                 {it.status === 'done' && <CheckCircle2 className="size-4 text-ag-success" />}
                 {!running && (
                   <button

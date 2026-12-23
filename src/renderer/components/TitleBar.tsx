@@ -1,3 +1,4 @@
+import iconUrl from '../../../build/icon.png'
 import React, { useEffect, useState } from 'react'
 import { Minus, Square, Copy, X, Globe, Folder, Pencil, Menu, PanelLeft } from 'lucide-react'
 import { MenuSelect } from './ui/MenuSelect'
@@ -70,21 +71,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showMenuButton = false, onTo
             </button>
           )}
           <div className="flex items-center gap-1.5 shrink-0">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" className="text-ag-accent shrink-0">
-              <path
-                d="M2 12C5 6 9 6 12 12C15 18 19 18 22 12"
-                stroke="currentColor"
-                strokeWidth="2.1"
-                strokeLinecap="round"
-              />
-              <path
-                d="M2 12C5 18 9 18 12 12C15 6 19 6 22 12"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                opacity="0.55"
-              />
-            </svg>
+            <img src={iconUrl} width="22" height="22" alt="" className="shrink-0" draggable={false} />
             <span className="hidden min-[430px]:inline text-[14px] font-medium text-ag-text whitespace-nowrap">
               Aritsia
             </span>

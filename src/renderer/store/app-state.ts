@@ -9,6 +9,7 @@ import type {
   ImageGenerationParams,
   Locale,
   PythonRuntimeStatus,
+  RetryProgress,
   Session,
   TextStreamEvent,
   TimelineItem,
@@ -26,8 +27,7 @@ export interface ActiveImageTask {
   sourcePsdPath?: string
   partialImagePath?: string
   partialImageIndex?: number
-  retryAttempt?: number
-  retryDelayMs?: number
+  retry?: RetryProgress
   startedAt: number
 }
 
@@ -36,8 +36,6 @@ export interface ActiveTextTask {
   sessionId: string
   itemId: string
   liveTokensPerSecond: number
-  retryAttempt?: number
-  retryDelayMs?: number
 }
 
 export interface SettingsSlice {

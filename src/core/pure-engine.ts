@@ -27,7 +27,9 @@ import {
   normalizeBaseUrl
 } from '@shared/models'
 import { extname } from './path-utils'
+import type { NetworkTrace } from './network-trace'
 import { isNanoBanana3 } from '@shared/image-response'
+import { auditText } from '@shared/request-audit'
 import { formatOfficeToolHistory, isOfficeToolHistory } from './office-tools'
 import { validateEndpointBaseUrl, wrapUntrustedContent } from '@shared/security'
 
@@ -42,6 +44,14 @@ export class HttpRequestError extends Error {
   get retryable(): boolean {
     return [0, 408, 409, 425, 429].includes(this.status) || this.status >= 500
   }
+}
+
+/** Keep the scheduler's timing private and expose the failed attempt to both clients. */
+export function retryEvent(retryAttempt: number, retryLimit: number, error: Error, trace?: NetworkTrace) {
+  const message = error.message.trim() || error.name
+  const cause = error.cause instanceof Error ? error.cause.message.trim() : ''
+  const detail = cause && cause !== message ? `${message} · ${cause}` : message
+  return { type: 'retry' as const, retryAttempt, retryLimit, error: trace ? trace.clean(detail) : auditText(detail) }
 }
 
 export function isAbortError(err: unknown): boolean {
@@ -79,7 +89,7 @@ export async function withAutoRetry<T>(
   options: {
     signal?: AbortSignal
     delaysMs?: readonly number[]
-    onRetry?: (attempt: number, delayMs: number, error: Error) => void
+    onRetry?: (attempt: number, delayMs: number, error: Error, limit: number) => void
     shouldRetry?: (error: Error) => boolean
   } = {}
 ): Promise<{ result: T; retriesUsed: number }> {
@@ -98,7 +108,7 @@ export async function withAutoRetry<T>(
         throw lastError
       }
       const delayMs = delays[attempt]
-      options.onRetry?.(attempt + 1, delayMs, lastError)
+      options.onRetry?.(attempt + 1, delayMs, lastError, delays.length)
       if (delayMs > 0) {
         await sleepAbortable(delayMs, options.signal)
       }

@@ -119,6 +119,25 @@ const combinations = hosts.flatMap((host) => protocols.map((protocol) => ({ host
 
 afterEach(() => vi.unstubAllGlobals())
 
+it.each(hosts)('keeps a sanitized request record per failed and recovered text exchange on %s', async (host) => {
+  const system = createHarness(host, 'chat_completions', (_, index) => index === 0
+    ? { status: 503, json: { error: { message: 'busy test-key', code: 'capacity' } } }
+    : answer('chat_completions'))
+  const recordNetwork = vi.fn()
+  system.params.audit = { recordNetwork }
+  expect((await system.run()).text).toBe('Final answer.')
+  const rows = recordNetwork.mock.calls.map(([row]) => row)
+  expect(rows).toHaveLength(2)
+  expect(rows[0]).toMatchObject({
+    requestId: 'turn', kind: 'text', status: 'error', method: 'POST', attempt: 1,
+    statusCode: 503, error: expect.stringContaining('busy'), durationMs: expect.any(Number),
+    url: 'https://proxy.example.test/v1/chat/completions', responseBody: expect.stringContaining('capacity')
+  })
+  expect(rows[1]).toMatchObject({ requestId: 'turn', status: 'ok', attempt: 2, statusCode: 200 })
+  expect(rows[0].requestBody).toContain('Complete the workflow')
+  expect(JSON.stringify(rows)).not.toContain('test-key')
+})
+
 describe('desktop chat → generate_image → native Gemini', () => {
   it('uses a raster default, returns all layer IDs, and does not merge a background alone into a PSD', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'aritsia-image-layers-'))
@@ -188,6 +207,12 @@ describe('desktop chat → generate_image → native Gemini', () => {
     try {
       expect((await harness.run()).text).toBe('Final answer.')
       expect(attempts).toBe(status === 503 ? 2 : 1)
+      const retries = harness.emit.mock.calls.map(([event]) => event).filter((event) => event.type === 'retry')
+      expect(retries).toHaveLength(status === 503 ? 1 : 0)
+      if (status === 503) expect(retries[0]).toMatchObject({
+        itemId: params.itemId, requestId: params.requestId, retryAttempt: 1, retryLimit: 5,
+        error: '503: 服务拥挤请重试'
+      })
       expect(endpoints[1].url).toBe('https://creative.tokenfree.dev/v1beta/models/gemini-3-pro-image:generateContent')
       expect(endpoints[1].headers.get('authorization')).toBe('Bearer art-key')
       expect(endpoints[1].headers.get('content-type')).toBe('application/json')
@@ -315,7 +340,10 @@ describe.each(combinations)('$host $protocol text continuation', ({ host, protoc
     expect((await system.run()).text).toBe('Final answer.')
     expect(system.requests[1]).toEqual(system.requests[2])
     expect(system.executeTool.mock.calls.map(([id]) => id)).toEqual(['first', 'second'])
-    expect(system.emit.mock.calls.filter(([ev]) => ev.type === 'retry')).toHaveLength(1)
+    const retries = system.emit.mock.calls.filter(([ev]) => ev.type === 'retry')
+    expect(retries).toHaveLength(1)
+    expect(retries[0][0]).toMatchObject({ retryAttempt: 1, retryLimit: 5, error: expect.stringMatching(/\S/) })
+    expect(retries[0][0]).not.toHaveProperty('retryDelayMs')
   })
 
   it('uses a final answer round after the configured tool call limit', async () => {

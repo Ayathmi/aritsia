@@ -1,7 +1,9 @@
+import type { NetworkTrace } from './network-trace'
 import { redactSensitiveText } from '@shared/security'
 import type { GeneratedImageItem, ModelProfile, TextApiType, TextStreamEvent, TokenUsageInfo, TraceEvent } from '@shared/types'
 import { geminiChunk, geminiEndpoint, prepareGeminiTurn } from './gemini'
-import { computeStepUsageMetrics, HttpRequestError, isAbortError, withAutoRetry } from './pure-engine'
+import { computeStepUsageMetrics, HttpRequestError, isAbortError, retryEvent, withAutoRetry } from './pure-engine'
+import type { ToolRejectionHandler } from './tool-audit'
 
 type Data = Record<string, unknown>
 export type TextProtocol = TextApiType
@@ -56,6 +58,7 @@ interface RoundOutcome {
 }
 
 export interface TextTurnOptions {
+  network?: { trace: NetworkTrace; url: string }
   protocol: TextProtocol
   model: string
   requestId: string
@@ -72,6 +75,7 @@ export interface TextTurnOptions {
   emit: (event: TextStreamEvent) => void
   onTrace?: (event: TraceEvent) => void
   executeTool?: (id: string, name: string, args: string) => Promise<{ payload: Data }>
+  onToolRejected?: ToolRejectionHandler
   request: (body: Data, requestId: string, consume: (event: TextSseEvent) => TextFrameDisposition) => Promise<string | undefined>
   saveInlineImage?: (base64: string) => Promise<string> | string
   generatedImages?: Map<string, GeneratedImageItem>
@@ -442,18 +446,22 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
     const existing = toolResults.get(call.id)
     if (existing) {
       if (existing.call.name !== call.name || existing.call.arguments !== call.arguments) {
-        throw new StreamProtocolError('The provider reused a tool call ID with different arguments.')
+        const error = 'The provider reused a tool call ID with different arguments.'
+        await options.onToolRejected?.(call, error, true)
+        throw new StreamProtocolError(error)
       }
       return existing.output
     }
-    let payload: Data = { ok: false, error: 'Tool call limit reached. Use the results already available.' }
+    let payload: Data
     if (callsUsed < limit && options.executeTool) {
       callsUsed += 1
       try {
         const value = JSON.parse(call.arguments || '{}')
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
       } catch {
-        payload = { ok: false, error: 'Tool arguments must be a complete JSON object.' }
+        const error = 'Tool arguments must be a complete JSON object.'
+        await options.onToolRejected?.(call, error, false)
+        payload = { ok: false, error }
         const output = JSON.stringify(payload)
         toolResults.set(call.id, { call, output })
         return output
@@ -465,6 +473,10 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
         if (options.signal.aborted || isAbortError(error)) throw error
         payload = { ok: false, error: errorMessage(asData(error), 'Tool execution failed.') }
       }
+    } else {
+      const error = 'Tool call limit reached. Use the results already available.'
+      await options.onToolRejected?.(call, error, true)
+      payload = { ok: false, error }
     }
     let output: string
     try { output = JSON.stringify(payload) || '{}' } catch {
@@ -506,13 +518,21 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
           if (!useResponsesReasoning) delete body.reasoning
           if (options.tools.length && options.executeTool && !finalAnswer) body.tools = options.tools
           if (priorId) body.previous_response_id = priorId
+          const trace = options.network?.trace
+          if (options.network) await trace?.begin({ url: options.network.url, body, attempt: attempt + 1 })
           try {
             const json = await options.request(body, `${options.requestId}_r${index}_a${attempt}_f${safeFallback}`, round.consume)
             if (json !== undefined) round.consumeJson(json)
             checkAbort(options.signal)
             round.validate()
+            await trace?.finish(undefined, JSON.stringify({
+              textLength: round.assistantText.length,
+              tools: round.calls.map((call) => call.name),
+              usage: round.usage
+            }))
             return
           } catch (error) {
+            await trace?.finish(error)
             if (round.finished && !options.signal.aborted && !isAbortError(error) && isRetryableTransportFailure(error)) {
               round.validate()
               return
@@ -534,9 +554,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       }, {
         signal: options.signal,
         shouldRetry: (error) => !activeRound?.visible && (!(error instanceof StreamProtocolError) || error.retryable),
-        onRetry: (retryAttempt, retryDelayMs, error) => emit({
-          type: 'retry', retryAttempt, retryDelayMs, error: redactSensitiveText(error.message)
-        })
+        onRetry: (attempt, _delay, error, limit) => emit(retryEvent(attempt, limit, error, options.network?.trace))
       })
       const round = activeRound!
       round.finishTrace(false)
@@ -563,7 +581,9 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       }
       if (!round.calls.length) break
       if (!options.executeTool || finalAnswer) {
-        throw new StreamProtocolError('The provider requested more tools after the tool calls ended and did not return a final answer.')
+        const error = 'The provider requested more tools after the tool calls ended and did not return a final answer.'
+        for (const call of round.calls) await options.onToolRejected?.(call, error, true)
+        throw new StreamProtocolError(error)
       }
       // Keep each provider's assistant reply and tool results together in the continuation.
       if (responses) {
@@ -605,6 +625,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
     const failure: TurnFailure = error instanceof Error ? error : new Error(String(error))
     failure.textTurnHasProgress = hasProgress
     failure.partialUsage = reportUsage(activeRound?.usage)
+    if (options.network && !(failure instanceof DOMException)) failure.message = options.network.trace.clean(failure.message)
     throw failure
   }
   return { text, reasoning, responseId, usage: usage(), inlineImages }

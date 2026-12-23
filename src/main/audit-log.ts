@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import type { AuditLogEntry, NetworkAuditEntry } from '@shared/types'
 import { redactSensitiveText, scanTextForPrivacyLeaks } from '@shared/security'
+import { AuditPreviews, auditText, excludeAuditBodies, networkMetadata } from '@shared/request-audit'
 
 /**
  * S13: Tamper-evident local audit log (hash-chained JSONL) + Network Request Privacy Audit.
@@ -13,6 +14,8 @@ export class AuditLogManager {
   private lastHash = 'GENESIS'
   private networkEntries: NetworkAuditEntry[] = []
   private readonly maxNetworkEntries = 200
+  private readonly previews = new AuditPreviews()
+  private readonly networkPreviews = new AuditPreviews()
 
   constructor(getLogPath: () => string) {
     this.getLogPath = getLogPath
@@ -49,16 +52,18 @@ export class AuditLogManager {
     input: Omit<AuditLogEntry, 'id' | 'timestamp' | 'prevHash' | 'hash'>,
     options?: { redactPaths?: boolean }
   ): AuditLogEntry {
-    const redactOpts = { redactPaths: Boolean(options?.redactPaths) }
+    const redact = (text: string) => auditText(text, options?.redactPaths ?? true)
+    const id = `aud_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
     const base: Omit<AuditLogEntry, 'hash'> = {
-      id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id,
       timestamp: Date.now(),
       category: input.category,
-      action: redactSensitiveText(input.action, redactOpts),
-      target: input.target ? redactSensitiveText(input.target, redactOpts) : undefined,
-      summary: redactSensitiveText(input.summary, redactOpts),
+      action: redact(input.action),
+      target: input.target ? redact(input.target) : undefined,
+      summary: redact(input.summary),
       outcome: input.outcome,
-      detail: input.detail ? redactSensitiveText(input.detail, redactOpts).slice(0, 1200) : undefined,
+      detail: input.detail ? redact(input.detail).slice(0, 1200) : undefined,
+      ...this.previews.capture(id, input, options?.redactPaths),
       prevHash: this.lastHash
     }
     const hash = this.computeHash(base)
@@ -87,7 +92,7 @@ export class AuditLogManager {
       const parsed: AuditLogEntry[] = []
       for (const line of lines.slice(-Math.max(1, limit))) {
         try {
-          parsed.push(JSON.parse(line) as AuditLogEntry)
+          parsed.push(this.previews.include(JSON.parse(line) as AuditLogEntry))
         } catch {
           // skip corrupt line
         }
@@ -129,6 +134,7 @@ export class AuditLogManager {
   }
 
   public clear(): void {
+    this.previews.clear()
     const p = this.getLogPath()
     try {
       if (fs.existsSync(p)) fs.unlinkSync(p)
@@ -150,7 +156,7 @@ export class AuditLogManager {
         auditLog: entries,
         networkRequests: this.listNetwork(200)
       },
-      null,
+      excludeAuditBodies,
       2
     )
     const redacted = redactSensitiveText(raw, { redactPaths })
@@ -159,12 +165,7 @@ export class AuditLogManager {
   }
 
   public recordNetwork(entry: Omit<NetworkAuditEntry, 'id' | 'timestamp' | 'originalPsdUploaded'>): NetworkAuditEntry {
-    const rec: NetworkAuditEntry = {
-      id: `net_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      timestamp: Date.now(),
-      originalPsdUploaded: false,
-      ...entry
-    }
+    const rec = networkMetadata(entry, crypto.randomUUID(), this.networkPreviews)
     this.networkEntries.unshift(rec)
     if (this.networkEntries.length > this.maxNetworkEntries) {
       this.networkEntries.length = this.maxNetworkEntries
@@ -173,10 +174,11 @@ export class AuditLogManager {
   }
 
   public listNetwork(limit = 100): NetworkAuditEntry[] {
-    return this.networkEntries.slice(0, Math.max(1, limit))
+    return this.networkEntries.slice(0, Math.max(1, limit)).map((entry) => this.networkPreviews.include(entry))
   }
 
   public clearNetwork(): void {
+    this.networkPreviews.clear()
     this.networkEntries = []
   }
 }

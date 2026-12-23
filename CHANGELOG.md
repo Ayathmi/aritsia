@@ -2,6 +2,13 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.21
+
+- Show the failed attempt's reason and current retry count against the limit for text and image requests, including Agent tools. Keep the retry schedule internal.
+- Combine model, network, tool, approval and security events in a searchable table. Inspect recent redacted payloads in memory and export diagnostics without body previews.
+- Introduce the folded A mark on desktop and Android, including adaptive launcher and notification icons.
+- Preserve Gemini layered PNG sets and editable SVG files with their previews. Use the source of a selection for before-and-after comparisons.
+
 ## v1.0.19
 
 - Separate settings panels and draft editing from navigation. Split the renderer store into focused slices while keeping one conversation draft transition.
