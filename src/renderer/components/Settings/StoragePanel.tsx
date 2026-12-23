@@ -142,7 +142,7 @@ export function StoragePanel({ locale, storage }: { locale: Locale; storage: Ret
                 className="md-button md-danger"
               >
                 <Trash2 className="size-[18px]" />
-                <span>{locale === 'zh_CN' ? '清理缓存（保留 PSD 备份）' : 'Clear Cache'}</span>
+                <span>{locale === 'zh_CN' ? '清除缓存' : 'Clear Cache'}</span>
               </button>
             </div>
           </div>

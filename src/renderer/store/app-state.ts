@@ -27,6 +27,7 @@ export interface ActiveImageTask {
   sourcePsdPath?: string
   partialImagePath?: string
   partialImageIndex?: number
+  partialImageStage?: 'preview' | 'final'
   retry?: RetryProgress
   startedAt: number
 }

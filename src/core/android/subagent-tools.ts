@@ -1,4 +1,5 @@
 import type { GeneratedImageItem, SubAgentMode, SubAgentSession, TimelineItem, Workspace } from '@shared/types'
+import { requestRelay } from '@shared/model-vendors'
 import { canAgentCommunicate, getAgentDepth } from '../pure-engine'
 import type { AgentControl } from './agent-control'
 import type { ModelRequests } from './model-requests'
@@ -47,6 +48,7 @@ export function createSubAgentTools(
       mode: 'text',
       createdAt: now + 1,
       model: ctx.textModel,
+      relayVendor: requestRelay(ctx.settings, 'text', ctx.textProviderId),
       content: '',
       reasoning: '',
       blocks: [],
@@ -139,7 +141,7 @@ export function createSubAgentTools(
         const doneSub: SubAgentSession = {
           ...sub,
           status: 'completed',
-          contextUsedTokens: outcome.usage.totalTokens,
+          contextUsedTokens: outcome.usage.contextTokens || outcome.usage.totalTokens,
           updatedAt: Date.now(),
           items: [
             userItem,

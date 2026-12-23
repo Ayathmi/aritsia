@@ -30,6 +30,7 @@ export function useGeneralDraft(settings: AppSettings) {
     applyStylesDefault: settings.applyPsdStylesByDefault,
     minimizeToTray: settings.minimizeToTray ?? true,
     enableSystemNotifications: settings.enableSystemNotifications ?? true,
+    expandMessageDetails: settings.expandMessageDetails ?? false,
     autoMergePsdInAutoMode: settings.autoMergePsdInAutoMode ?? true,
     autoCompactionEnabled: settings.autoCompactionEnabled ?? true,
     compactionThresholdPercent: settings.compactionThresholdPercent ?? 90

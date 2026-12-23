@@ -1,3 +1,7 @@
+import {
+  ImageDelivery, ImageDecoder, isOpenRouterImageApi, openRouterImageBody, scnetInput,
+  jsonHeaders, imageToolBody, requestImageMode, streamArk, streamImages, type DeliveryMode, type ImageProtocol
+} from './image-delivery'
 import type { NetworkRecorder } from '@shared/request-audit'
 import type { ToolRejectionHandler } from './tool-audit'
 import { modelTrace, NetworkTrace } from './network-trace'
@@ -15,14 +19,13 @@ import type {
   ImageGenEvent,
   ImageGenerationParams,
   IterationGoal,
+  ModelCatalog,
   TextStreamEvent,
   TimelineItem,
   TokenUsageInfo,
   TraceEvent
 } from '@shared/types'
 import {
-  filterImageModels,
-  filterTextModels,
   normalizeBaseUrl,
   OFFICIAL_OPENAI_BASE_URL,
   resolveModelProfile
@@ -33,14 +36,11 @@ import {
   getResponsesApiTools
 } from '@shared/agent-tools'
 import {
-  extractRawImageCandidates,
   parseBase64ImageData,
-  parseImageSseEvent,
   supportsGptImageStreaming
 } from '@shared/image-response'
 import {
   buildOfficeAttachmentContextText,
-  estimateTimelineTokens,
   HttpRequestError,
   isLocalOnlyAttachment,
   pruneHistoryForPrompt,
@@ -58,9 +58,12 @@ import { prepareMessageTurn, runTextTurn, TextRequestError, type TextFrameDispos
 import { geminiEndpoint, geminiHeaders, geminiImageBody } from './gemini'
 import { collectGeminiImages } from './gemini-images'
 import { listRemoteModels } from './model-discovery'
+import { generateComfyUi } from './comfyui'
+import { generateSdWebUi, isLocalImageApi, localCheckpoints } from './local-images'
+import { localJson } from './android/local-images'
 import { validateEndpointBaseUrl } from '@shared/security'
 import { runContextCompaction } from './compaction'
-import { invokeNative, onNativeEvent, type NativeHttpResponse, type NativeSsePayload } from './native-protocol'
+import { invokeNative, nativeTransfer, onNativeEvent, type NativeHttpResponse, type NativeSsePayload } from './native-protocol'
 
 
 function parseHttpErrorText(status: number, text: string): string {
@@ -143,34 +146,34 @@ async function collectValidAttachmentDataUrisNative(
 }
 
 export async function fetchModelsNative(
-  config: ApiEndpointConfig,
+  config: ApiEndpointConfig & { imageApiType?: string },
   fallbackBaseUrl: string = OFFICIAL_OPENAI_BASE_URL,
   audit?: NetworkRecorder,
   probe?: { expectedModel?: string }
-): Promise<{ all: string[]; textModels: string[]; imageModels: string[] }> {
+): Promise<ModelCatalog> {
   const baseUrl = normalizeBaseUrl(config.useCustomBaseUrl, config.customBaseUrl, fallbackBaseUrl)
   const endpoint = validateEndpointBaseUrl(baseUrl)
   if (!endpoint.ok) throw new Error(endpoint.error || 'Invalid API endpoint URL')
   const key = config.apiKey.trim()
-  if (!key && !endpoint.isLocalLoopback) throw new Error('API key is empty')
+  if (!key && !endpoint.isLocalLoopback && !isLocalImageApi(config.imageApiType)) throw new Error('API key is empty')
 
   const trace = new NetworkTrace(audit, {
     kind: probe ? 'probe' : 'models', model: probe?.expectedModel ?? '', providerName: '', apiKey: key
   })
-  const { all } = await trace.discover(async () => {
-    const models = await listRemoteModels(baseUrl, key, fallbackBaseUrl, async (url, headers) => {
-      const res = await nativeHttp(trace, { requestId: crypto.randomUUID(), url, method: 'GET', headers })
-      if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
-      return JSON.parse(res.text || '{}')
+  const local = config.imageApiType
+  if (isLocalImageApi(local)) {
+    return trace.discover(async () => {
+      const url = baseUrl + (local === 'comfyui' ? '/object_info/CheckpointLoaderSimple' : '/sdapi/v1/sd-models')
+      const all = localCheckpoints(local, await localJson(trace)(url, new AbortController().signal))
+      if (!all.length) all.push(local === 'comfyui' ? 'comfyui-default-checkpoint' : 'sd-webui-active-model')
+      return { all, textModels: [], imageModels: all }
     })
-    return { all: models }
-  })
-
-  return {
-    all,
-    textModels: filterTextModels(all),
-    imageModels: filterImageModels(all)
   }
+  return trace.discover(() => listRemoteModels(baseUrl, key, fallbackBaseUrl, async (url, headers) => {
+    const res = await nativeHttp(trace, { requestId: crypto.randomUUID(), url, method: 'GET', headers })
+    if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
+    return JSON.parse(res.text || '{}')
+  }))
 }
 
 export function runContextCompactionNative(params: {
@@ -249,6 +252,8 @@ async function streamSseViaNative(
     headers: Record<string, string>
     body?: string
     textProtocol?: TextProtocol
+    imageProtocol?: ImageProtocol | 'gemini'
+    imageCount?: number
     multipart?: {
       fields: Record<string, string>
       files: Array<{ field: string; filePath: string; fileName: string; mimeType: string }>
@@ -290,6 +295,7 @@ async function streamSseViaNative(
       method: 'POST',
       headers: req.headers,
       ...(req.textProtocol ? { textProtocol: req.textProtocol } : {}),
+      ...(req.imageProtocol ? { imageProtocol: req.imageProtocol, imageCount: req.imageCount } : {}),
       ...(req.multipart ? { multipart: req.multipart } : { body: req.body ?? '' })
     })
     if (signal.aborted) {
@@ -394,7 +400,7 @@ async function executeResponsesNative(
           text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]\n${buildGeneratedImageContext(item)}`
         }
       ]
-      const firstImg = item.images[0]
+      const firstImg = item.images.find((img) => img.receipt?.stage === 'final') || item.images[0]
       if (firstImg?.path && (await invokeNative<boolean>('fs.exists', { path: firstImg.path }))) {
         content.push({
           type: 'input_image',
@@ -427,7 +433,6 @@ async function executeResponsesNative(
     initialInput: inputMessages,
     requestFields,
     tools,
-    fallbackInputTokens: estimateTimelineTokens(prunedHistory),
     maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
     preferPreviousResponseId: new URL(baseUrl).hostname === 'api.openai.com',
     saveInlineImage: (base64) => saveBase64ImageNative(base64, params.generatedDir, 'resp_img'),
@@ -488,7 +493,7 @@ async function executeMessageStreamNative(
           text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]\n${buildGeneratedImageContext(item)}`
         }
       ]
-      const firstImg = item.images[0]
+      const firstImg = item.images.find((img) => img.receipt?.stage === 'final') || item.images[0]
       if (firstImg?.path && (await invokeNative<boolean>('fs.exists', { path: firstImg.path }))) {
         parts.push({
           type: 'image_url',
@@ -514,7 +519,6 @@ async function executeMessageStreamNative(
     ...request,
     network: { trace, url },
     protocol,
-    fallbackInputTokens: estimateTimelineTokens(prunedHistory),
     maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
     request: (body, requestId, consume) =>
       fetchTextStreamNative(trace, url, apiKey, protocol, params.signal, body, requestId, consume)
@@ -536,59 +540,80 @@ export interface NativeGenerateImagesParams {
   emit: (ev: ImageGenEvent) => void
 }
 
-async function extractImagesFromResponseNative(
-  json: Record<string, unknown>,
-  generatedDir: string,
-  requestId: string,
-  trace: NetworkTrace
-): Promise<GeneratedImageItem[]> {
-  const candidates = extractRawImageCandidates(json)
-  const saved: GeneratedImageItem[] = []
-  for (let i = 0; i < candidates.length; i++) {
-    const c = candidates[i]
-    let savedPath: string | null = null
-    if (c.b64) {
-      savedPath = await saveBase64ImageNative(c.b64, generatedDir, 'gen', c.mimeType)
-    } else if (c.url) {
-      if (c.url.startsWith('data:')) {
-        savedPath = await saveBase64ImageNative(c.url, generatedDir, 'gen', c.mimeType)
-      } else {
-        savedPath = await trace.download(c.url, () => downloadImageNative(c.url!, generatedDir, `${requestId}_dl_${i}`))
-      }
-    }
-    if (savedPath) {
-      saved.push({
-        id: `img_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-        path: savedPath,
-        revisedPrompt: c.revisedPrompt
-      })
-    }
-  }
-  return saved
-}
-
-type TracedImages = NativeGenerateImagesParams & { trace: NetworkTrace }
+type TracedImages = NativeGenerateImagesParams & { trace: NetworkTrace; delivery: ImageDelivery; mode: DeliveryMode }
 
 function nativeHttp(trace: NetworkTrace, input: Record<string, unknown> & { url: string; method: string }) {
   return trace.send(input, () => invokeNative<NativeHttpResponse>('http.request', input))
 }
 
-function imageStream(trace: NetworkTrace, ...args: Parameters<typeof streamSseViaNative>) {
-  return trace.send(args[0], () => streamSseViaNative(...args))
+function nativeImageHttp(req: TracedImages, input: Record<string, unknown> & { url: string; method: string }) {
+  return nativeTransfer(req.signal, (requestId) => nativeHttp(req.trace, { ...input, requestId }))
+}
+
+function nativeDecoder(req: TracedImages, protocol: ImageProtocol, count = 1) {
+  return new ImageDecoder(req.delivery, async (c, stage) => {
+    if (c.b64) return saveBase64ImageNative(c.b64, req.generatedDir, stage === 'preview' ? 'partial' : 'gen', c.mimeType)
+    return req.trace.download(c.url!, () => nativeTransfer(req.signal, id => downloadImageNative(c.url!, req.generatedDir, id)))
+  }, protocol, count)
+}
+
+type NativeImagePost = Pick<Parameters<typeof streamSseViaNative>[0], 'url' | 'headers' | 'body' | 'multipart'>
+
+async function nativeImageStream(req: TracedImages, input: NativeImagePost, protocol: ImageProtocol | 'gemini',
+  onFrame: (frame: { data: string; event?: string }) => Promise<boolean>, count = 1, decoder?: ImageDecoder) {
+  const post = { ...input, requestId: req.requestId + '_sse', imageProtocol: protocol, imageCount: count }
+  // Native events are synchronous notifications. Drain accepted frames in order even on timeout or abort.
+  let pending = Promise.resolve()
+  let failure: unknown
+  let terminal = false
+  const response = await req.trace.send(post, async () => {
+    try {
+      return await streamSseViaNative(post, req.signal, (frame) => {
+        pending = pending.then(async () => {
+          if (!terminal && !failure) terminal = await onFrame(frame)
+        }).catch((error) => { failure = error })
+      })
+    } finally {
+      await pending
+    }
+  })
+  if (failure) throw failure
+  if (!response.ok && decoder) return decoder.httpFailure(response.status, response.errorText || '')
+  if (!response.ok) throw new HttpRequestError(response.status, parseHttpErrorText(response.status, response.errorText || ''))
+  return response.isJsonFallback ? response.text : undefined
+}
+
+async function nativeImageResponse(req: TracedImages, protocol: ImageProtocol, stream: boolean,
+  input: NativeImagePost, count = 1) {
+  const decoder = nativeDecoder(req, protocol, count)
+  if (stream) {
+    const text = await nativeImageStream(req, input, protocol, (ev) => decoder.event(ev), count, decoder)
+    if (text) await decoder.json(JSON.parse(text))
+  } else {
+    const res = await nativeImageHttp(req, { ...input, method: 'POST' })
+    if (!res.ok) return decoder.httpFailure(res.status, res.text || res.error || '')
+    await decoder.json(JSON.parse(res.text))
+  }
+  return decoder.finish()
 }
 
 export async function runImageGenerationNativeWithRetry(
   request: NativeGenerateImagesParams
 ): Promise<GeneratedImageItem[]> {
+  const delivery = new ImageDelivery(request)
+  return delivery.run(() => generateNativeImages(request, delivery))
+}
+
+async function generateNativeImages(request: NativeGenerateImagesParams, delivery: ImageDelivery) {
   const cfg = resolveEffectiveImageConfig(request.settings, request.providerId)
   const trace = modelTrace(request, 'image', request.params.model, cfg.apiKey, request.params.attachments)
-  const req = { ...request, trace }
+  const req = { ...request, trace, delivery, mode: cfg.imageDelivery }
   if (req.params.geminiLayerMode && !supportsGeminiLayers(req.settings, req.params.model, req.providerId)) {
     throw new Error('Layered image generation requires Gemini Nano Banana 3 with Google generateContent.')
   }
   const endpoint = validateEndpointBaseUrl(cfg.baseUrl)
   if (!endpoint.ok) throw new Error(endpoint.error || 'Invalid Image API Base URL')
-  if (!cfg.apiKey) throw new Error('Image API key is not configured')
+  if (!cfg.apiKey && !isLocalImageApi(cfg.apiType)) throw new Error('Image API key is not configured')
 
   req.emit({
     requestId: req.requestId,
@@ -609,6 +634,18 @@ export async function runImageGenerationNativeWithRetry(
           return await executeBailianImageNative(req, cfg.baseUrl, cfg.apiKey)
         case 'scnet':
           return await executeScnetImageNative(req, cfg.baseUrl, cfg.apiKey)
+        case 'comfyui':
+          return generateComfyUi(req, cfg.baseUrl, {
+            json: localJson(trace),
+            download: url => trace.download(url, () =>
+              nativeTransfer(req.signal, id => downloadImageNative(url, req.generatedDir, id)))
+          })
+        case 'sd_webui':
+          return generateSdWebUi(req, cfg.baseUrl, {
+            json: localJson(trace),
+            read: path => invokeNative<string>('fs.readBase64', { path }),
+            write: data => saveBase64ImageNative(data, req.generatedDir, 'sdwebui')
+          })
         case 'images':
         default:
           return await executeImagesApiNative(req, cfg.baseUrl, cfg.apiKey)
@@ -616,7 +653,9 @@ export async function runImageGenerationNativeWithRetry(
     }),
     {
       signal: req.signal,
+      shouldRetry: () => !delivery.hasFinal,
       onRetry: (attempt, _delay, error, limit) => {
+        delivery.retry()
         req.emit({
           requestId: req.requestId,
           sessionId: req.sessionId,
@@ -634,7 +673,7 @@ async function executeImagesApiNative(
   baseUrl: string,
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
-  const { params, generatedDir, signal } = req
+  const { params } = req
   const validAttachments: AttachmentItem[] = []
   for (const att of params.attachments || []) {
     if (isLocalOnlyAttachment(att)) continue
@@ -647,7 +686,17 @@ async function executeImagesApiNative(
     }
   }
 
-  const wantStreaming = supportsGptImageStreaming(params.model)
+  const wantStreaming = streamImages(req.mode, params.model)
+  const gpt = supportsGptImageStreaming(params.model)
+  const legacy = /dall-e-[23]/i.test(params.model)
+  if (isOpenRouterImageApi(baseUrl)) {
+    const refs = await collectValidAttachmentDataUrisNative(validAttachments)
+    return requestImageMode(req.mode, wantStreaming, req.delivery, (stream) =>
+      nativeImageResponse(req, 'images', stream, {
+        url: baseUrl + '/images/generations', headers: jsonHeaders(apiKey),
+        body: openRouterImageBody(params, refs, stream)
+      }, params.n))
+  }
 
   const buildMultipart = async (withStream: boolean) => {
     const fields: Record<string, string> = {
@@ -659,12 +708,11 @@ async function executeImagesApiNative(
     if (params.quality && params.quality !== 'auto') fields.quality = params.quality
     if (params.background && params.background !== 'auto') fields.background = params.background
     if (params.inputFidelity) fields.input_fidelity = params.inputFidelity
-    if (wantStreaming) {
-      fields.output_format = 'png'
-      if (withStream) {
-        fields.stream = 'true'
-        fields.partial_images = '2'
-      }
+    if (legacy) fields.response_format = 'b64_json'
+    if (gpt) fields.output_format = 'png'
+    if (withStream) {
+      fields.stream = 'true'
+      if (gpt) fields.partial_images = '2'
     }
 
     const files: Array<{ field: string; filePath: string; fileName: string; mimeType: string }> = []
@@ -709,136 +757,20 @@ async function executeImagesApiNative(
     if (params.size && params.size !== 'auto') body.size = params.size
     if (params.quality && params.quality !== 'auto') body.quality = params.quality
     if (params.background && params.background !== 'auto') body.background = params.background
-    if (wantStreaming) {
-      body.output_format = 'png'
-      if (withStream) {
-        body.stream = true
-        body.partial_images = 2
-      }
+    if (legacy) body.response_format = 'b64_json'
+    if (gpt) body.output_format = 'png'
+    if (withStream) {
+      body.stream = true
+      if (gpt) body.partial_images = 2
     }
     return JSON.stringify(body)
   }
 
-  if (wantStreaming) {
-    const streamResults: GeneratedImageItem[] = []
-    const pendingSaves: Array<Promise<void>> = []
-    let streamErr: string | null = null
-
-    const sseRes = await imageStream(req.trace,
-      validAttachments.length === 0
-        ? {
-            requestId: `${req.requestId}_sse`,
-            url: `${baseUrl}/images/generations`,
-            headers: {
-              Authorization: `Bearer ${apiKey}`,
-              'Content-Type': 'application/json'
-            },
-            body: buildJsonBody(true)
-          }
-        : {
-            requestId: `${req.requestId}_sse`,
-            url: `${baseUrl}/images/edits`,
-            headers: { Authorization: `Bearer ${apiKey}` },
-            multipart: await buildMultipart(true)
-          },
-      signal,
-      (sse) => {
-        if (sse.data === '[DONE]') return
-        let ev: Record<string, unknown>
-        try {
-          ev = JSON.parse(sse.data)
-        } catch {
-          return
-        }
-        const parsed = parseImageSseEvent(ev, sse.event)
-        if (parsed.kind === 'error') {
-          streamErr = parsed.message
-        } else if (parsed.kind === 'partial') {
-          pendingSaves.push(
-            saveBase64ImageNative(parsed.b64, generatedDir, 'partial', parsed.mimeType).then(
-              (partialPath) => {
-                req.emit({
-                  requestId: req.requestId,
-                  sessionId: req.sessionId,
-                  itemId: req.itemId,
-                  type: 'partial_image',
-                  imagePath: partialPath,
-                  partialIndex: parsed.partialIndex
-                })
-              }
-            )
-          )
-        } else if (parsed.kind === 'completed') {
-          for (const c of parsed.candidates) {
-            if (c.b64) {
-              pendingSaves.push(
-                saveBase64ImageNative(c.b64, generatedDir, 'gen', c.mimeType).then((savedPath) => {
-                  streamResults.push({
-                    id: `img_${Date.now()}_${streamResults.length}_${Math.random().toString(36).slice(2, 6)}`,
-                    path: savedPath,
-                    revisedPrompt: c.revisedPrompt
-                  })
-                })
-              )
-            } else if (c.url) {
-              pendingSaves.push(
-                req.trace.download(c.url, () => downloadImageNative(c.url!, generatedDir, `${req.requestId}_dl`)).then((savedPath) => {
-                  streamResults.push({
-                    id: `img_${Date.now()}_${streamResults.length}_${Math.random().toString(36).slice(2, 6)}`,
-                    path: savedPath,
-                    revisedPrompt: c.revisedPrompt
-                  })
-                })
-              )
-            }
-          }
-        }
-      }
-    )
-
-    if (pendingSaves.length > 0) await Promise.all(pendingSaves)
-    if (sseRes.ok && sseRes.isJsonFallback && sseRes.text) {
-      const json = JSON.parse(sseRes.text) as Record<string, unknown>
-      const out = await extractImagesFromResponseNative(json, generatedDir, req.requestId, req.trace)
-      if (out.length > 0) return out
-    }
-    if (sseRes.ok && !streamErr && streamResults.length > 0) {
-      return streamResults
-    }
-    if (streamErr) throw new Error(streamErr)
-    // Fall through cleanly to non-streaming request on 400/422 proxy rejections
-    if (!sseRes.ok && sseRes.status !== 400 && sseRes.status !== 422) {
-      throw new HttpRequestError(sseRes.status, parseHttpErrorText(sseRes.status, sseRes.errorText || ''))
-    }
-  }
-
-  let res: NativeHttpResponse
-  if (validAttachments.length === 0) {
-    res = await nativeHttp(req.trace, {
-      requestId: req.requestId,
-      url: `${baseUrl}/images/generations`,
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: buildJsonBody(false)
-    })
-  } else {
-    res = await nativeHttp(req.trace, {
-      requestId: req.requestId,
-      url: `${baseUrl}/images/edits`,
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}` },
-      multipart: await buildMultipart(false)
-    })
-  }
-
-  if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
-  const json = JSON.parse(res.text || '{}') as Record<string, unknown>
-  const out = await extractImagesFromResponseNative(json, generatedDir, req.requestId, req.trace)
-  if (out.length === 0) throw new Error('Image API response did not include base64 or image url')
-  return out
+  return requestImageMode(req.mode, wantStreaming, req.delivery, async (stream) =>
+    nativeImageResponse(req, 'images', stream, validAttachments.length === 0
+      ? { url: baseUrl + '/images/generations', headers: jsonHeaders(apiKey), body: buildJsonBody(stream) }
+      : { url: baseUrl + '/images/edits', headers: { Authorization: 'Bearer ' + apiKey }, multipart: await buildMultipart(stream) },
+      params.n))
 }
 
 async function executeResponsesImageNative(
@@ -846,89 +778,17 @@ async function executeResponsesImageNative(
   baseUrl: string,
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
-  const { params, generatedDir, signal } = req
+  const { params } = req
   const content: Array<Record<string, unknown>> = [{ type: 'input_text', text: params.prompt }]
   for (const uri of await collectValidAttachmentDataUrisNative(params.attachments)) {
     content.push({ type: 'input_image', image_url: uri, detail: 'high' })
   }
 
-  const toolConfig: Record<string, unknown> = { type: 'image_generation', partial_images: 2 }
-  if (params.size && params.size !== 'auto') toolConfig.size = params.size
-  if (params.quality && params.quality !== 'auto') toolConfig.quality = params.quality
-  if (params.background && params.background !== 'auto') toolConfig.background = params.background
-
-  const body = {
-    model: req.settings.defaultTextModel || params.model,
-    input: [{ role: 'user', content }],
-    tools: [toolConfig],
-    tool_choice: { type: 'image_generation' },
-    stream: true
-  }
-
-  const results: GeneratedImageItem[] = []
-  const pendingSaves: Array<Promise<void>> = []
-  let streamErr: string | null = null
-
-  const res = await imageStream(req.trace,
-    {
-      requestId: req.requestId,
-      url: `${baseUrl}/responses`,
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body)
-    },
-    signal,
-    (sse) => {
-      if (sse.data === '[DONE]') return
-      let ev: Record<string, unknown>
-      try {
-        ev = JSON.parse(sse.data)
-      } catch {
-        return
-      }
-      const parsed = parseImageSseEvent(ev, sse.event)
-      if (parsed.kind === 'partial') {
-        pendingSaves.push(
-          saveBase64ImageNative(parsed.b64, generatedDir, 'partial', parsed.mimeType).then(
-            (partialPath) => {
-              req.emit({
-                requestId: req.requestId,
-                sessionId: req.sessionId,
-                itemId: req.itemId,
-                type: 'partial_image',
-                imagePath: partialPath,
-                partialIndex: parsed.partialIndex
-              })
-            }
-          )
-        )
-      } else if (parsed.kind === 'completed') {
-        for (const c of parsed.candidates) {
-          if (c.b64) {
-            pendingSaves.push(
-              saveBase64ImageNative(c.b64, generatedDir, 'gen', c.mimeType).then((savedPath) => {
-                results.push({
-                  id: `img_${Date.now()}_${results.length}_${Math.random().toString(36).slice(2, 6)}`,
-                  path: savedPath,
-                  revisedPrompt: c.revisedPrompt
-                })
-              })
-            )
-          }
-        }
-      } else if (parsed.kind === 'error') {
-        streamErr = parsed.message
-      }
-    }
-  )
-
-  if (pendingSaves.length > 0) await Promise.all(pendingSaves)
-  if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.errorText || ''))
-  if (streamErr) throw new Error(streamErr)
-  if (results.length === 0) throw new Error('Responses API returned no image_generation_call result')
-  return results
+  return requestImageMode(req.mode, req.mode !== 'json', req.delivery, (stream) =>
+    nativeImageResponse(req, 'responses', stream, {
+      url: baseUrl + '/responses', headers: jsonHeaders(apiKey),
+      body: JSON.stringify(imageToolBody(params, req.settings.defaultTextModel || params.model, content, stream))
+    }))
 }
 
 async function executeVolcengineImageNative(
@@ -936,7 +796,7 @@ async function executeVolcengineImageNative(
   baseUrl: string,
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
-  const { params, generatedDir } = req
+  const { params } = req
   const targetCount = Math.max(1, Math.min(10, params.n || 1))
   const refUris = await collectValidAttachmentDataUrisNative(params.attachments)
   const out: GeneratedImageItem[] = []
@@ -948,26 +808,17 @@ async function executeVolcengineImageNative(
     const body: Record<string, unknown> = {
       model: params.model,
       prompt: params.prompt,
-      response_format: 'url'
+      response_format: 'b64_json'
     }
     if (params.size && params.size !== 'auto') body.size = params.size
     if (refUris.length === 1) body.image = refUris[0]
     else if (refUris.length > 1) body.image = refUris
 
-    const res = await nativeHttp(req.trace, {
-      requestId: `${req.requestId}_v${guard}`,
-      url: `${baseUrl}/images/generations`,
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body)
-    })
-    if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
-    const json = JSON.parse(res.text || '{}') as Record<string, unknown>
-    const batch = await extractImagesFromResponseNative(json, generatedDir, `${req.requestId}_${guard}`, req.trace)
-    if (batch.length === 0) throw new Error('Volcengine Ark returned no image data')
+    const batch = await requestImageMode(req.mode, streamArk(req.mode, params.model), req.delivery, (stream) =>
+      nativeImageResponse(req, 'ark', stream, {
+        url: baseUrl + '/images/generations', headers: jsonHeaders(apiKey),
+        body: JSON.stringify(stream ? { ...body, stream } : body)
+      }))
     out.push(...batch)
     remaining = targetCount - out.length
   }
@@ -979,7 +830,7 @@ async function executeBailianImageNative(
   baseUrl: string,
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
-  const { params, generatedDir, signal } = req
+  const { params, signal } = req
   const refUris = await collectValidAttachmentDataUrisNative(params.attachments)
   const modelLower = (params.model || '').toLowerCase()
   const useMultimodal =
@@ -1013,8 +864,16 @@ async function executeBailianImageNative(
     body = { model: params.model, input: { prompt: params.prompt }, parameters }
   }
 
-  const res = await nativeHttp(req.trace, {
-    requestId: req.requestId,
+  if (modelLower.includes('wan2.6-image') && refUris.length === 0) {
+    headers['X-DashScope-Sse'] = 'enable'
+    delete parameters.n
+    parameters.enable_interleave = true
+    parameters.stream = true
+    parameters.max_images = Math.max(1, Math.min(4, params.n))
+    return nativeImageResponse(req, 'bailian', true, { url: endpoint, headers, body: JSON.stringify(body) })
+  }
+
+  const res = await nativeImageHttp(req, {
     url: endpoint,
     method: 'POST',
     headers,
@@ -1032,8 +891,7 @@ async function executeBailianImageNative(
     const deadline = Date.now() + 180_000
     while (Date.now() < deadline) {
       await sleepAbortable(2000, signal)
-      const pollRes = await nativeHttp(req.trace, {
-        requestId: `${req.requestId}_poll`,
+      const pollRes = await nativeImageHttp(req, {
         url: `${baseUrl}/tasks/${encodeURIComponent(taskId)}`,
         method: 'GET',
         headers: { Authorization: `Bearer ${apiKey}` }
@@ -1058,9 +916,9 @@ async function executeBailianImageNative(
     }
   }
 
-  const saved = await extractImagesFromResponseNative(json, generatedDir, req.requestId, req.trace)
-  if (saved.length === 0) throw new Error('Alibaba Bailian returned no image URLs')
-  return saved
+  const decoder = nativeDecoder(req, 'bailian')
+  await decoder.json(json)
+  return decoder.finish()
 }
 
 async function executeScnetImageNative(
@@ -1068,19 +926,12 @@ async function executeScnetImageNative(
   baseUrl: string,
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
-  const { params, generatedDir } = req
+  const { params } = req
   const refUris = await collectValidAttachmentDataUrisNative(params.attachments)
-  const n = Math.max(1, Math.min(4, params.n || 1))
+  const { input, parameters } = scnetInput(params, refUris)
+  const { n } = parameters
 
-  const input: Record<string, unknown> = { prompt: params.prompt }
-  if (refUris.length === 1) input.image = refUris[0]
-  else if (refUris.length > 1) input.images = refUris
-
-  const parameters: Record<string, unknown> = { n }
-  if (params.size && params.size !== 'auto') parameters.size = params.size
-
-  let res = await nativeHttp(req.trace, {
-    requestId: req.requestId,
+  let res = await nativeImageHttp(req, {
     url: `${baseUrl}/images/generations`,
     method: 'POST',
     headers: {
@@ -1094,8 +945,7 @@ async function executeScnetImageNative(
     const fb: Record<string, unknown> = { model: params.model, prompt: params.prompt, n }
     if (params.size && params.size !== 'auto') fb.size = params.size
     if (refUris.length > 0) fb.image = refUris[0]
-    const retryRes = await nativeHttp(req.trace, {
-      requestId: `${req.requestId}_fb`,
+    const retryRes = await nativeImageHttp(req, {
       url: `${baseUrl}/images/generations`,
       method: 'POST',
       headers: {
@@ -1109,9 +959,9 @@ async function executeScnetImageNative(
 
   if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
   const json = JSON.parse(res.text || '{}') as Record<string, unknown>
-  const saved = await extractImagesFromResponseNative(json, generatedDir, req.requestId, req.trace)
-  if (saved.length === 0) throw new Error('SCNet image endpoint returned no image data')
-  return saved
+  const decoder = nativeDecoder(req, 'scnet')
+  await decoder.json(json)
+  return decoder.finish()
 }
 
 /**
@@ -1124,7 +974,8 @@ async function executeGeminiImageNative(
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
   const { params, generatedDir } = req
-  const endpoint = geminiEndpoint(baseUrl, params.model)
+  const stream = req.mode === 'stream'
+  const endpoint = geminiEndpoint(baseUrl, params.model, stream)
   const parts: Array<Record<string, unknown>> = []
 
   for (const att of params.attachments || []) {
@@ -1146,9 +997,10 @@ async function executeGeminiImageNative(
 
   const headers = geminiHeaders(baseUrl, apiKey)
   const body = JSON.stringify(geminiImageBody(params, parts))
-  return collectGeminiImages(req, async () => {
-    const res = await nativeHttp(req.trace, {
-      requestId: req.requestId, url: endpoint, method: 'POST', headers, body
+  return collectGeminiImages(req, async (accept) => {
+    if (stream) return nativeImageStream(req, { url: endpoint, headers, body }, 'gemini', accept)
+    const res = await nativeImageHttp(req, {
+      url: endpoint, method: 'POST', headers, body
     })
     req.signal.throwIfAborted()
     if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
@@ -1157,7 +1009,7 @@ async function executeGeminiImageNative(
     const filePath = joinPath(generatedDir, fileName)
     if ('url' in source) {
       await req.trace.download(source.url, () =>
-        invokeNative('http.downloadFile', { requestId: req.requestId, url: source.url, destPath: filePath }))
+        nativeTransfer(req.signal, (requestId) => invokeNative('http.downloadFile', { requestId, url: source.url, destPath: filePath })))
     } else {
       await invokeNative('fs.writeBase64', { path: filePath, base64: source.base64 })
     }

@@ -20,6 +20,7 @@ import {
   estimateModelCost,
   inferModelCapabilities
 } from '@shared/model-capabilities'
+import { loadTokenCounter } from '../src/core/tokenizer'
 import {
   buildSelectiveDocumentSlice,
   exportDocumentStructured
@@ -353,7 +354,7 @@ describe('Core Functional Enhancements (F08, F09, F10, F14, F15, F18)', () => {
     }
   })
 
-  it('F08: exports structured CSV/Markdown and produces cited document slices', () => {
+  it('F08: exports structured CSV/Markdown and produces cited document slices', async () => {
     const excelDoc: OfficeDocInfo = {
       path: '/tmp/assets.xlsx',
       name: 'assets.xlsx',
@@ -384,7 +385,7 @@ describe('Core Functional Enhancements (F08, F09, F10, F14, F15, F18)', () => {
       toIndex: 3,
       sheetIndex: 0,
       cellRange: 'A1:B2'
-    })
+    }, await loadTokenCounter('gpt-4o'))
     expect(slice.anchor).toBe('[sheet:assets.xlsx!Chars!A1:B2]')
     expect(slice.markdown).toContain('Aria')
     expect(slice.markdown).not.toContain('Kael')

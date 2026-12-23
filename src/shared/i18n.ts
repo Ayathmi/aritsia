@@ -265,6 +265,7 @@ export const translations = {
     // System Tray & Notifications (Items #16 & #17)
     minimizeToTrayLabel: '关闭窗口时最小化到系统托盘后台运行',
     enableNotificationsLabel: '开启系统弹泡提示（任务完成、任务失败、模型提问）',
+    expandMessageDetails: '默认展开思考、工具调用等详情',
 
     // Selection Editor
     selTitle: '编辑选区',
@@ -691,6 +692,7 @@ export const translations = {
 
     minimizeToTrayLabel: 'Minimize to system tray on window close',
     enableNotificationsLabel: 'Enable desktop bubble notifications (task done, failed, model ask)',
+    expandMessageDetails: 'Expand reasoning, tool calls and other details by default',
 
     selTitle: 'Edit Selection',
     selToolRect: 'Rectangle',

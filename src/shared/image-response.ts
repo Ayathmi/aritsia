@@ -205,7 +205,7 @@ export function extractRawImageCandidates(json: Record<string, unknown>): RawIma
       pushIfPresent(candidates, {
         b64,
         url,
-        mimeType: item.mime_type ?? item.mimeType,
+        mimeType: item.mime_type ?? item.mimeType ?? item.media_type,
         revisedPrompt: item.revised_prompt ?? item.revisedPrompt
       })
     }
@@ -270,7 +270,7 @@ export function extractRawImageCandidates(json: Record<string, unknown>): RawIma
       if (Array.isArray(msg.images)) {
         for (const im of msg.images as Array<Record<string, unknown> | string>) {
           if (typeof im === 'string') {
-            pushIfPresent(candidates, { url: im })
+            pushIfPresent(candidates, /^(?:https?:|data:)/i.test(im) ? { url: im } : { b64: im })
           } else if (im && typeof im === 'object') {
             const imgUrlObj = im.image_url as Record<string, unknown> | string | undefined
             pushIfPresent(candidates, {
@@ -292,7 +292,11 @@ export function extractRawImageCandidates(json: Record<string, unknown>): RawIma
   const output = json.output as Record<string, unknown> | undefined
   if (output && typeof output === 'object') {
     if (Array.isArray(output.results)) {
-      for (const r of output.results as Array<Record<string, unknown>>) {
+      for (const r of output.results as Array<Record<string, unknown> | string>) {
+        if (typeof r === 'string') {
+          pushIfPresent(candidates, { url: r })
+          continue
+        }
         if (!r || typeof r !== 'object') continue
         pushIfPresent(candidates, {
           url: r.url ?? r.image_url,
@@ -326,12 +330,13 @@ export function extractRawImageCandidates(json: Record<string, unknown>): RawIma
     pushIfPresent(candidates, {
       b64: json.b64_json ?? json.b64 ?? json.base64 ?? json.image_base64,
       url: json.url ?? json.image_url,
+      mimeType: json.mime_type ?? json.media_type ?? json.mimeType,
       revisedPrompt: json.revised_prompt
     })
     if (Array.isArray(json.images)) {
       for (const im of json.images as Array<Record<string, unknown> | string>) {
         if (typeof im === 'string') {
-          pushIfPresent(candidates, { url: im })
+          pushIfPresent(candidates, /^(?:https?:|data:)/i.test(im) ? { url: im } : { b64: im })
         } else if (im && typeof im === 'object') {
           pushIfPresent(candidates, {
             b64: im.b64_json ?? im.b64 ?? im.base64,
@@ -360,7 +365,7 @@ export function parseImageSseEvent(
 ): ParsedImageSseEvent {
   const evType = String(ev.type || eventName || '').toLowerCase()
 
-  if (evType === 'error' || evType === 'response.failed' || evType.endsWith('.failed')) {
+  if (evType === 'error' || evType === 'image_generation.error' || evType === 'response.failed' || evType.endsWith('.failed')) {
     const errObj = (ev.error ||
       (ev.response as Record<string, unknown> | undefined)?.error ||
       {}) as Record<string, unknown>
@@ -404,6 +409,7 @@ export function parseImageSseEvent(
 
   // Completed image frames
   if (
+    evType === 'image_generation.partial_succeeded' ||
     evType === 'image_generation.completed' ||
     evType === 'image_edit.completed' ||
     evType.endsWith('.completed')

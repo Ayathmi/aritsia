@@ -1,8 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AppSettings, Locale, ModelProfile, ProviderConfig, ProviderModelEntry } from '@shared/types'
 import {
+  catalogEntries,
   getDefaultImageBaseUrl,
-  isImageModelId,
   OFFICIAL_GEMINI_BASE_URL,
   resolveModelProfile
 } from '@shared/models'
@@ -119,10 +119,10 @@ export function useProviderDraft(settings: AppSettings, locale: Locale) {
     setExpandedModelId('')
   }
 
-  function includeDetectedProfiles(ids: string[]) {
+  function includeDetectedProfiles(ids: string[], contextLengths?: Record<string, number>) {
     // A profile may have been saved while discovery was in flight.
     const saved = useAppStore.getState().settings!.modelProfiles
-    setProfileEdits((edits) => detectedProfileEdits(ids, saved, edits))
+    setProfileEdits((edits) => detectedProfileEdits(ids, saved, edits, contextLengths))
   }
 
   const providerBaseUrl = (prov: ProviderConfig) =>
@@ -143,28 +143,18 @@ export function useProviderDraft(settings: AppSettings, locale: Locale) {
         providerBaseUrl(prov)
       )
       if (version !== connectionVersion.current) return
-      const allIds = Array.from(new Set(res.all)).sort((a, b) => a.localeCompare(b))
+      const entries = catalogEntries(res)
       updateSelectedProvider((cur) => {
         const existingMap = new Map(cur.models.map((m) => [m.id, m]))
-        for (const mid of allIds) {
-          if (!existingMap.has(mid)) {
-            existingMap.set(mid, {
-              id: mid,
-              enabled: true,
-              kind: isImageModelId(mid) ? 'image' : 'text'
-            })
-          }
-        }
+        for (const entry of entries) if (!existingMap.has(entry.id)) existingMap.set(entry.id, entry)
         return { ...cur, models: Array.from(existingMap.values()) }
       })
-      // Best-effort auto-fill 2024+ known text model context lengths (leaves unknown models blank)
-      includeDetectedProfiles(allIds)
-      const imgCount = allIds.filter((id) => isImageModelId(id)).length
+      includeDetectedProfiles(res.textModels, res.contextLengths)
       setFetchInfo({
         kind: 'ok',
         text: t(locale, 'fetchModelsSuccess', {
-          text: allIds.length - imgCount,
-          image: imgCount
+          text: res.textModels.length,
+          image: res.imageModels.length
         })
       })
     } catch (err) {

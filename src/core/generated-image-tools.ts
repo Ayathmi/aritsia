@@ -13,6 +13,7 @@ export interface GeneratedImageContext {
 export function describeGeneratedImage(image: GeneratedImageItem) {
   return {
     image_id: image.id, fileName: basename(image.path), width: image.width, height: image.height,
+    ...(image.receipt && { received: image.receipt }),
     ...(image.geminiLayer && { layer: image.geminiLayer }),
     ...(image.layeredSvgPath && { layered_svg: true }),
     ...(image.layeredSvgMissing && { layered_svg: false })
@@ -24,6 +25,13 @@ export function buildGeneratedImageContext(item: TimelineItem): string {
   if (item.images?.length) {
     const images = item.images.map(({ id }) => id)
     sections.push(`[Generated image IDs in display order: ${JSON.stringify(images)}]`)
+    const receipts = item.images.filter((im) => im.receipt).map((im) => ({ image_id: im.id, ...im.receipt }))
+    if (receipts.length) {
+      sections.push('[Image delivery history: ' + JSON.stringify(receipts) + ']')
+      if (item.error || item.interrupted || receipts.some((row) => row.stage === 'preview' || row.outcome)) {
+        sections.push('Only the listed files were received. Preview frames are unfinished. Use saved image IDs and do not regenerate without user approval.')
+      }
+    }
   }
   const copies = (item.toolCalls || []).flatMap((call) => {
     if (call.name !== 'copy_generated_image_to_workspace' || call.status !== 'completed' || !call.outputLog) return []
@@ -127,5 +135,18 @@ export async function resolveImageEditReferences(args: Record<string, unknown>, 
 export function getReferenceImageMimeType(att: AttachmentItem, imagePath: string): string | undefined {
   if (att.kind === 'image' && att.path === imagePath && /^image\/(png|jpeg|webp|gif|bmp)$/.test(att.mimeType)) {
     return att.mimeType
+  }
+}
+
+export function incompleteImageResult(images: GeneratedImageItem[], problem: Error) {
+  return {
+    ok: false,
+    summary: problem.message,
+    previewImages: images.map((image) => image.path),
+    payload: {
+      ok: false, partial: true, error: problem.message,
+      images: images.map(describeGeneratedImage),
+      instruction: 'The request stopped. Show the saved results and report which were previews. Do not repeat generation without user approval.'
+    }
   }
 }

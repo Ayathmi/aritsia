@@ -1,6 +1,6 @@
 {
   "name": "aritsia",
-  "version": "1.0.21",
+  "version": "1.0.22",
   "description": "Aritsia - AI-Assisted Game Art Client",
   "main": "./out/main/index.js",
   "author": "Aritsia Art Dev Club",
@@ -28,6 +28,8 @@
   "dependencies": {
     "docx-preview": "^0.4.1",
     "dompurify": "^3.5.1",
+    "fastpriorityqueue": "0.7.5",
+    "fflate": "0.8.2",
     "highlight.js": "^11.12.0",
     "html-to-image": "^1.11.13",
     "katex": "^0.19.1",

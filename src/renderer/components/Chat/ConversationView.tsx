@@ -21,6 +21,7 @@ import {
   Check
 } from 'lucide-react'
 import type { AttachmentItem, GeneratedImageItem, Session, TimelineItem, Workspace } from '@shared/types'
+import { useContextUsage } from './useContextUsage'
 import { getModelContextLimit } from '@shared/models'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
@@ -77,6 +78,9 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const visibleItems = activeSubAgent ? activeSubAgent.items : session.items
   const activeTextTask = activeTextTasks[activeSubAgent ? activeSubAgent.id : session.id]
   const activeImageTask = activeSubAgent ? undefined : activeImageTasks[session.id]
+  const progressLabel = activeImageTask?.partialImageStage === 'final'
+    ? (locale === 'zh_CN' ? '已收到成图' : 'Image received')
+    : (locale === 'zh_CN' ? '中间预览' : 'Preview')
   const pendingQueuedCount = activeSubAgent
     ? 0
     : timelineQueues[session.id]?.pendingImages.length || 0
@@ -159,9 +163,10 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const activeTextModel =
     activeSubAgent?.selectedTextModel || session.selectedTextModel || settings.defaultTextModel
   const contextLimit = getModelContextLimit(activeTextModel, settings.modelProfiles)
-  const contextUsed = activeSubAgent
-    ? activeSubAgent.contextUsedTokens || 0
-    : session.contextUsedTokens || 0
+  const { tokens: contextUsed, estimated } = useContextUsage(
+    workspace, session, activeSubAgent, activeTextModel, Boolean(activeTextTask)
+  )
+  const contextLabel = (estimated ? '≈' : '') + contextUsed.toLocaleString()
   const contextPct = Math.min(100, Math.round((contextUsed / Math.max(1, contextLimit)) * 100))
 
   const handleCopyText = async () => {
@@ -319,14 +324,14 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
           <div
             className="flex items-center gap-1.5 sm:gap-2 text-ag-secondary"
-            title={`${t(locale, 'contextOccupancyLabel')} ${contextUsed.toLocaleString()} / ${contextLimit.toLocaleString()}`}
+            title={`${t(locale, 'contextOccupancyLabel')} ${contextLabel} / ${contextLimit.toLocaleString()}`}
           >
             <Database className="w-3.5 h-3.5 text-ag-muted shrink-0" />
             <span className="hidden sm:inline text-ag-muted">{t(locale, 'contextOccupancyLabel')}</span>
             <span className="sr-only sm:not-sr-only tabular-nums text-ag-text">
-              {contextUsed.toLocaleString()} / {contextLimit.toLocaleString()}
+              {contextLabel} / {contextLimit.toLocaleString()}
             </span>
-            <span className="sm:hidden tabular-nums text-ag-text" aria-hidden="true">{contextPct}%</span>
+            <span className="sm:hidden tabular-nums text-ag-text" aria-hidden="true">{estimated && '≈'}{contextPct}%</span>
             <div className="hidden sm:block w-14 h-1.5 rounded-full bg-ag-hover overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all ${
@@ -579,9 +584,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                 {!activeImageTask.retry && (
                   <span className="text-[11.5px] text-ag-accent">
                     {activeImageTask.partialImagePath
-                      ? locale === 'zh_CN'
-                        ? `正在渲染中间预览 #${activeImageTask.partialImageIndex || 1}...`
-                        : `Streaming partial preview #${activeImageTask.partialImageIndex || 1}...`
+                      ? progressLabel + ' #' + (activeImageTask.partialImageIndex || 1)
                       : locale === 'zh_CN'
                         ? '正在生成图像...'
                         : 'Generating image...'}
@@ -598,9 +601,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                     className="max-h-[340px] object-contain transition-opacity duration-300"
                   />
                   <span className="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-full bg-black/60 text-white text-[11px] backdrop-blur-sm">
-                    {locale === 'zh_CN'
-                      ? `中间预览 #${activeImageTask.partialImageIndex || 1}`
-                      : `Partial #${activeImageTask.partialImageIndex || 1}`}
+                    {progressLabel} #{activeImageTask.partialImageIndex || 1}
                   </span>
                 </div>
               ) : (

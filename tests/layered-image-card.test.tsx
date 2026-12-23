@@ -5,12 +5,12 @@ import { GeneratedImageCard } from '../src/renderer/components/Chat/GeneratedIma
 
 afterEach(() => vi.unstubAllGlobals())
 
-function card(images: GeneratedImageItem[], platform = 'win32') {
+function card(images: GeneratedImageItem[], platform = 'win32', error?: string) {
   vi.stubGlobal('window', { aritsia: { platform, art: {}, toFileUrl: (path: string) => 'local/' + path } })
   return renderToStaticMarkup(
     <GeneratedImageCard
       workspaceId="demo"
-      item={{ id: 'result', role: 'image_result', mode: 'image', content: '', createdAt: 0, images }}
+      item={{ id: 'result', role: 'image_result', mode: 'image', content: '', createdAt: 0, images, error }}
       onOpenMerge={vi.fn()} onOpenLightbox={vi.fn()} onEditGenerated={vi.fn()} onMaskGenerated={vi.fn()}
     />
   )
@@ -39,4 +39,16 @@ it('labels PNG layers in output order and restarts numbering for the next set', 
   expect(html).toContain('第 1 组 · 图层 1/3 · 从底层到顶层')
   expect(html).toContain('alt="第 2 组 · 图层 1/3"')
   expect(html).toContain('alt="第 2 组 · 图层 3/3"')
+})
+
+it('renders the saved file, original error and receipt together on a partial failure', () => {
+  const html = card([{ id: 'a', path: 'retained.png', receipt: {
+    model: 'gpt-image-1', requestId: 'req', attempt: 2, stage: 'preview', event: 'image_edit.partial_image',
+    index: 1, receivedAt: 1000, outcome: 'failed'
+  } }], 'android', 'HTTP 504')
+  expect(html).toContain('src="local/retained.png"')
+  expect(html).toContain('HTTP 504')
+  expect(html).toContain('第 2 次请求')
+  expect(html).toContain('预览帧 1')
+  expect(html).toContain('image_edit.partial_image')
 })

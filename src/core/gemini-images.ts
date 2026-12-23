@@ -1,3 +1,4 @@
+import type { ImageDelivery } from './image-delivery'
 import {
   extractGeminiBlockReason, extractGeminiImageGroups, imageFileExtension, parseBase64ImageData,
   type RawImageCandidate
@@ -10,6 +11,7 @@ import type { NetworkTrace } from './network-trace'
 export class GeminiImageResultError extends Error {}
 
 interface GeminiRequest {
+  delivery: ImageDelivery
   trace?: NetworkTrace
   requestId: string
   sessionId: string
@@ -32,7 +34,7 @@ function imagePart(raw: RawImageCandidate) {
   return { source: { url }, ext: imageFileExtension(mime), revisedPrompt: raw.revisedPrompt }
 }
 
-async function saveGroup(req: GeminiRequest, group: RawImageCandidate[], save: Save) {
+async function saveGroup(req: GeminiRequest, group: RawImageCandidate[], save: Save, event: string) {
   const parts = group.map(imagePart)
   const svg = parts.find((part) => part.ext === 'svg')
   const images = parts.filter((part) => part.ext !== 'svg')
@@ -50,6 +52,7 @@ async function saveGroup(req: GeminiRequest, group: RawImageCandidate[], save: S
       revisedPrompt: part.revisedPrompt
     }
     if (raster) item.geminiLayer = { groupId, index, count: images.length }
+    req.delivery.save(item, event)
     if (svg && index === 0) {
       req.signal.throwIfAborted()
       item.layeredSvgPath = await save(stem + suffix + '.svg', svg.source)
@@ -61,9 +64,12 @@ async function saveGroup(req: GeminiRequest, group: RawImageCandidate[], save: S
   return saved
 }
 
+type Frame = { data: string; event?: string }
+type Send = (accept: (frame: Frame) => Promise<boolean>) => Promise<string | undefined>
+
 /** Count whole results for explicit layer requests. Never cut a native candidate between parts. */
 export async function collectGeminiImages(
-  req: GeminiRequest, send: () => Promise<string>, save: Save
+  req: GeminiRequest, send: Send, save: Save
 ): Promise<GeneratedImageItem[]> {
   const target = Math.max(1, Math.min(10, req.params.n))
   const out: GeneratedImageItem[] = []
@@ -72,26 +78,69 @@ export async function collectGeminiImages(
   const { requestId, sessionId, itemId, signal } = req
   try {
     while (completed < target) {
-      const { result: body } = await withAutoRetry(send, {
+      const before = out.length
+      const written = req.delivery.savedCount
+      const groups = new Map<number, GeneratedImageItem[]>()
+      const svgs = new Map<number, ReturnType<typeof imagePart>>()
+      let reason: string | null = null
+      const accept = async ({ data }: Frame) => {
+        if (data.trim() === '[DONE]') return true
+        const json = JSON.parse(data)
+        if (json.error) throw new Error(String(json.error.message || json.error))
+        reason = extractGeminiBlockReason(json) || reason
+        const candidates = Array.isArray(json.candidates) ? json.candidates : [undefined]
+        for (const [i, candidate] of candidates.entries()) {
+          const key = candidate?.index ?? i
+          const stack = groups.get(key) || []
+          for (const group of extractGeminiImageGroups(candidate ? { candidates: [candidate] } : json)) {
+            const bitmaps = group.filter((part) => {
+              const image = imagePart(part)
+              if (image.ext !== 'svg') return true
+              svgs.set(key, image)
+              return false
+            })
+            const images = await saveGroup(req, bitmaps, save, 'gemini.streamGenerateContent')
+            stack.push(...images)
+            out.push(...images)
+            if (stack.length) groups.set(key, stack)
+            const id = stack[0]?.geminiLayer?.groupId
+            if (id) stack.forEach((image, index) => {
+              image.geminiLayer = { groupId: id, index, count: stack.length }
+            })
+            if (svgs.has(key) && stack.length) {
+              stack[0].layeredSvgPath = await save('gen_' + crypto.randomUUID() + '.svg', svgs.get(key)!.source)
+              delete stack[0].layeredSvgMissing
+              svgs.delete(key)
+            }
+          }
+        }
+        return candidates.length > 0 && candidates.every((candidate: { finishReason?: string }) => !!candidate?.finishReason)
+      }
+      const { result: body } = await withAutoRetry(() => send(accept), {
         signal,
-        onRetry: (attempt, _delay, error, limit) => req.emit({
-          requestId, sessionId, itemId, ...retryEvent(attempt, limit, error, req.trace)
-        })
+        shouldRetry: () => req.delivery.savedCount === written && !svgs.size && !reason,
+        onRetry: (attempt, _delay, error, limit) => {
+          req.delivery.retry()
+          req.emit({ requestId, sessionId, itemId, ...retryEvent(attempt, limit, error, req.trace) })
+        }
       })
       received = true
-      signal.throwIfAborted()
-      const json = JSON.parse(body) as Record<string, unknown>
-      const groups = extractGeminiImageGroups(json)
-      if (!groups.length) {
-        throw new Error(extractGeminiBlockReason(json) || 'Google Gemini / Nano Banana returned no image data')
+      if (body !== undefined) {
+        const json = JSON.parse(body)
+        reason = extractGeminiBlockReason(json)
+        for (const group of extractGeminiImageGroups(json)) {
+          const images = await saveGroup(req, group, save, 'gemini.generateContent')
+          out.push(...images)
+          completed += req.params.geminiLayerMode ? 1 : images.length
+          if (completed >= target) break
+        }
+      } else {
+        if (svgs.size) throw new Error('Gemini returned a layered SVG without its PNG preview.')
+        completed += req.params.geminiLayerMode ? groups.size : out.length - before
       }
-      for (const group of groups) {
-        const images = await saveGroup(req, group, save)
-        signal.throwIfAborted()
-        out.push(...images)
-        completed += req.params.geminiLayerMode ? 1 : images.length
-        if (completed >= target) break
-        req.emit({ requestId, sessionId, itemId, type: 'partial_image', imagePath: images[0].path, partialIndex: completed })
+      signal.throwIfAborted()
+      if (reason || out.length === before) {
+        throw new Error(reason || 'Google Gemini / Nano Banana returned no image data')
       }
     }
   } catch (error) {

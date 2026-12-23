@@ -1,30 +1,13 @@
-import type { NetworkRecorder } from '@shared/request-audit'
-import { NetworkTrace } from '../network-trace'
 import type { AritsiaBridge } from '@shared/bridge-types'
 import type { PythonRuntimeStatus } from '@shared/types'
-import { guessOfficeMimeType, isOfficeDocFile, type ModelVendor } from '@shared/models'
-import { guessImageMimeType, joinPath } from '../path-utils'
+import { guessOfficeMimeType, isOfficeDocFile } from '@shared/models'
+import { guessImageMimeType } from '../path-utils'
 import { invokeNative, onNativeEvent } from '../native-protocol'
-import type { GetEnv } from './environment'
-
-const VENDOR_LOGO_URLS: Partial<Record<ModelVendor, string>> = {
-  deepseek: 'https://unpkg.com/@lobehub/icons-static-svg@latest/icons/deepseek-color.svg',
-  glm: 'https://unpkg.com/@lobehub/icons-static-svg@latest/icons/zhipu-color.svg',
-  kimi: 'https://unpkg.com/@lobehub/icons-static-svg@latest/icons/kimi-color.svg',
-  minimax: 'https://unpkg.com/@lobehub/icons-static-svg@latest/icons/minimax-color.svg',
-  qwen: 'https://unpkg.com/@lobehub/icons-static-svg@latest/icons/qwen-color.svg',
-  chatgpt: 'https://unpkg.com/@lobehub/icons-static-svg@latest/icons/openai.svg',
-  anthropic: 'https://unpkg.com/@lobehub/icons-static-svg@latest/icons/claude-color.svg',
-  gemini: 'https://unpkg.com/@lobehub/icons-static-svg@latest/icons/gemini-color.svg',
-  step: 'https://unpkg.com/@lobehub/icons-static-svg@latest/icons/stepfun-color.svg',
-  doubao: 'https://unpkg.com/@lobehub/icons-static-svg@latest/icons/doubao-color.svg',
-  bailian: 'https://unpkg.com/@lobehub/icons-static-svg@latest/icons/alibabacloud-color.svg'
-}
 
 type AndroidHost = Pick<AritsiaBridge,
-  'platform' | 'getPathForFile' | 'toFileUrl' | 'window' | 'python' | 'dialog' | 'logo' | 'mcp' | 'shell'>
+  'platform' | 'getPathForFile' | 'toFileUrl' | 'window' | 'python' | 'dialog' | 'mcp' | 'shell'>
 
-export function createHost(getEnv: GetEnv, audit?: NetworkRecorder): AndroidHost {
+export function createHost(): AndroidHost {
   const openedJsonListeners = new Set<(paths: string[]) => void>()
   let pendingOpenedJson: string[] = []
   const receiveOpenedJson = async () => {
@@ -112,28 +95,6 @@ export function createHost(getEnv: GetEnv, audit?: NetworkRecorder): AndroidHost
         return Array.isArray(res) && res[0] ? res[0] : null
       },
       pickMcpbFile: async () => null
-    },
-
-    logo: {
-      getVendorUrl: async (vendor: ModelVendor): Promise<string | null> => {
-        const url = VENDOR_LOGO_URLS[vendor]
-        if (!url) return null
-        try {
-          const env = await getEnv()
-          const target = joinPath(env.cacheDir, 'logos', `${vendor}.svg`)
-          const exists = await invokeNative<boolean>('fs.exists', { path: target })
-          if (exists) return target
-          const trace = new NetworkTrace(audit, { kind: 'download', providerName: vendor, model: '' })
-          const dl = await trace.download(url, () => invokeNative<{ path: string }>('http.downloadFile', {
-            requestId: `logo_${vendor}`,
-            url,
-            destPath: target
-          }))
-          return dl.path || null
-        } catch {
-          return null
-        }
-      }
     },
 
     mcp: {

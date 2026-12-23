@@ -7,19 +7,20 @@ import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { MenuSelect } from '../ui/MenuSelect'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
-import { VendorIcon } from '../ui/VendorIcon'
+import { ModelIdInput, VendorIcon } from '../ui/VendorIcon'
+import { detectRelayVendor, type RelayVendor } from '@shared/model-vendors'
 
 interface SetupWizardProps {
   onBack: () => void
   onComplete: () => void
 }
 
-function modelOptions(models: string[], current: string, isImage: boolean) {
+function modelOptions(models: string[], current: string, isImage: boolean, relay?: RelayVendor) {
   const choices = current && !models.includes(current) ? [current, ...models] : models
   return choices.map((value) => ({
     value,
     label: value,
-    icon: <VendorIcon modelId={value} isImage={isImage} />
+    icon: <VendorIcon modelId={value} relay={relay} isImage={isImage} />
   }))
 }
 
@@ -55,10 +56,14 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
   const effectiveImageKey = useSameApiKey ? textKey : imageKey
   const effectiveImageUseCustomUrl = useSameApiKey ? textUseCustomUrl : imageUseCustomUrl
   const effectiveImageCustomUrl = useSameApiKey ? textCustomUrl : imageCustomUrl
+  const textRelay = detectRelayVendor(textUseCustomUrl ? textCustomUrl : textDefaultUrl)
+  const imageRelay = detectRelayVendor(effectiveImageUseCustomUrl ? effectiveImageCustomUrl : imageDefaultUrl)
 
   const connectionVersion = useRef(0)
+  const contextLengths = useRef<Record<string, number> | undefined>(undefined)
   useLayoutEffect(() => {
     connectionVersion.current++
+    contextLengths.current = undefined
     setFetching(false)
     setFetchMsg(null)
   }, [textKey, textUseCustomUrl, textCustomUrl, textApiType, useSameApiKey,
@@ -95,6 +100,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
         }, textDefaultUrl)
         if (version !== connectionVersion.current) return
         fetchedText = resText.textModels
+        contextLengths.current = resText.contextLengths
         if (sharedCatalog) fetchedImage = resText.imageModels
       }
 
@@ -169,7 +175,8 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
 
     const populatedProfiles = autoPopulateModelProfiles(
       [...textModels, defaultTextModel.trim()],
-      settings.modelProfiles || {}
+      settings.modelProfiles || {},
+      contextLengths.current
     )
 
     try {
@@ -387,16 +394,16 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                     label={t(locale, 'defaultTextModel')}
                     value={defaultTextModel}
                     onChange={setDefaultTextModel}
-                    options={modelOptions(textModels, defaultTextModel, false)}
+                    options={modelOptions(textModels, defaultTextModel, false, textRelay)}
                   />
                 ) : (
-                  <input
+                  <ModelIdInput
+                    relay={textRelay}
                     type="text"
                     aria-label={t(locale, 'defaultTextModel')}
                     value={defaultTextModel}
                     onChange={(e) => setDefaultTextModel(e.target.value)}
                     placeholder={modelHint}
-                    className="md-field w-full"
                   />
                 )}
               </div>
@@ -411,16 +418,17 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onBack, onComplete }) 
                     label={t(locale, 'defaultImageModel')}
                     value={defaultImageModel}
                     onChange={setDefaultImageModel}
-                    options={modelOptions(imageModels, defaultImageModel, true)}
+                    options={modelOptions(imageModels, defaultImageModel, true, imageRelay)}
                   />
                 ) : (
-                  <input
+                  <ModelIdInput
+                    relay={imageRelay}
+                    isImage
                     type="text"
                     aria-label={t(locale, 'defaultImageModel')}
                     value={defaultImageModel}
                     onChange={(e) => setDefaultImageModel(e.target.value)}
                     placeholder={modelHint}
-                    className="md-field w-full"
                   />
                 )}
               </div>

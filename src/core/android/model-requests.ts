@@ -5,6 +5,7 @@ import type { AndroidAuditStore } from '../android-audit'
 import { generateChatTitle } from '../chat-title'
 import { invokeNative, type NativeHttpResponse } from '../native-protocol'
 import { HttpRequestError, resolveEffectiveTextConfig } from '../pure-engine'
+import { isLocalImageApi } from '../local-images'
 import {
   fetchModelsNative,
   runImageGenerationNativeWithRetry as runNativeImageRequest,
@@ -51,7 +52,7 @@ export function createModelRequests(audit: AndroidAuditStore, loadSettings: Arit
           message: urlCheck.error || 'Invalid Base URL'
         }
       }
-      if (!config.apiKey.trim() && !urlCheck.isLocalLoopback) {
+      if (!config.apiKey.trim() && !urlCheck.isLocalLoopback && !isLocalImageApi(config.imageApiType)) {
         return {
           ok: false,
           httpStatus: 400,

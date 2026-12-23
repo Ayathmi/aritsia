@@ -11,6 +11,7 @@ import type {
   McpServerConfig,
   McpServerRuntimeState,
   McpTerminalShell,
+  ModelCatalog,
   OfficeRenderResult,
   PythonRuntimeStatus,
   Session,
@@ -22,7 +23,6 @@ import type {
   Workspace,
   WorkspaceFileEntry
 } from '@shared/types'
-import type { ModelVendor } from '@shared/models'
 import type { AritsiaBridge } from '@shared/bridge-types'
 
 export const aritsiaApi: AritsiaBridge = {
@@ -94,11 +94,6 @@ export const aritsiaApi: AritsiaBridge = {
     pickPsdFile: (defaultPath?: string): Promise<string | null> =>
       ipcRenderer.invoke('dialog:pickPsdFile', defaultPath),
     pickMcpbFile: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickMcpbFile')
-  },
-
-  logo: {
-    getVendorUrl: (vendor: ModelVendor): Promise<string | null> =>
-      ipcRenderer.invoke('logo:getVendorUrl', vendor)
   },
 
   mcp: {
@@ -190,7 +185,7 @@ export const aritsiaApi: AritsiaBridge = {
     fetchModels: (
       config: ApiEndpointConfig & { imageApiType?: string },
       fallbackBaseUrl?: string
-    ): Promise<{ all: string[]; textModels: string[]; imageModels: string[] }> =>
+    ): Promise<ModelCatalog> =>
       ipcRenderer.invoke('openai:fetchModels', config, fallbackBaseUrl),
 
     checkProviderHealth: (

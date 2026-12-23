@@ -1,5 +1,6 @@
+import { retainedImages, finalImageCount } from '../image-delivery'
 import type { AritsiaBridge } from '@shared/bridge-types'
-import type { AttachmentItem } from '@shared/types'
+import type { GeneratedImageItem, AttachmentItem } from '@shared/types'
 import { extname, joinPath, sanitizeFsName } from '../path-utils'
 import { isAbortError, isLocalOnlyAttachment } from '../pure-engine'
 import { callPython, readImageDimensions } from './environment'
@@ -20,6 +21,7 @@ export function createImageSender(
       settings.locale === 'zh_CN' ? 'Aritsia 正在生图' : 'Aritsia Generating Image',
       payload.params.model
     )
+    let images: GeneratedImageItem[] = []
     const startedAt = Date.now()
     try {
       await appendTraceEvent(payload.sessionId, {
@@ -52,7 +54,7 @@ export function createImageSender(
         }
       }
 
-      const images = await requestImage({
+      images = await requestImage({
         requestId: payload.requestId,
         sessionId: payload.sessionId,
         itemId: payload.itemId,
@@ -72,7 +74,7 @@ export function createImageSender(
         sessionId: payload.sessionId,
         model: payload.params.model,
         success: true,
-        imageCount: images.length,
+        imageCount: finalImageCount(images),
         durationMs: Date.now() - startedAt
       })
 
@@ -93,14 +95,14 @@ export function createImageSender(
         startAt: startedAt,
         endAt: Math.max(startedAt + 80, doneAt),
         label: `Image Gen (${payload.params.model})`,
-        detail: `Prompt: ${payload.params.prompt}\nSize: ${payload.params.size} · Count: ${images.length}`,
-        finalResult: `Generated ${images.length} image(s)`,
+        detail: `Prompt: ${payload.params.prompt}\nSize: ${payload.params.size} · Count: ${finalImageCount(images)}`,
+        finalResult: `Generated ${finalImageCount(images)} image(s)`,
         previewImages: images.map((i) => i.path)
       })
 
       notifyAndroid(
         settings.locale === 'zh_CN' ? 'Aritsia 图像生成完成' : 'Aritsia Image Ready',
-        `${images.length} image(s) · ${payload.params.model}`,
+        `${finalImageCount(images)} image(s) · ${payload.params.model}`,
         true,
         payload.sessionId,
         null
@@ -109,6 +111,7 @@ export function createImageSender(
     } catch (err) {
       const aborted = signal.aborted || isAbortError(err)
       const errMsg = err instanceof Error ? err.message : String(err)
+      images = retainedImages(err, images, aborted)
       if (!aborted) {
         await recordUsage({
           kind: 'image',
@@ -116,7 +119,7 @@ export function createImageSender(
           sessionId: payload.sessionId,
           model: payload.params.model,
           success: false,
-          imageCount: 0,
+          imageCount: finalImageCount(images),
           durationMs: Date.now() - startedAt,
           error: errMsg
         })
@@ -142,9 +145,10 @@ export function createImageSender(
         sessionId: payload.sessionId,
         itemId: payload.itemId,
         type: 'error',
+        images,
         error: aborted ? 'ABORTED' : errMsg
       })
-      return { ok: false, error: aborted ? 'ABORTED' : errMsg }
+      return { ok: false, ...(images.length && { images }), error: aborted ? 'ABORTED' : errMsg }
     } finally {
       finish()
     }

@@ -2,6 +2,14 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.22
+
+- Support Base64 and streaming image responses across compatible providers on desktop and Android. Add provider controls for automatic, streaming and buffered delivery.
+- Keep received images after a timeout, cancellation or retry. Distinguish previews from final images and share their IDs and delivery details with the Agent.
+- Use eight offline token dictionaries and prioritize provider usage reports. Track context occupancy separately from cumulative token consumption across tool calls.
+- Add OpenRouter model discovery and offline brand icons. Show the relay and model icons together for recognized gateways.
+- Collapse reasoning and tool details by default, with a preference in General settings. Simplify the security audit and cache controls.
+
 ## v1.0.21
 
 - Show the failed attempt's reason and current retry count against the limit for text and image requests, including Agent tools. Keep the retry schedule internal.

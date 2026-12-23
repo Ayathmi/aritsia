@@ -1,3 +1,4 @@
+import { imageReceiptLabel } from './image-receipt'
 import React, { useId, useMemo, useState } from 'react'
 import {
   ChevronDown,
@@ -47,20 +48,28 @@ interface MessageItemProps {
   onForkMessage?: (itemId: string) => void
 }
 
+// A manual toggle belongs to this block and survives streaming updates.
+function useMessageDetail() {
+  const defaultExpanded = useAppStore((s) => s.settings?.expandMessageDetails ?? false)
+  const [override, setOverride] = useState<boolean>()
+  const expanded = override ?? defaultExpanded
+  return { expanded, toggle: () => setOverride(!expanded) }
+}
+
 const FlatReasoningBlock: React.FC<{
   text: string
   active?: boolean
   locale: Locale
   onContextMenu: (e: React.MouseEvent) => void
 }> = ({ text, active, locale, onContextMenu }) => {
-  const [expanded, setExpanded] = useState(Boolean(active))
+  const { expanded, toggle } = useMessageDetail()
 
   return (
     <div className="py-0.5">
       <button
         type="button"
         aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
+        onClick={toggle}
         className="app-no-drag ag-toolbar-action select-none"
       >
         {expanded ? (
@@ -94,7 +103,7 @@ const ToolCallInspectorRow: React.FC<{
   onOpenImageLightbox: (path: string) => void
 }> = ({ tc, locale, onOpenImageLightbox }) => {
   const previews = tc.previewImages || []
-  const [expanded, setExpanded] = useState(previews.length > 0)
+  const { expanded, toggle } = useMessageDetail()
   const toolLabel = tc.name.startsWith('mcp__')
     ? `MCP · ${tc.name.split('__').slice(2).join('__') || tc.name}`
     : t(locale, `tool_${tc.name}` as TranslationKey)
@@ -116,15 +125,12 @@ const ToolCallInspectorRow: React.FC<{
       <button
         type="button"
         aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
+        onClick={toggle}
         className="app-no-drag ag-menu-item"
       >
         <Chevron className="size-3.5 shrink-0" aria-hidden />
         <status.icon className={`size-3.5 shrink-0 ${status.style}`} aria-hidden />
         <span className="min-w-0 font-medium text-ag-text">{toolLabel}</span>
-        {tc.argsSummary && !expanded && (
-          <span className="hidden min-w-0 flex-1 truncate text-ag-muted sm:block">{tc.argsSummary}</span>
-        )}
         <span className="ml-auto flex shrink-0 items-center gap-2">
           {previews.length > 0 && (
             <span className="inline-flex items-center gap-1">
@@ -191,6 +197,7 @@ const AskQuestionCard: React.FC<{
   locale: Locale
 }> = ({ ask, locale }) => {
   const answerAskQuestion = useAppStore((s) => s.answerAskQuestion)
+  const defaultExpanded = useAppStore((s) => s.settings?.expandMessageDetails ?? false)
   const [selected, setSelected] = useState<number | 'custom'>(ask.options.length ? 0 : 'custom')
   const [customText, setCustomText] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -212,7 +219,7 @@ const AskQuestionCard: React.FC<{
   )
   if (ask.status !== 'pending') {
     return (
-      <details className="min-w-0 text-sm text-ag-secondary [overflow-wrap:anywhere]">
+      <details open={defaultExpanded} className="min-w-0 text-sm text-ag-secondary [overflow-wrap:anywhere]">
         <summary className="cursor-pointer rounded-xl p-2 hover:bg-ag-hover">
           {ask.status === 'skipped' ? t(locale, 'askCardSkipped') : (
             <>
@@ -310,14 +317,14 @@ const CompactionCheckpointCard: React.FC<{
   item: TimelineItem
   locale: Locale
 }> = ({ item, locale }) => {
-  const [expanded, setExpanded] = useState(false)
+  const { expanded, toggle } = useMessageDetail()
   const meta = item.compactionSummary!
   return (
     <div className="min-w-0 border-y border-ag-border [overflow-wrap:anywhere]">
       <button
         type="button"
         aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
+        onClick={toggle}
         className="app-no-drag ag-menu-item flex-wrap justify-between"
       >
         <span className="flex items-center gap-2 min-w-0">
@@ -396,6 +403,11 @@ const InlineGeneratedImages: React.FC<{
                     className="w-full max-h-[300px] object-contain"
                   />
                 </button>
+                {img.receipt && (
+                  <span className="text-xs text-ag-secondary break-words select-text">
+                    {imageReceiptLabel(img, zh)} · {img.receipt.event}
+                  </span>
+                )}
                 <ChatImageActions source={source} locale={locale} />
               </div>
             )
@@ -628,7 +640,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   return (
     <div className="ag-reply w-full min-w-0 space-y-2 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ag-muted">
-        <VendorIcon modelId={item.model || ''} className="w-3.5 h-3.5" />
+        <VendorIcon modelId={item.model || ''} relay={item.relayVendor} />
         <span className="text-ag-secondary font-medium">{item.model || 'Aritsia'}</span>
 
         {item.usage?.tokensPerSecond ? (
@@ -639,8 +651,16 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         ) : null}
 
         {item.usage?.totalTokens ? (
-          <span className="text-[11px] text-ag-muted">
-            · {item.usage.totalTokens.toLocaleString()} tok
+          <span
+            className="text-[11px] text-ag-muted"
+            title={[
+              locale === 'zh_CN' ? '本轮累计' : 'Turn total',
+              (locale === 'zh_CN' ? '输入 ' : 'Input ') + item.usage.inputTokens.toLocaleString(),
+              (locale === 'zh_CN' ? '输出 ' : 'Output ') + item.usage.outputTokens.toLocaleString(),
+              item.usage.estimated && (locale === 'zh_CN' ? '包含本地估算' : 'Includes local estimates')
+            ].filter(Boolean).join(' · ')}
+          >
+            · {item.usage.estimated && '≈'}{item.usage.totalTokens.toLocaleString()} tok
           </span>
         ) : null}
       </div>
@@ -697,9 +717,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             className="max-h-[300px] object-contain"
           />
           <span className="absolute bottom-2 right-2 px-2.5 py-0.5 rounded-full bg-black/60 text-white text-[11px] backdrop-blur-sm">
-            {locale === 'zh_CN'
-              ? `中间预览 #${item.partialImageIndex || 1}`
-              : `Partial #${item.partialImageIndex || 1}`}
+            {item.partialImageStage === 'final'
+              ? (locale === 'zh_CN' ? '已收到成图' : 'Image received')
+              : (locale === 'zh_CN' ? '中间预览' : 'Preview')} #{item.partialImageIndex || 1}
           </span>
         </div>
       )}

@@ -119,6 +119,8 @@ class NativeHttpClient {
         val multipartObj = params.optJSONObject("multipart")
         val bodyStr = params.optString("body", "")
         val textProtocol = params.optString("textProtocol", "")
+        val imageProtocol = params.optString("imageProtocol", "")
+        val imageCount = params.optInt("imageCount", 1).coerceIn(1, 10)
 
         val builder = Request.Builder().url(url)
         var contentTypeHeader = "application/json; charset=utf-8"
@@ -177,6 +179,7 @@ class NativeHttpClient {
                 BufferedReader(InputStreamReader(body.byteStream(), StandardCharsets.UTF_8)).use { reader ->
                     var currentEvent: String? = null
                     var chatFinished = false
+                    var completedImages = 0
                     val dataLines = mutableListOf<String>()
 
                     fun flushEvent(): Boolean {
@@ -189,8 +192,27 @@ class NativeHttpClient {
                         dataLines.clear()
                         currentEvent = null
                         onEvent(eventName, joined)
-                        if (textProtocol.isBlank()) return false
                         if (joined.trim() == "[DONE]") return true
+                        if (imageProtocol.isNotBlank()) {
+                            val frame by lazy { runCatching { JSONObject(joined) }.getOrNull() }
+                            val kind = eventName?.takeIf { it.contains('.') } ?: frame?.optString("type")
+                            if (kind in RESPONSE_TERMINAL_EVENTS || kind == "image_generation.error") return true
+                            return when (imageProtocol) {
+                                "images" -> {
+                                    if (kind == "image_generation.completed" || kind == "image_edit.completed") {
+                                        completedImages += frame?.optJSONArray("data")?.length() ?: 1
+                                    }
+                                    completedImages >= imageCount
+                                }
+                                "ark" -> kind == "image_generation.completed"
+                                "bailian" -> frame?.optJSONObject("output")?.optJSONArray("choices")
+                                    ?.optJSONObject(0)?.optString("finish_reason") == "stop"
+                                "gemini" -> frame?.optJSONArray("candidates")?.optJSONObject(0)
+                                    ?.optString("finishReason").orEmpty().isNotBlank()
+                                else -> false
+                            }
+                        }
+                        if (textProtocol.isBlank()) return false
                         if (textProtocol == "responses") {
                             val kind = eventName?.takeIf { it.startsWith("response.") || it == "error" }
                                 ?: runCatching { JSONObject(joined).optString("type") }.getOrDefault("")

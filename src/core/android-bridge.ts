@@ -48,7 +48,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
   })
 
   return {
-    ...createHost(getEnv, audit),
+    ...createHost(),
     settings: store.settings,
     security: createSecurity(getEnv, audit, store),
     workspace,

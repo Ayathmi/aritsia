@@ -6,7 +6,8 @@ import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
 import { MenuCombo, MenuSelect } from '../ui/MenuSelect'
-import { PROVIDER_PRESETS, providerOptions } from './provider-data'
+import { PROVIDER_PRESETS } from './provider-data'
+import { providerOptions } from './provider-options'
 import type { ProviderDraft, SaveSettings } from './useProviderDraft'
 import { ProviderModels } from './ProviderModels'
 
@@ -158,6 +159,22 @@ export function ProviderPanel({ locale, editor, saveDraft, saving }: ProviderPan
                       updateSelectedProvider((p) => ({ ...p, imageApiType: value as ImageApiType }))
                     }
                     options={protocolOptions(locale, 'image', true)}
+                  />
+                )}
+                {selectedProvider.enableImageModels !== false &&
+                  ['images', 'responses', 'gemini', 'volcengine'].includes(selectedProvider.imageApiType) && (
+                  <MenuSelect
+                    label={locale === 'zh_CN' ? '图像返回方式' : 'Image response mode'}
+                    width={320}
+                    value={selectedProvider.imageDelivery || 'auto'}
+                    onChange={(value) => updateSelectedProvider((p) => ({
+                      ...p, imageDelivery: value === 'stream' || value === 'json' ? value : 'auto'
+                    }))}
+                    options={[
+                      { value: 'auto', label: locale === 'zh_CN' ? '自动' : 'Automatic' },
+                      { value: 'stream', label: locale === 'zh_CN' ? '流式（SSE）' : 'Streaming (SSE)' },
+                      { value: 'json', label: locale === 'zh_CN' ? '非流式（JSON）' : 'Buffered (JSON)' }
+                    ]}
                   />
                 )}
               </div>

@@ -276,7 +276,7 @@ describe.each(hosts)('%s native Gemini turns', (host) => {
     ])
     expect(result).toMatchObject({
       text: 'Done!', reasoning: 'Plan.', responseId: 'final-turn',
-      usage: { inputTokens: 200, outputTokens: 85, reasoningTokens: 25 }
+      usage: { inputTokens: 300, outputTokens: 85, reasoningTokens: 25, contextTokens: 210, totalTokens: 385 }
     })
   })
 
@@ -324,7 +324,7 @@ describe.each(combinations)('$host $protocol text continuation', ({ host, protoc
     })
     const result = await system.run()
     expect(result.text).toBe('Final answer.')
-    expect(result.usage).toMatchObject({ inputTokens: 250, outputTokens: 380 })
+    expect(result.usage).toMatchObject({ inputTokens: 2650, outputTokens: 380, contextTokens: 270, totalTokens: 3030 })
     expect(system.executeTool).toHaveBeenCalledTimes(totalCalls)
   })
 

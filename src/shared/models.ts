@@ -1,4 +1,4 @@
-import type { ImageApiType, ModelProfile, ReasoningEffortLevel, TextApiType } from './types'
+import type { ImageApiType, ModelCatalog, ModelProfile, ProviderModelEntry, ReasoningEffortLevel, TextApiType } from './types'
 
 /**
  * Multi-provider image model recognition & filtering:
@@ -7,9 +7,16 @@ import type { ImageApiType, ModelProfile, ReasoningEffortLevel, TextApiType } fr
  */
 const IMAGE_MODEL_KEYWORDS = [
   'image',
+  'dall-e',
+  'ideogram',
+  'recraft-',
+  'midjourney',
+  'firefly-',
+  'cogview',
   'nano-banana',
   'imagen',
   'seedream',
+  'seededit',
   'seedance',
   'wanx',
   'wan2.',
@@ -36,7 +43,6 @@ const EXCLUDED_NON_CHAT_PATTERNS = [
   'transcribe',
   'realtime',
   'audio-preview',
-  'dall-e',
   'sora',
   'omni-moderation',
   'codex-mini'
@@ -61,6 +67,16 @@ export function filterTextModels(allModelIds: string[]): string[] {
     .sort((a, b) => a.localeCompare(b))
 }
 
+export function catalogEntries(catalog: ModelCatalog): ProviderModelEntry[] {
+  const text = new Set(catalog.textModels)
+  const image = new Set(catalog.imageModels)
+  return Array.from(new Set(catalog.all)).sort((a, b) => a.localeCompare(b)).map((id) => ({
+    id,
+    enabled: true,
+    kind: image.has(id) ? (text.has(id) ? 'both' : 'image') : 'text'
+  }))
+}
+
 export function isReasoningModel(modelId: string): boolean {
   const lower = (modelId || '').toLowerCase()
   return (
@@ -78,59 +94,7 @@ export function isReasoningModel(modelId: string): boolean {
   )
 }
 
-export type ModelVendor =
-  | 'deepseek'
-  | 'glm'
-  | 'kimi'
-  | 'minimax'
-  | 'qwen'
-  | 'chatgpt'
-  | 'anthropic'
-  | 'gemini'
-  | 'step'
-  | 'doubao'
-  | 'bailian'
-  | 'unknown'
-
-/**
- * Automatic model vendor recognition via case-insensitive substring matching.
- */
-export function detectModelVendor(modelId: string): ModelVendor {
-  const lower = (modelId || '').toLowerCase()
-  if (lower.includes('deepseek')) return 'deepseek'
-  if (lower.includes('glm')) return 'glm'
-  if (lower.includes('kimi') || lower.includes('moonshot')) return 'kimi'
-  if (lower.includes('minimax') || lower.includes('abab')) return 'minimax'
-  if (lower.includes('qwen') || lower.includes('qwq') || lower.includes('qvq')) return 'qwen'
-  if (lower.includes('gpt') || /(?:^|\/)o[134](?:$|[-.])/.test(lower)) return 'chatgpt'
-  if (lower.includes('claude')) return 'anthropic'
-  if (lower.includes('gemini') || lower.includes('nano-banana') || lower.includes('imagen')) {
-    return 'gemini'
-  }
-  if (lower.includes('step')) return 'step'
-  if (lower.includes('doubao') || lower.includes('seedream') || lower.includes('seedance')) {
-    return 'doubao'
-  }
-  if (lower.includes('wan') || lower.includes('happyhorse') || lower.includes('bailian')) {
-    return 'bailian'
-  }
-  return 'unknown'
-}
-
-/** Public LobeHub static dark PNG icon slug mapping per vendor */
-export const VENDOR_LOGO_SLUGS: Record<Exclude<ModelVendor, 'unknown'>, string> = {
-  chatgpt: 'openai',
-  anthropic: 'claude-color',
-  gemini: 'gemini-color',
-  deepseek: 'deepseek-color',
-  glm: 'zhipu-color',
-  kimi: 'kimi-color',
-  minimax: 'minimax-color',
-  qwen: 'qwen-color',
-  step: 'stepfun-color',
-  doubao: 'doubao-color',
-  bailian: 'bailian-color'
-}
+export { detectModelVendor, type ModelVendor } from './model-vendors'
 
 export const DEFAULT_REASONING_LEVELS: ReasoningEffortLevel[] = [
   { id: 'low', label: 'Low', apiValue: 'low' },
@@ -385,24 +349,26 @@ export function resolveModelProfile(
 /**
  * Best-effort auto-population of ModelProfiles when models are detected/added.
  * - Never overwrites an already-configured model profile.
- * - Only writes `contextLength` when the model is recognized in our 2024+ vendor database.
+ * - Use advertised context windows where available, then the local family database.
  * - Leaves unrecognized models untouched (blank).
  */
 export function autoPopulateModelProfiles(
   modelIds: string[],
-  existingProfiles: Record<string, ModelProfile> = {}
+  existingProfiles: Record<string, ModelProfile> = {},
+  contextLengths?: Record<string, number>
 ): Record<string, ModelProfile> {
   let mutated = false
   const next: Record<string, ModelProfile> = { ...existingProfiles }
 
   for (const rawId of modelIds) {
     const id = (rawId || '').trim()
-    if (!id || isImageModelId(id)) continue
+    const reported = typeof contextLengths?.[id] === 'number' ? contextLengths[id] : undefined
+    if (!id || (!reported && isImageModelId(id))) continue
     const existing = next[id]
     if (existing && typeof existing.contextLength === 'number' && existing.contextLength > 0) {
       continue
     }
-    const detectedCtx = lookupKnownTextModelContextLength(id)
+    const detectedCtx = reported ?? lookupKnownTextModelContextLength(id)
     if (detectedCtx !== undefined) {
       next[id] = existing
         ? { ...existing, contextLength: detectedCtx }

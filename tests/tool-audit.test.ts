@@ -134,7 +134,7 @@ it('records malformed and over-budget calls rejected by the text protocol withou
     .mockResolvedValueOnce(JSON.stringify({ choices: [{ message: { content: 'Finished.' }, finish_reason: 'stop' }] }))
   await runTextTurn({
     ...ctx, protocol: 'chat_completions', model: 'test', request, emit: vi.fn(),
-    initialInput: [], tools: [], requestFields: {}, fallbackInputTokens: 0, maxToolCalls: 1, executeTool,
+    initialInput: [], tools: [], requestFields: {}, maxToolCalls: 1, executeTool,
     onToolRejected: rejectedToolAudit(ctx, (entry) => events.push(entry))
   })
   expect(executeTool).not.toHaveBeenCalled()

@@ -1,8 +1,11 @@
+import { InlineImages } from './inline-images'
 import type { NetworkTrace } from './network-trace'
 import { redactSensitiveText } from '@shared/security'
 import type { GeneratedImageItem, ModelProfile, TextApiType, TextStreamEvent, TokenUsageInfo, TraceEvent } from '@shared/types'
 import { geminiChunk, geminiEndpoint, prepareGeminiTurn } from './gemini'
-import { computeStepUsageMetrics, HttpRequestError, isAbortError, retryEvent, withAutoRetry } from './pure-engine'
+import { loadTokenCounter } from './tokenizer'
+import { computeStepUsageMetrics, estimateRequestTokens, type RoundUsage } from './token-usage'
+import { HttpRequestError, isAbortError, retryEvent, withAutoRetry } from './pure-engine'
 import type { ToolRejectionHandler } from './tool-audit'
 
 type Data = Record<string, unknown>
@@ -34,13 +37,13 @@ function string(input: unknown): string {
   return typeof input === 'string' ? input : ''
 }
 
-function tokenCount(input: unknown): number {
-  const count = Number(input)
-  return Number.isFinite(count) && count > 0 ? count : 0
+function tokenCount(value: unknown): number | undefined {
+  if (typeof value !== 'number' && typeof value !== 'string') return
+  const count = Number(value)
+  return Number.isSafeInteger(count) && count >= 0 ? count : undefined
 }
 
 interface FunctionCall { id: string; name: string; arguments: string; geminiId?: string }
-interface RoundUsage { input: number; output: number; reasoning: number }
 interface RoundOutcome {
   finished: boolean
   visible: boolean
@@ -51,6 +54,8 @@ interface RoundOutcome {
   responseStored: boolean
   output: Data[]
   usage: RoundUsage
+  estimateInput: () => number
+  estimateReasoning: () => number
   finishTrace: (includeUsage: boolean) => void
   consume: (frame: TextSseEvent) => TextFrameDisposition
   consumeJson: (text: string) => void
@@ -68,7 +73,6 @@ export interface TextTurnOptions {
   initialInput: Data[]
   tools: unknown[]
   requestFields: Data
-  fallbackInputTokens: number
   maxToolCalls?: number
   preferPreviousResponseId?: boolean
   signal: AbortSignal
@@ -134,6 +138,7 @@ export function prepareMessageTurn(
 }
 
 export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOutcome> {
+  const count = await loadTokenCounter(options.model)
   const input = [...options.initialInput]
   const responses = options.protocol === 'responses'
   const gemini = options.protocol === 'gemini'
@@ -152,28 +157,25 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
   let text = ''
   let reasoning = ''
   let activeOutputDurationMs = 0
-  let finishedUsage: RoundUsage = { input: 0, output: 0, reasoning: 0 }
+  let finishedUsage: TokenUsageInfo | undefined
 
   const emit = (event: Omit<TextStreamEvent, 'requestId' | 'sessionId' | 'agentId' | 'itemId'>) => {
     options.emit({
       requestId: options.requestId, sessionId: options.sessionId, agentId: options.agentId, itemId: options.itemId, ...event
     })
   }
-  const usage = (current?: RoundUsage) => computeStepUsageMetrics({
-    serverInputTokens: Math.max(finishedUsage.input, current?.input || 0),
-    fallbackInputTokens: options.fallbackInputTokens,
-    serverOutputTokens: finishedUsage.output + (current?.output || 0),
-    serverReasoningTokens: finishedUsage.reasoning + (current?.reasoning || 0),
-    fullReasoningChars: reasoning.length,
-    fullTextChars: text.length,
-    activeOutputDurationMs
-  })
-  const reportUsage = (current?: RoundUsage) => {
-    const result = usage(current)
+  const reportUsage = (round?: RoundOutcome) => {
+    const result = round ? computeStepUsageMetrics(finishedUsage, round.usage, {
+      input: round.estimateInput, reasoning: round.estimateReasoning,
+      visible: () => count(round.assistantText) + round.calls.reduce(
+        (n, call) => n + count(call.name) + count(call.arguments) + 4, 0
+      )
+    }, activeOutputDurationMs) : finishedUsage ?? { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0 }
     emit({ type: 'usage', usage: result, tokensPerSecond: result.tokensPerSecond })
     return result
   }
 
+  let inline: InlineImages
   const newRound = (): RoundOutcome => {
     const responseItems = new Map<number, Data>()
     const pendingCalls = new Map<string, { index: number; item: Data }>()
@@ -182,6 +184,8 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
     let finishReason = ''
     let span: { phase: 'thinking' | 'output'; start: number; cursor: number; detail: string; paragraphLength: number } | undefined
     let round: RoundOutcome
+    let reasoningStart = reasoning.length
+    let reasoningCount = 0
 
     const closeSpan = (includeUsage = true) => {
       if (!span) return
@@ -197,7 +201,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
         detail: current.detail.trim().slice(0, 16_000) || undefined
       })
       if (current.phase === 'thinking') emit({ type: 'reasoning_done' })
-      if (includeUsage) reportUsage(round.usage)
+      if (includeUsage) reportUsage(round)
     }
 
     const addDelta = (phase: 'thinking' | 'output', delta: string) => {
@@ -218,7 +222,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
           activeOutputDurationMs += Math.max(1, now - span.cursor)
           span.cursor = now
           span.paragraphLength = 0
-          reportUsage(round.usage)
+          reportUsage(round)
         }
       } else {
         round.assistantText += delta
@@ -229,19 +233,21 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
 
     const applyUsage = (value: unknown) => {
       const server = asData(value)
-      const counts = asData(responses ? server.output_tokens_details : server.completion_tokens_details)
-      const provided = {
-        input: tokenCount(responses ? server.input_tokens : server.prompt_tokens),
-        output: tokenCount(responses ? server.output_tokens : server.completion_tokens),
-        reasoning: tokenCount(counts.reasoning_tokens)
-      }
+      const counts = asData(server.output_tokens_details ?? server.completion_tokens_details)
+      const input = tokenCount(server.input_tokens ?? server.prompt_tokens) ?? round.usage.input
+      const total = tokenCount(server.total_tokens)
       round.usage = {
-        input: Math.max(round.usage.input, provided.input), output: Math.max(round.usage.output, provided.output),
-        reasoning: Math.max(round.usage.reasoning, provided.reasoning)
+        input,
+        output: tokenCount(server.output_tokens ?? server.completion_tokens)
+          ?? (total != null && input != null && total >= input ? total - input : round.usage.output),
+        reasoning: tokenCount(counts.reasoning_tokens ?? server.reasoning_tokens) ?? round.usage.reasoning
       }
     }
 
     const responseOutput = (nodes: Data[]) => {
+      nodes.forEach((item, i) => {
+        if (inline.final(item, i, 'response.output')) hasProgress = round.visible = true
+      })
       round.output = nodes
       if (round.assistantText) return
       const outputText = nodes.flatMap((item) =>
@@ -285,6 +291,8 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
           pending.item.arguments = string(pending.item.arguments) + string(ev.delta)
         }
         pendingCalls.set(id, pending)
+      } else if (type === 'response.image_generation_call.partial_image' && typeof ev.partial_image_b64 === 'string') {
+        inline.preview(ev.partial_image_b64, Number(ev.partial_image_index || 0) + 1)
       } else if (type === 'response.output_item.done') {
         const item = asData(ev.item)
         const pending = pendingCalls.get(string(item.id || item.call_id))
@@ -293,6 +301,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
           ? { ...pending.item, ...item, arguments: string(item.arguments) || pending.item.arguments }
           : item
         responseItems.set(index, completeItem)
+        if (inline.final(item, index, type)) hasProgress = round.visible = true
         if (item.type === 'reasoning' && span?.phase === 'thinking') closeSpan()
       } else if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') {
         addDelta('thinking', string(ev.delta))
@@ -324,10 +333,17 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       }
       round.responseId = string(chunk.responseId) || round.responseId
       const counts = asData(chunk.usageMetadata)
+      const prompt = tokenCount(counts.promptTokenCount)
       const thoughts = tokenCount(counts.thoughtsTokenCount)
-      round.usage.input = Math.max(round.usage.input, tokenCount(counts.promptTokenCount) + tokenCount(counts.toolUsePromptTokenCount))
-      round.usage.output = Math.max(round.usage.output, tokenCount(counts.candidatesTokenCount) + thoughts)
-      round.usage.reasoning = Math.max(round.usage.reasoning, thoughts)
+      const candidates = tokenCount(counts.candidatesTokenCount)
+      const total = tokenCount(counts.totalTokenCount)
+      if (prompt != null) round.usage.input = prompt + (tokenCount(counts.toolUsePromptTokenCount) ?? 0)
+      if (thoughts != null) round.usage.reasoning = thoughts
+      if (total != null && round.usage.input != null && total >= round.usage.input) {
+        round.usage.output = total - round.usage.input
+      } else if (candidates != null) {
+        round.usage.output = candidates + (round.usage.reasoning ?? 0)
+      }
       for (const part of parts) {
         // Keep the provider's exact part boundaries, including signature-only parts.
         round.output.push(part)
@@ -374,7 +390,13 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
 
     round = {
       finished: false, visible: false, assistantText: '', calls: [], responseStored: true,
-      output: [], usage: { input: 0, output: 0, reasoning: 0 }, finishTrace: closeSpan,
+      output: [], usage: {}, finishTrace: closeSpan,
+      estimateInput: () => 0,
+      estimateReasoning: () => {
+        reasoningCount += count(reasoning.slice(reasoningStart))
+        reasoningStart = reasoning.length
+        return reasoningCount
+      },
       consume: (frame) => {
         if (problem || (responses && round.finished)) return 'stop'
         if (frame.data.trim() === '[DONE]') {
@@ -492,6 +514,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
     for (let index = 0; ; index++) {
       const finalAnswer = callsUsed >= limit || index >= limit
       await withAutoRetry(async (attempt) => {
+        inline = new InlineImages(options, attempt + 1)
         const round = activeRound = newRound()
         let safeFallback = 0
         while (true) {
@@ -518,6 +541,11 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
           if (!useResponsesReasoning) delete body.reasoning
           if (options.tools.length && options.executeTool && !finalAnswer) body.tools = options.tools
           if (priorId) body.previous_response_id = priorId
+          let estimatedInput: number | undefined
+          round.estimateInput = () => estimatedInput ??= estimateRequestTokens(
+            priorId ? { ...body, input: finalInstruction ? [...input, finalInstruction] : input } : body,
+            options.model, count
+          )
           const trace = options.network?.trace
           if (options.network) await trace?.begin({ url: options.network.url, body, attempt: attempt + 1 })
           try {
@@ -533,6 +561,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
             return
           } catch (error) {
             await trace?.finish(error)
+            if (responses) await inline.publish(inlineImages, !round.finished || options.signal.aborted || error instanceof StreamProtocolError)
             if (round.finished && !options.signal.aborted && !isAbortError(error) && isRetryableTransportFailure(error)) {
               round.validate()
               return
@@ -558,27 +587,10 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       })
       const round = activeRound!
       round.finishTrace(false)
-      finishedUsage = {
-        input: Math.max(finishedUsage.input, round.usage.input),
-        output: finishedUsage.output + round.usage.output,
-        reasoning: finishedUsage.reasoning + round.usage.reasoning
-      }
+      finishedUsage = reportUsage(round)
       activeRound = undefined
-      reportUsage()
       responseId = round.responseId || responseId
-      if (options.saveInlineImage) {
-        for (const item of round.output) {
-          if (item.type !== 'image_generation_call' || typeof item.result !== 'string') continue
-          checkAbort(options.signal)
-          hasProgress = true
-          const imagePath = await options.saveInlineImage(item.result)
-          const revisedPrompt = string(item.revised_prompt) || undefined
-          const image = { id: `img_${Date.now()}_${inlineImages.length}_${Math.random().toString(36).slice(2, 8)}`, path: imagePath, revisedPrompt }
-          inlineImages.push(image)
-          options.generatedImages?.set(image.id, image)
-          emit({ type: 'inline_image', imageId: image.id, imagePath, revisedPrompt })
-        }
-      }
+      if (responses) await inline!.publish(inlineImages, false)
       if (!round.calls.length) break
       if (!options.executeTool || finalAnswer) {
         const error = 'The provider requested more tools after the tool calls ended and did not return a final answer.'
@@ -624,9 +636,9 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
     activeRound?.finishTrace(false)
     const failure: TurnFailure = error instanceof Error ? error : new Error(String(error))
     failure.textTurnHasProgress = hasProgress
-    failure.partialUsage = reportUsage(activeRound?.usage)
+    failure.partialUsage = reportUsage(activeRound?.visible || activeRound?.usage.input != null ? activeRound : undefined)
     if (options.network && !(failure instanceof DOMException)) failure.message = options.network.trace.clean(failure.message)
     throw failure
   }
-  return { text, reasoning, responseId, usage: usage(), inlineImages }
+  return { text, reasoning, responseId, usage: finishedUsage!, inlineImages }
 }

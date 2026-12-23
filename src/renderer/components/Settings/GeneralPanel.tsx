@@ -67,6 +67,13 @@ export function GeneralPanel({ draft, defaults, enableOfficeTools }: GeneralPane
 
       <section className="space-y-4">
         <h2>{locale === 'zh_CN' ? '应用行为' : 'App behavior'}</h2>
+        <div className="flex items-center justify-between gap-3 text-sm text-ag-text">
+          <span>{t(locale, 'expandMessageDetails')}</span>
+          <ToggleSwitch
+            ariaLabel={t(locale, 'expandMessageDetails')} checked={fields.expandMessageDetails}
+            onChange={(value) => edit({ expandMessageDetails: value })}
+          />
+        </div>
         {!isAndroid && (
           <div className="flex items-center justify-between gap-3 text-sm text-ag-text">
             <span>{t(locale, 'minimizeToTrayLabel')}</span>

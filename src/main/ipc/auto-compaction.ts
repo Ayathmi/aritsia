@@ -2,7 +2,8 @@ import { modelTrace } from '../../core/network-trace'
 import type { NetworkRecorder } from '@shared/request-audit'
 import type { AppSettings, TextStreamEvent, TimelineItem, TraceEvent } from '@shared/types'
 import { getModelContextLimit } from '@shared/models'
-import { estimateTimelineTokens, getActiveContextSlice, shouldAutoCompact } from '../../core/pure-engine'
+import { estimateNextContext, type PromptOptions } from '../../core/context-tokens'
+import { getActiveContextSlice, shouldAutoCompact } from '../../core/pure-engine'
 import { runContextCompaction } from '../../core/compaction'
 import { insertCompactionCheckpoint } from '@shared/timelineQueue'
 import { resolveEffectiveTextConfig } from '../openai-service'
@@ -15,11 +16,17 @@ export async function compactTextHistory(
   activeAgentId: string,
   emit: (event: TextStreamEvent) => void,
   onTrace: (trace: TraceEvent) => void,
-  audit?: NetworkRecorder
+  audit?: NetworkRecorder,
+  options: PromptOptions = {}
 ): Promise<TimelineItem[]> {
   const { history, model } = payload
   const contextLimit = getModelContextLimit(model, settings.modelProfiles)
-  if (!shouldAutoCompact(estimateTimelineTokens(history), contextLimit, settings)) return history
+  if (settings.autoCompactionEnabled === false || history.length <= (settings.compactionStrategy?.keepRecentTurns ?? 4)) return history
+  const next = await estimateNextContext(history, model, settings, {
+    ...options, controlMode: payload.controlMode, activeGoal: payload.activeGoal,
+    enableAdobeTools: process.platform === 'win32' || process.platform === 'darwin'
+  })
+  if (!shouldAutoCompact(next, contextLimit, settings)) return history
 
   const cmpStart = Date.now()
   const endpoint = resolveEffectiveTextConfig(settings, payload.providerId)

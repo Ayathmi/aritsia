@@ -1,92 +1,61 @@
-import React, { useEffect, useState } from 'react'
 import { Sparkles, Image as ImageIcon } from 'lucide-react'
-import { detectModelVendor, isImageModelId, type ModelVendor } from '@shared/models'
+import type { InputHTMLAttributes } from 'react'
+import { isImageModelId } from '@shared/models'
+import { detectModelVendor, VENDOR_BRANDS, type RelayVendor } from '@shared/model-vendors'
 
-interface VendorIconProps {
+// Ship only the selected SVGs. Rendering a model list never contacts a third-party CDN.
+const icons = import.meta.glob<string>('../../assets/vendor-icons/*.svg', {
+  eager: true, import: 'default'
+})
+// These multicolor marks include black strokes that otherwise disappear on dark panels.
+const mixedInk = new Set(['amazon', 'cerebras', 'kimi', 'longcat', 'luma', 'poe', 'yi'])
+
+export function VendorMark({ vendor, className = 'size-3.5' }: {
+  vendor: keyof typeof VENDOR_BRANDS
+  className?: string
+}) {
+  const [name, slug] = VENDOR_BRANDS[vendor]
+  const tone = mixedInk.has(vendor) ? 'dark:invert dark:hue-rotate-180' : slug.endsWith('-color') ? '' : 'dark:invert'
+  return (
+    <img
+      src={icons[`../../assets/vendor-icons/${slug}.svg`]}
+      title={name}
+      alt={name}
+      className={`${className} shrink-0 object-contain ${tone}`}
+    />
+  )
+}
+
+export function VendorIcon({ modelId, relay, className = 'size-3.5', isImage }: {
   modelId: string
+  relay?: RelayVendor
   className?: string
   isImage?: boolean
-}
+}) {
+  const vendor = detectModelVendor(modelId)
+  const Generic = (isImage ?? isImageModelId(modelId)) ? ImageIcon : Sparkles
+  const modelMark = vendor === 'unknown'
+    ? <Generic className={`${className} shrink-0 text-ag-secondary`} aria-hidden />
+    : <VendorMark vendor={vendor} className={className} />
 
-const resolvedUrlCache = new Map<ModelVendor, string | null>()
-const pendingLoads = new Map<ModelVendor, Promise<string | null>>()
-
-function loadVendorLogoUrl(vendor: ModelVendor): Promise<string | null> {
-  if (vendor === 'unknown') return Promise.resolve(null)
-  if (resolvedUrlCache.has(vendor)) {
-    return Promise.resolve(resolvedUrlCache.get(vendor) ?? null)
-  }
-  const existing = pendingLoads.get(vendor)
-  if (existing) return existing
-
-  const promise = window.aritsia.logo
-    .getVendorUrl(vendor)
-    .then((localPath) => {
-      const url = localPath ? window.aritsia.toFileUrl(localPath) : null
-      resolvedUrlCache.set(vendor, url)
-      pendingLoads.delete(vendor)
-      return url
-    })
-    .catch(() => {
-      resolvedUrlCache.set(vendor, null)
-      pendingLoads.delete(vendor)
-      return null
-    })
-
-  pendingLoads.set(vendor, promise)
-  return promise
-}
-
-/**
- * Displays official vendor logos fetched from public channels (LobeHub static icons) and cached locally.
- * Copyright of all vendor trademarks and logos belongs to their respective model providers; used here strictly for identification.
- */
-export const VendorIcon: React.FC<VendorIconProps> = ({
-  modelId,
-  className = 'w-3.5 h-3.5',
-  isImage
-}) => {
-  const imageMode = isImage ?? isImageModelId(modelId)
-  const vendor: ModelVendor = detectModelVendor(modelId)
-
-  const [logoUrl, setLogoUrl] = useState<string | null>(() =>
-    vendor !== 'unknown' ? resolvedUrlCache.get(vendor) ?? null : null
+  if (!relay || !Object.prototype.hasOwnProperty.call(VENDOR_BRANDS, relay)) return modelMark
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      <VendorMark vendor={relay} className={className} />
+      {modelMark}
+    </span>
   )
-  const [imgFailed, setImgFailed] = useState(false)
+}
 
-  useEffect(() => {
-    setImgFailed(false)
-    if (vendor === 'unknown') {
-      setLogoUrl(null)
-      return
-    }
-    const cached = resolvedUrlCache.get(vendor)
-    if (cached !== undefined) {
-      setLogoUrl(cached)
-      return
-    }
-    let alive = true
-    void loadVendorLogoUrl(vendor).then((url) => {
-      if (alive) setLogoUrl(url)
-    })
-    return () => {
-      alive = false
-    }
-  }, [vendor])
-
-  if (logoUrl && !imgFailed) {
-    return (
-      <img
-        src={logoUrl}
-        alt={vendor}
-        onError={() => setImgFailed(true)}
-        className={`${className} shrink-0 object-contain rounded-[3px]`}
-      />
-    )
-  }
-
-  if (imageMode) {
-    return <ImageIcon className={`${className} text-ag-accent shrink-0`} />
-  }
-  return <Sparkles className={`${className} text-ag-secondary shrink-0`} />
+export function ModelIdInput({ relay, isImage, value, className = '', ...props }: InputHTMLAttributes<HTMLInputElement> & {
+  value: string
+  relay?: RelayVendor
+  isImage?: boolean
+}) {
+  return (
+    <div className={`md-field ag-select ag-combo ${className}`}>
+      {value.trim() && <VendorIcon modelId={value} relay={relay} isImage={isImage} />}
+      <input {...props} value={value} />
+    </div>
+  )
 }

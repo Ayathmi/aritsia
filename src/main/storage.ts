@@ -67,6 +67,7 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
     compactionThresholdPercent: 90,
     minimizeToTray: true,
     enableSystemNotifications: true,
+    expandMessageDetails: false,
     mcpServers: [],
     cachedTextModels: [],
     cachedImageModels: [],

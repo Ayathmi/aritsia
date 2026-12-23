@@ -5,7 +5,8 @@ import { validateEndpointBaseUrl } from '@shared/security'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
-import { VendorIcon } from '../ui/VendorIcon'
+import { ModelIdInput, VendorIcon } from '../ui/VendorIcon'
+import { providerRelay } from '@shared/model-vendors'
 import { MenuSelect } from '../ui/MenuSelect'
 import type { ProviderDraft, SaveSettings } from './useProviderDraft'
 import { ModelProfileFields } from './ModelProfileFields'
@@ -20,6 +21,7 @@ interface ProviderModelsProps {
 
 export function ProviderModels({ locale, selectedProvider, updateSelectedProvider, models, saveDraft }: ProviderModelsProps) {
   const showToast = useAppStore((s) => s.showToast)
+  const relay = providerRelay(selectedProvider)
   const {
     newModelId, setNewModelId, newModelKind, setNewModelKind, expandedModelId, setExpandedModelId,
     checkingHealth, fetching, fetchInfo, handleCheckProviderHealth, handleFetchProviderModels,
@@ -85,7 +87,9 @@ export function ProviderModels({ locale, selectedProvider, updateSelectedProvide
       )}
 
       <div className="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2">
-        <input
+        <ModelIdInput
+          relay={relay}
+          isImage={newModelKind === 'image'}
           type="text"
           aria-label={t(locale, 'providerAddModelPlaceholder')}
           value={newModelId}
@@ -94,7 +98,7 @@ export function ProviderModels({ locale, selectedProvider, updateSelectedProvide
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleManualAddModel()
           }}
           placeholder={t(locale, 'providerAddModelPlaceholder')}
-          className="md-field col-span-2 sm:col-span-1 min-w-0"
+          className="col-span-2 sm:col-span-1 min-w-0"
         />
         <MenuSelect
           compact
@@ -141,7 +145,7 @@ export function ProviderModels({ locale, selectedProvider, updateSelectedProvide
                     title={entry.id}
                     className="ag-settings-disclosure col-span-2 sm:col-span-1"
                   >
-                    <VendorIcon modelId={entry.id} isImage={entry.kind === 'image'} />
+                    <VendorIcon modelId={entry.id} relay={relay} isImage={entry.kind === 'image'} />
                     <span
                       className={`text-sm sm:truncate ${
                         entry.enabled ? 'text-ag-text' : 'text-ag-muted line-through'

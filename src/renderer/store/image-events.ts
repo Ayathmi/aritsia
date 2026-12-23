@@ -12,6 +12,12 @@ export function createImageEventsSlice(set: SetAppState, get: GetAppState): Imag
       if (!session || activeTask?.requestId !== ev.requestId || activeTask.itemId !== ev.itemId) return
 
       if (ev.type === 'partial_image' && ev.imagePath) {
+        if (ev.images?.length) {
+          const checkpoint = { ...session, items: session.items.map((it) =>
+            it.id === ev.itemId ? { ...it, images: ev.images } : it) }
+          set((prev) => ({ sessions: prev.sessions.map((s) => s.id === session.id ? checkpoint : s) }))
+          void window.aritsia.session.save(checkpoint)
+        }
         set((prev) => ({
           activeImageTasks: {
             ...prev.activeImageTasks,
@@ -19,6 +25,7 @@ export function createImageEventsSlice(set: SetAppState, get: GetAppState): Imag
               ...activeTask,
               retry: undefined,
               partialImagePath: ev.imagePath,
+              partialImageStage: ev.images?.at(-1)?.receipt?.stage,
               partialImageIndex: ev.partialIndex ?? (activeTask.partialImageIndex || 0) + 1
             }
           }
@@ -89,7 +96,9 @@ export function createImageEventsSlice(set: SetAppState, get: GetAppState): Imag
 
       if (ev.type === 'error') {
         const aborted = ev.error === 'ABORTED'
-        const errItem: TimelineItem | null = aborted
+        const placeholder = session.items.find((it) => it.id === ev.itemId)
+        const images = ev.images?.length ? ev.images : placeholder?.images
+        const errItem: TimelineItem | null = aborted && !images?.length
           ? null
           : {
               id: ev.itemId,
@@ -101,7 +110,10 @@ export function createImageEventsSlice(set: SetAppState, get: GetAppState): Imag
               imageParams: activeTask?.params,
               originPromptItemId: activeTask?.originPromptItemId,
               sourcePsdPath: activeTask?.sourcePsdPath || session.primaryPsdPath,
-              error: ev.error
+              attachments: activeTask.params.attachments,
+              images,
+              interrupted: aborted,
+              error: aborted ? undefined : ev.error
             }
 
         const withoutPlaceholder = session.items.filter((it) => it.id !== ev.itemId)

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Layers, FolderArchive, Plus, Play, Square, CheckCircle2, Loader2, ExternalLink, Trash2 } from 'lucide-react'
-import type { AttachmentItem, GeminiLayerMode, RetryProgress } from '@shared/types'
+import type { AttachmentItem, GeminiLayerMode, RetryProgress, TimelineItem } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { t } from '@shared/i18n'
@@ -138,6 +138,10 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
         })
 
         try {
+          const params = {
+            model: imageModel, prompt, size: imageSize, quality: imageQuality,
+            background: imageBackground, geminiLayerMode, n: 1, attachments: [current.attachment]
+          }
           const res = await window.aritsia.openai.generateImage({
             requestId,
             workspaceId,
@@ -145,21 +149,29 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
             itemId: `batch_item_${current.id}`,
             providerId: imageProviderId,
             purpose: 'batch',
-            params: {
-              model: imageModel,
-              prompt,
-              size: imageSize,
-              quality: imageQuality,
-              background: imageBackground,
-              geminiLayerMode,
-              n: 1,
-              attachments: [current.attachment]
-            }
+            params
           })
-          if (res.ok && res.images?.[0]?.path) {
-            const outputPaths = res.images.flatMap((image) =>
-              image.layeredSvgPath ? [image.path, image.layeredSvgPath] : [image.path])
-            updateItem({ status: 'done', outputPaths })
+          if (res.images?.length) {
+            const outputPaths = res.images.filter((img) => !res.ok || img.receipt?.stage !== 'preview')
+              .flatMap((image) => image.layeredSvgPath ? [image.path, image.layeredSvgPath] : [image.path])
+            updateItem({ outputPaths })
+            if (!res.ok || res.images.some((img) => img.receipt?.outcome)) {
+              const session = useAppStore.getState().sessions.find((s) => s.id === sessionId)
+              if (session) {
+                const recovered: TimelineItem = {
+                  id: 'batch_result_' + requestId, role: 'image_result', mode: 'image', model: imageModel,
+                  content: prompt, imageParams: params, attachments: params.attachments, createdAt: Date.now(),
+                  images: res.images, interrupted: res.error === 'ABORTED',
+                  error: res.error === 'ABORTED' ? undefined : res.error
+                }
+                const next = { ...session, started: true, items: [...session.items, recovered] }
+                useAppStore.setState((st) => ({ sessions: st.sessions.map((s) => s.id === sessionId ? next : s) }))
+                void window.aritsia.session.save(next)
+              }
+            }
+          }
+          if (res.ok && res.images?.length) {
+            updateItem({ status: 'done' })
           } else if (res.error === 'ABORTED' || run.cancelled) {
             run.cancelled = true
             updateItem({ status: 'pending' })

@@ -1,6 +1,6 @@
+import { imageReceiptLabel } from './image-receipt'
 import React, { useId, useState } from 'react'
 import {
-  Sparkles,
   RotateCcw,
   MessageSquareText,
   Layers,
@@ -21,6 +21,7 @@ import type { GeneratedImageItem, TimelineItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { ChatImageActions } from './ChatImageActions'
+import { VendorIcon } from '../ui/VendorIcon'
 import { comparisonSourcePath, ImageComparison } from './ImageComparison'
 
 interface GeneratedImageCardProps {
@@ -51,7 +52,7 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
 
   const detailsId = useId()
   const [expanded, setExpanded] = useState(true)
-  const [selectedIdx, setSelectedIdx] = useState(0)
+  const [selectedIdx, setSelectedIdx] = useState(() => Math.max(0, item.images?.findIndex((img) => img.receipt?.stage === 'final') ?? 0))
   const [compareMode, setCompareMode] = useState(false)
   const [sliderPos, setSliderPos] = useState(50)
   const [savingFormat, setSavingFormat] = useState<'png' | 'svg' | null>(null)
@@ -59,9 +60,13 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
 
   const images = item.images || []
   const activeImage = images[selectedIdx] || images[0]
+  const displayModel = activeImage?.receipt?.model || item.model
+  const relay = activeImage?.receipt ? activeImage.receipt.relayVendor : item.relayVendor
   const sourceRefPath = comparisonSourcePath(item)
   const isZh = locale === 'zh_CN'
-  const interrupted = item.interrupted && !activeImage
+  const interrupted = item.interrupted
+  const receipt = activeImage?.receipt
+  const receiptLabel = (image: GeneratedImageItem) => imageReceiptLabel(image, isZh)
   const busy = (item.isStreaming && !interrupted && !item.error) || savingImage
   const disclosureLabel = expanded
     ? isZh ? '折叠生成结果' : 'Collapse image results'
@@ -120,10 +125,10 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
         className="app-no-drag ag-menu-item"
       >
         <span className="sr-only">{disclosureLabel}</span>
-        <Sparkles className="h-3.5 w-3.5 shrink-0 text-ag-accent" aria-hidden="true" />
+        <VendorIcon modelId={displayModel || ''} relay={relay} isImage />
         <span className="block min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]">
-            <span className="min-w-0 font-medium">{item.model || (isZh ? '图像生成' : 'Image generation')}</span>
+            <span className="min-w-0 font-medium">{displayModel || (isZh ? '图像生成' : 'Image generation')}</span>
             {item.iterationRound ? (
               <span className="font-medium text-ag-warn">
                 {t(locale, 'goalRoundLabel', { round: item.iterationRound })}
@@ -137,7 +142,7 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
             {interrupted ? (
               <span className="text-ag-warn">{isZh ? '已中断' : 'Interrupted'}</span>
             ) : item.error ? (
-              <span className="text-ag-danger">{isZh ? '生成失败' : 'Generation failed'}</span>
+              <span className="text-ag-danger">{activeImage ? (isZh ? '部分结果已保留' : 'Results retained') : (isZh ? '生成失败' : 'Generation failed')}</span>
             ) : busy ? (
               <span className="text-ag-secondary">
                 {savingImage ? (isZh ? '正在保存…' : 'Saving…') : (isZh ? '正在生成…' : 'Generating…')}
@@ -170,8 +175,15 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span className="min-w-0 whitespace-pre-wrap select-text">{item.error}</span>
           </div>
-        ) : activeImage ? (
+        ) : null}
+        {activeImage ? (
           <div className="space-y-3">
+            {receipt && (
+              <div className="flex flex-wrap items-center gap-x-2 text-xs text-ag-secondary select-text">
+                <span className={receipt.stage === 'preview' ? 'text-ag-warn' : undefined}>{receiptLabel(activeImage)}</span>
+                <span className="break-all text-ag-muted" title={receipt.requestId}>{receipt.event}</span>
+              </div>
+            )}
             {compareMode && sourceRefPath ? (
               <ImageComparison
                 before={{ path: sourceRefPath, label: isZh ? '原图' : 'Source' }}
@@ -214,7 +226,7 @@ export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
                   <button
                     key={img.id}
                     type="button"
-                    title={img.geminiLayer ? layerLabel(img.geminiLayer) : undefined}
+                    title={[img.geminiLayer && layerLabel(img.geminiLayer), receiptLabel(img)].filter(Boolean).join(' · ')}
                     aria-pressed={idx === selectedIdx}
                     onClick={() => setSelectedIdx(idx)}
                     className={`w-16 h-16 rounded-lg bg-checkerboard overflow-hidden border-2 shrink-0 transition ${

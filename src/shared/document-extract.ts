@@ -20,17 +20,6 @@ export interface DocumentSliceResult {
   scannedPdfHint?: boolean
 }
 
-export function estimateTextTokens(text: string): number {
-  if (!text) return 0
-  let cjk = 0
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i)
-    if (code >= 0x4e00 && code <= 0x9fff) cjk++
-  }
-  const nonCjk = text.length - cjk
-  return Math.max(1, Math.ceil(cjk * 1.4 + nonCjk / 3.8))
-}
-
 function colLettersToIndex(letters: string): number {
   let idx = 0
   const up = letters.toUpperCase()
@@ -194,7 +183,8 @@ export function exportDocumentStructured(
  */
 export function buildSelectiveDocumentSlice(
   docInfo: OfficeDocInfo,
-  opts: DocumentSliceOptions
+  opts: DocumentSliceOptions,
+  estimateTextTokens: (text: string) => number
 ): DocumentSliceResult {
   const safeName = docInfo.name || 'document'
   const lo = Math.max(1, Math.min(opts.fromIndex, opts.toIndex))

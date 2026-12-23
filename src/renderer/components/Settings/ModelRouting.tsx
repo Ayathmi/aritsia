@@ -1,17 +1,20 @@
 import { Plus, Trash2, ChevronDown, ChevronUp } from 'lucide-react'
 import type { Locale, ProviderConfig } from '@shared/types'
 import { t } from '@shared/i18n'
-import { VendorIcon } from '../ui/VendorIcon'
+import { ModelIdInput, VendorIcon } from '../ui/VendorIcon'
+import { providerRelay } from '@shared/model-vendors'
 import { MenuCombo, MenuSelect } from '../ui/MenuSelect'
 import type { GeneralDraft } from './useGeneralDraft'
 import type { ProviderDraft } from './useProviderDraft'
-import { enabledModelIds, providerOptions, type ModelKind } from './provider-data'
+import { enabledModelIds, type ModelKind } from './provider-data'
+import { providerOptions } from './provider-options'
 
-function modelOptions(ids: string[], kind: ModelKind) {
+function modelOptions(ids: string[], kind: ModelKind, provider?: ProviderConfig | null) {
+  const relay = providerRelay(provider)
   return ids.map((id) => ({
     value: id,
     label: id,
-    icon: <VendorIcon modelId={id} isImage={kind === 'image'} />
+    icon: <VendorIcon modelId={id} relay={relay} isImage={kind === 'image'} />
   }))
 }
 
@@ -58,17 +61,18 @@ function DefaultModelFields({
               label={modelLabel}
               value={model}
               searchable={false}
-              options={modelOptions(ids, kind)}
+              options={modelOptions(ids, kind, provider)}
               onChange={onModelChange}
             />
           ) : (
-            <input
+            <ModelIdInput
+              relay={providerRelay(provider)}
+              isImage={kind === 'image'}
               type="text"
               aria-label={modelLabel}
               value={model}
               onChange={(e) => onModelChange(e.target.value)}
               placeholder={locale === 'zh_CN' ? '输入模型 ID' : 'Enter a model ID'}
-              className="md-field w-full"
             />
           )}
         </div>
@@ -221,7 +225,7 @@ export function FailoverSettings({
                           placeholder={locale === 'zh_CN' ? '选择或输入模型 ID' : 'Select or enter model ID'}
                           value={entry.model ?? ''}
                           searchable={false}
-                          options={modelOptions(enabledModelIds(rowProv, kind), kind)}
+                          options={modelOptions(enabledModelIds(rowProv, kind), kind, rowProv)}
                           onChange={(model) => updateFailoverEntry(kind, idx, { model })}
                         />
                       </div>

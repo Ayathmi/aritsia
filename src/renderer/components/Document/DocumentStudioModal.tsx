@@ -1,3 +1,4 @@
+import { loadTokenCounter, type Counter } from '../../../core/tokenizer'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { init as initPptxPreview } from 'pptx-preview'
 import { renderAsync as renderDocxAsync } from 'docx-preview'
@@ -932,8 +933,15 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
     }
   }
 
+  const model = useAppStore((s) => s.sessions.find((session) => session.id === sessionId)?.selectedTextModel || s.settings?.defaultTextModel || '')
+  const [counter, setCounter] = useState<Counter>()
+  useEffect(() => {
+    let active = true
+    void loadTokenCounter(model).then((count) => { if (active) setCounter(() => count) })
+    return () => { active = false }
+  }, [model])
   const slicePreview = useMemo(() => {
-    if (!docInfo) return null
+    if (!docInfo || !counter) return null
     return buildSelectiveDocumentSlice(docInfo, {
       fromIndex: sliceFrom,
       toIndex: sliceTo,
@@ -941,8 +949,8 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
       cellRange: excelRange,
       includeSpeakerNotes: includePptNotes,
       pdfPagesText: pdfPagesText.length > 0 ? pdfPagesText : undefined
-    })
-  }, [docInfo, sliceFrom, sliceTo, pageIdx, excelRange, includePptNotes, pdfPagesText])
+    }, counter)
+  }, [docInfo, sliceFrom, sliceTo, pageIdx, excelRange, includePptNotes, pdfPagesText, counter])
 
   const handleInjectSelectionToComposer = () => {
     if (!slicePreview) return

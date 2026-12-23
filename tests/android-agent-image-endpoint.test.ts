@@ -29,13 +29,16 @@ interface NativeHttpRequest {
 
 // Stub only native I/O. The text turn must dispatch a real generate_image tool and
 // feed its result into the next text request, even if the image gateway refuses it.
-function createHost(status: number, spawnChild = false, layer_mode?: 'svg' | 'raster') {
+function createHost(status: number, spawnChild = false, layer_mode?: 'svg' | 'raster', timeout = false) {
   const text: NativeHttpRequest[] = []
   const images: NativeHttpRequest[] = []
   const saved: string[] = []
   const taskCounts: number[] = []
   const files = new Map([['/app/config.json', JSON.stringify(config)]])
-  const host: Pick<Window, 'AritsiaNative' | '__aritsiaNativeResolve'> = {
+  if (timeout) files.set('/app/config.json', JSON.stringify({
+    ...config, providers: [config.providers[0], { ...config.providers[1], imageApiType: 'images' }]
+  }))
+  const host: Pick<Window, 'AritsiaNative' | '__aritsiaNativeResolve' | '__aritsiaNativeEvent'> = {
     AritsiaNative: {
       invoke(id, method, json) {
         const params = JSON.parse(json)
@@ -59,6 +62,13 @@ function createHost(status: number, spawnChild = false, layer_mode?: 'svg' | 'ra
             return reply(true)
           case 'python.call': return reply({ ok: true, result: { width: 2, height: 2 } })
           case 'http.streamSse': {
+            if (timeout && params.imageProtocol === 'images') {
+              images.push(params)
+              host.__aritsiaNativeEvent!('http:sse', JSON.stringify({
+                requestId: params.requestId, data: JSON.stringify({ type: 'image_generation.completed', b64_json: 'QUJD' })
+              }))
+              return reply({ status: 0, ok: false, errorText: 'socket timed out' })
+            }
             text.push(params)
             const call = spawnChild && text.length === 1
               ? { id: 'spawn', type: 'function', function: { name: 'spawn_subagent', arguments: JSON.stringify({ task: prompt }) } }
@@ -228,4 +238,32 @@ it.each([200, 403])('closes the foreground task and records a network audit for 
   expect(await bridge.security.listNetworkAudit()).toMatchObject([{
     kind: 'image', providerName: 'Creative', endpointHost: 'creative.tokenfree.dev', status: status === 200 ? 'ok' : 'error'
   }])
+})
+
+it('passes a saved image ID and its delivery event to the next Agent request after a timeout', async () => {
+  const { bridge, text, images, saved } = createHost(200, false, undefined, true)
+  const [workspace] = await bridge.workspace.list()
+  const session = await bridge.session.create({ workspaceId: workspace.id, kind: 'chat' })
+  const received = vi.fn()
+  const detach = bridge.openai.onTextEvent((event) => {
+    if (event.type === 'agent_image_generated') received(event.generatedResult)
+  })
+  const result = await bridge.openai.sendText({
+    requestId: 'img-timeout', sessionId: session.id, workspaceId: workspace.id, itemId: 'reply',
+    providerId: 'chat', model: 'text-model', imageProviderId: 'creative', imageModel: 'gpt-image-1',
+    imageDefaults: { size: 'auto', quality: 'auto', background: 'auto', n: 2 },
+    controlMode: 'auto_generate',
+    history: [{ id: 'user', role: 'user', mode: 'text', createdAt: 1, content: 'Generate two posters' }]
+  })
+  detach()
+  expect(result).toEqual({ ok: true })
+  expect(images).toHaveLength(1)
+  expect(saved).toEqual(['QUJD'])
+  expect(received).toHaveBeenCalledTimes(1)
+  const payload = JSON.parse(JSON.parse(text[1].body).messages.at(-1).content)
+  expect(payload).toMatchObject({
+    ok: false, partial: true, images: [{ image_id: received.mock.calls[0][0].images[0].id,
+      received: { stage: 'final', event: 'image_generation.completed', outcome: 'failed' } }]
+  })
+  expect(JSON.stringify(payload)).not.toContain('/app/')
 })

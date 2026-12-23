@@ -228,7 +228,7 @@ describe('Generated image references shared by desktop and Android Agent tools',
     const outcome = await runTextTurn({
       protocol: 'responses', model: 'test', requestId: 'turn-inline', sessionId: 'session', itemId: 'item',
       initialInput: [], tools: [{ type: 'function', name: 'list_generated_images' }], requestFields: {},
-      fallbackInputTokens: 0, signal: new AbortController().signal, emit, request, saveInlineImage,
+      signal: new AbortController().signal, emit, request, saveInlineImage,
       generatedImages, executeTool: async (_id, tool, args) => executeGeneratedImageTool(tool, JSON.parse(args), context)
     })
 

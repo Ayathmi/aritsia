@@ -53,6 +53,7 @@ it('renders default model choices and resumes at the workflow panel with platfor
   expect(general).toContain('Text vendor')
   expect(general).toContain('Image vendor')
   expect(general).toContain('Workspace Write Mode')
+  expect(general).toContain('aria-checked="false" aria-label="Expand reasoning, tool calls and other details by default"')
 
   state.workflowReturnPending = true
   const desktop = renderToStaticMarkup(<SettingsView />)

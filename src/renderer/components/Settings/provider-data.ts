@@ -1,4 +1,4 @@
-import type { ImageApiType, Locale, ModelProfile, ProviderConfig, ProviderModelEntry, TextApiType } from '@shared/types'
+import type { ImageApiType, ModelProfile, ProviderConfig, ProviderModelEntry, TextApiType } from '@shared/types'
 import {
   autoPopulateModelProfiles,
   OFFICIAL_BAILIAN_BASE_URL,
@@ -40,6 +40,13 @@ export const PROVIDER_PRESETS: Array<{
       { id: 'gemini-3.1-flash-image-preview', enabled: true, kind: 'image' },
       { id: 'gemini-nano-banana-3', enabled: true, kind: 'image' }
     ]
+  },
+  {
+    name: 'OpenRouter',
+    textApiType: 'chat_completions',
+    imageApiType: 'images',
+    useCustomBaseUrl: true,
+    customBaseUrl: 'https://openrouter.ai/api/v1'
   },
   {
     name: 'Doubao',
@@ -102,16 +109,6 @@ export function enabledModelIds(provider: ProviderConfig | null | undefined, kin
     .map((m) => m.id) ?? []
 }
 
-export function providerOptions(providers: ProviderConfig[], locale: Locale, showCounts = false) {
-  return providers.map((p, idx) => {
-    const name = p.name || (locale === 'zh_CN' ? `未命名供应商 ${idx + 1}` : `Provider ${idx + 1}`)
-    return {
-      value: p.id,
-      label: showCounts ? `${name} (${p.models.filter((m) => m.enabled).length}/${p.models.length})` : name
-    }
-  })
-}
-
 export function mergeProviderEdits(saved: ProviderConfig[], edits: ReadonlyMap<string, ProviderConfig | null>) {
   const byId = new Map(saved.map((provider) => [provider.id, provider]))
   edits.forEach((value, id) => {
@@ -168,10 +165,11 @@ export function providerSettings(
 export function detectedProfileEdits(
   ids: string[],
   saved: Record<string, ModelProfile>,
-  edits: Record<string, ModelProfile>
+  edits: Record<string, ModelProfile>,
+  contextLengths?: Record<string, number>
 ) {
   const current = { ...saved, ...edits }
-  const detected = autoPopulateModelProfiles(ids, current)
+  const detected = autoPopulateModelProfiles(ids, current, contextLengths)
   if (current === detected) return edits
   const next = { ...edits }
   for (const id of Object.keys(detected)) {

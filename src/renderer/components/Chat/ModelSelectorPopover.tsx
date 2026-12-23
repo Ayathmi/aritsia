@@ -6,12 +6,14 @@ import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { AnchoredPopover, navigateMenuRows } from '../ui/AnchoredPopover'
 import { VendorIcon } from '../ui/VendorIcon'
+import { providerRelay, type RelayVendor } from '@shared/model-vendors'
 
 interface ModelOptionEntry {
   key: string
   modelId: string
   providerId: string
   providerName: string
+  relay?: RelayVendor
 }
 
 interface ModelSelectorPopoverProps {
@@ -70,12 +72,14 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
 
     for (const p of eligibleProviders) {
       const isCurrent = activeProvider ? p.id === activeProvider.id : false
+      const relay = providerRelay(p)
       const list = p.models
         .filter((m) => m.enabled && matchesMode(m.kind))
         .map((m) => ({
           key: `${p.id}::${m.id}`,
           modelId: m.id,
           providerId: p.id,
+          relay,
           providerName: p.name || p.id
         }))
       if (isCurrent) {
@@ -96,6 +100,7 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
         key: `${activeProvider.id}::${selectedModel}`,
         modelId: selectedModel,
         providerId: activeProvider.id,
+        relay: providerRelay(activeProvider),
         providerName: activeProvider.name || activeProvider.id
       })
     }
@@ -127,7 +132,7 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
           onSelect(entry.modelId, entry.providerId)
         }}
       >
-        <VendorIcon modelId={entry.modelId} isImage={mode === 'image'} className="size-4 shrink-0" />
+        <VendorIcon modelId={entry.modelId} relay={entry.relay} isImage={mode === 'image'} className="size-4" />
         <span className="min-w-0">
           {entry.modelId}
           {showProvider && <span className="ag-menu-detail">{entry.providerName}</span>}
@@ -148,7 +153,7 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
         aria-haspopup="dialog"
         className="ag-select ag-toolbar-action max-w-[min(260px,100%)]"
       >
-        <VendorIcon modelId={selectedModel} isImage={mode === 'image'} className="size-4 shrink-0" />
+        <VendorIcon modelId={selectedModel} relay={providerRelay(activeProvider)} isImage={mode === 'image'} className="size-4" />
         <span className="truncate">{selectedModel || t(locale, 'modelMenuTitle')}</span>
         <MenuIndicator />
       </button>

@@ -75,6 +75,17 @@ it('removes just the interrupted batch request output directory', async () => {
     expect(handlers.get('openai:abort')!(null, 'interrupted')).toBe(true)
     expect(await interrupted).toEqual({ ok: false, error: 'ABORTED' })
     expect(fs.existsSync(interruptedDirectory)).toBe(false)
+    // An abort after a result is saved (while reading dimensions) must not delete that file.
+    let retained = ''
+    vi.mocked(runImageGenerationWithRetry).mockImplementationOnce(async ({ generatedDir }) => {
+      retained = path.join(generatedDir, 'final.png')
+      fs.writeFileSync(retained, 'saved')
+      handlers.get('openai:abort')!(null, 'late-abort')
+      return [{ id: 'saved', path: retained }]
+    })
+    const kept = await generate(null, { ...request, requestId: 'late-abort', itemId: 'three' })
+    expect(kept).toMatchObject({ ok: false, error: 'ABORTED', images: [{ path: retained }] })
+    expect(fs.readFileSync(retained, 'utf8')).toBe('saved')
     expect(fs.readFileSync(completedImage, 'utf8')).toBe('complete')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })

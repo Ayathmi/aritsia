@@ -718,7 +718,7 @@ describe('Bundled offline Python JSON-RPC worker', () => {
         requestId: 'request', sessionId: 'session', itemId: 'reply',
         initialInput: [{ role: 'user', content: 'Create and edit a twelve-paragraph document.' }],
         tools: getChatCompletionsTools('auto_generate', { enableOfficeTools: true }),
-        requestFields: {}, fallbackInputTokens: 0, signal: new AbortController().signal, emit: () => {},
+        requestFields: {}, signal: new AbortController().signal, emit: () => {},
         executeTool: (_, name, args) => executeOfficeAgentTool(name, JSON.parse(args), context),
         request: async (body) => {
           const messages = body.messages as Array<{ role: string; content: string }>

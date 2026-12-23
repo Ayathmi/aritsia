@@ -24,6 +24,24 @@ function makeSession(): Session {
 }
 
 describe('renderer request isolation', () => {
+  it.each(['ABORTED', 'timeout'])('keeps received files on %s even if the terminal event contains no images', (error) => {
+    const save = vi.fn()
+    vi.stubGlobal('window', { aritsia: { session: { save } } })
+    const ids = { requestId: 'image', itemId: 'image-item', sessionId: 'session' }
+    const params: ImageGenerationParams = {
+      model: 'image-model', prompt: 'Image', n: 2, size: 'auto', quality: 'auto', background: 'auto', attachments: []
+    }
+    useAppStore.setState({ sessions: [makeSession()], activeImageTasks: { session: { ...ids, params, startedAt: 0 } } })
+    const { handleImageEvent } = useAppStore.getState()
+    const images = [{ id: 'image', path: 'received.png' }]
+    handleImageEvent({ ...ids, type: 'partial_image', imagePath: 'received.png', images })
+    handleImageEvent({ ...ids, type: 'error', error })
+    const session = useAppStore.getState().sessions[0]
+    expect(session.items.at(-1)).toMatchObject({ images, interrupted: error === 'ABORTED' })
+    expect(useAppStore.getState().activeImageTasks.session).toBeUndefined()
+    expect(save).toHaveBeenLastCalledWith(session)
+  })
+
   it('shows each retry reason on its own request and clears it on progress or completion', () => {
     vi.useFakeTimers()
     vi.stubGlobal('window', { aritsia: { session: { save: vi.fn() } } })

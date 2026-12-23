@@ -1,3 +1,7 @@
+import {
+  ImageDelivery, ImageDecoder, isOpenRouterImageApi, openRouterImageBody, scnetInput,
+  jsonHeaders, imageToolBody, requestImageMode, streamArk, streamImages, type DeliveryMode, type ImageProtocol
+} from '../core/image-delivery'
 import type { NetworkRecorder } from '@shared/request-audit'
 import type { ToolRejectionHandler } from '../core/tool-audit'
 import { modelTrace, NetworkTrace } from '../core/network-trace'
@@ -14,6 +18,7 @@ import type {
   ImageGenerationParams,
   IterationGoal,
   McpToolInfo,
+  ModelCatalog,
   TextStreamEvent,
   TimelineItem,
   TokenUsageInfo,
@@ -30,9 +35,7 @@ import {
   getResponsesApiTools
 } from '@shared/agent-tools'
 import {
-  extractRawImageCandidates,
   parseBase64ImageData,
-  parseImageSseEvent,
   supportsGptImageStreaming
 } from '@shared/image-response'
 import {
@@ -42,7 +45,6 @@ import {
 } from '@shared/security'
 import {
   buildOfficeAttachmentContextText,
-  estimateTimelineTokens,
   HttpRequestError,
   isLocalOnlyAttachment,
   pruneHistoryForPrompt,
@@ -60,6 +62,8 @@ import { prepareMessageTurn, runTextTurn, TextRequestError, type TextFrameDispos
 import { geminiEndpoint, geminiHeaders, geminiImageBody } from '../core/gemini'
 import { collectGeminiImages, GeminiImageResultError } from '../core/gemini-images'
 import { listRemoteModels } from '../core/model-discovery'
+import { generateComfyUi } from '../core/comfyui'
+import { generateSdWebUi, type LocalJson } from '../core/local-images'
 
 function guessMimeType(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase()
@@ -139,10 +143,6 @@ async function* iterateSseEvents(
     if (!reachedEof) void reader.cancel().catch(() => {})
     reader.releaseLock()
   }
-}
-
-export interface FetchModelsResult {
-  all: string[]
 }
 
 export interface ProviderHealthCheckResult {
@@ -290,7 +290,7 @@ export async function fetchOpenAIModels(
   fallbackBaseUrl: string = OFFICIAL_OPENAI_BASE_URL,
   audit?: NetworkRecorder,
   probe?: { expectedModel?: string }
-): Promise<FetchModelsResult> {
+): Promise<ModelCatalog> {
   const trace = new NetworkTrace(audit, {
     kind: probe ? 'probe' : 'models', model: probe?.expectedModel ?? '', providerName: '',
     apiKey: config.apiKey
@@ -300,7 +300,7 @@ export async function fetchOpenAIModels(
 
 async function discoverModels(
   config: ApiEndpointConfig & { imageApiType?: string }, fallbackBaseUrl: string, trace: NetworkTrace
-): Promise<FetchModelsResult> {
+): Promise<ModelCatalog> {
   const baseUrl = normalizeBaseUrl(config.useCustomBaseUrl, config.customBaseUrl, fallbackBaseUrl)
   const urlCheck = validateEndpointBaseUrl(baseUrl)
   if (!urlCheck.ok) {
@@ -315,10 +315,8 @@ async function discoverModels(
       if (res.ok) {
         const json = (await res.json()) as Record<string, any>
         const ckpts: unknown = json?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0]
-        if (Array.isArray(ckpts) && ckpts.length > 0) {
-          return { all: ckpts.map((c) => String(c)) }
-        }
-        return { all: ['comfyui-default-checkpoint'] }
+        const all = Array.isArray(ckpts) && ckpts.length > 0 ? ckpts.map(String) : ['comfyui-default-checkpoint']
+        return { all, imageModels: all, textModels: [] }
       }
     } catch {
       if (config.imageApiType === 'comfyui') {
@@ -337,7 +335,8 @@ async function discoverModels(
           const names = json
             .map((m) => String(m.model_name || m.title || '').trim())
             .filter(Boolean)
-          return { all: names.length > 0 ? names : ['sd-webui-active-model'] }
+          const all = names.length > 0 ? names : ['sd-webui-active-model']
+          return { all, imageModels: all, textModels: [] }
         }
       }
     } catch {
@@ -351,12 +350,11 @@ async function discoverModels(
     throw new Error('API key is empty')
   }
 
-  const ids = await listRemoteModels(baseUrl, key, fallbackBaseUrl, async (url, headers) => {
+  return listRemoteModels(baseUrl, key, fallbackBaseUrl, async (url, headers) => {
     const res = await trace.fetch(url, { method: 'GET', headers })
     if (!res.ok) throw new HttpRequestError(res.status, await parseErrorResponse(res))
     return res.json()
   })
-  return { all: ids }
 }
 
 
@@ -533,7 +531,7 @@ async function executeResponsesTextStream(
           text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]\n${buildGeneratedImageContext(item)}`
         }
       ]
-      const firstImg = item.images[0]
+      const firstImg = item.images.find((img) => img.receipt?.stage === 'final') || item.images[0]
       if (firstImg?.path && fs.existsSync(firstImg.path)) {
         content.push({
           type: 'input_image',
@@ -567,7 +565,6 @@ async function executeResponsesTextStream(
     initialInput: inputMessages,
     requestFields,
     tools,
-    fallbackInputTokens: estimateTimelineTokens(prunedHistory),
     maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
     preferPreviousResponseId: new URL(baseUrl).hostname === 'api.openai.com',
     saveInlineImage: (base64) => saveBase64Image(base64, params.generatedDir, 'resp_img'),
@@ -633,7 +630,7 @@ async function executeMessageStream(
           text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]\n${buildGeneratedImageContext(item)}`
         }
       ]
-      const firstImg = item.images[0]
+      const firstImg = item.images.find((img) => img.receipt?.stage === 'final') || item.images[0]
       if (firstImg?.path && fs.existsSync(firstImg.path)) {
         parts.push({
           type: 'image_url',
@@ -660,7 +657,6 @@ async function executeMessageStream(
     ...request,
     network: { trace, url },
     protocol,
-    fallbackInputTokens: estimateTimelineTokens(prunedHistory),
     maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
     request: (body, _requestId, consume) =>
       fetchTextStream(trace, url, apiKey, params.signal, body, consume, protocol)
@@ -710,11 +706,16 @@ export interface GenerateImagesParams {
   emit: (ev: ImageGenEvent) => void
 }
 
-type TracedImages = GenerateImagesParams & { trace: NetworkTrace }
+type TracedImages = GenerateImagesParams & { trace: NetworkTrace; delivery: ImageDelivery; mode: DeliveryMode }
 
 export async function runImageGenerationWithRetry(
   req: GenerateImagesParams
 ): Promise<GeneratedImageItem[]> {
+  const delivery = new ImageDelivery(req)
+  return delivery.run(() => generateImages(req, delivery))
+}
+
+async function generateImages(req: GenerateImagesParams, delivery: ImageDelivery) {
   const executeSingleProvider = async (
     targetProviderId: string | undefined,
     targetModel: string
@@ -742,9 +743,9 @@ export async function runImageGenerationWithRetry(
     const trace = modelTrace({ ...req, providerId: targetProviderId }, 'image', targetModel, cfg.apiKey, safeParams.attachments)
     const effectiveReq: TracedImages = {
       ...req,
-      trace,
+      trace, delivery, mode: cfg.imageDelivery,
       providerId: targetProviderId,
-      params: safeParams
+      params: isLocalEngine ? { ...req.params, model: targetModel } : safeParams
     }
 
     if (cfg.apiType === 'gemini') {
@@ -772,7 +773,9 @@ export async function runImageGenerationWithRetry(
       }),
       {
         signal: req.signal,
+        shouldRetry: () => !delivery.hasFinal,
         onRetry: (attempt, _delay, error, limit) => {
+          delivery.retry()
           req.emit({
             requestId: req.requestId,
             sessionId: req.sessionId,
@@ -799,7 +802,7 @@ export async function runImageGenerationWithRetry(
     const isAbort =
       primaryErr instanceof Error &&
       (primaryErr.name === 'AbortError' || /abort/i.test(primaryErr.message))
-    if (isAbort || primaryErr instanceof GeminiImageResultError) throw primaryErr
+    if (isAbort || delivery.hasFinal || primaryErr instanceof GeminiImageResultError) throw primaryErr
 
     const candidates: Array<{ providerId?: string; model?: string }> = []
     if (Array.isArray(req.settings.taskRouting?.failoverImageList)) {
@@ -816,10 +819,11 @@ export async function runImageGenerationWithRetry(
       if (cand.providerId === req.providerId && m === req.params.model) continue
       if (req.params.geminiLayerMode && !supportsGeminiLayers(req.settings, m, cand.providerId)) continue
       try {
+        delivery.retry(m, cand.providerId)
         return await executeSingleProvider(cand.providerId, m)
       } catch (e) {
         const subAbort = e instanceof Error && (e.name === 'AbortError' || /abort/i.test(e.message))
-        if (subAbort || e instanceof GeminiImageResultError) throw e
+        if (subAbort || delivery.hasFinal || e instanceof GeminiImageResultError) throw e
         lastErr = e
       }
     }
@@ -827,12 +831,32 @@ export async function runImageGenerationWithRetry(
   }
 }
 
+function desktopDecoder(req: TracedImages, protocol: ImageProtocol, count = 1) {
+  return new ImageDecoder(req.delivery, async (c, stage) => {
+    if (c.b64) return saveBase64Image(c.b64, req.generatedDir, stage === 'preview' ? 'partial' : 'gen', c.mimeType)
+    return req.trace.download(c.url!, () => downloadImageToFile(c.url!, req.generatedDir, req.signal))
+  }, protocol, count)
+}
+
+async function desktopImageResponse(req: TracedImages, protocol: ImageProtocol, res: Response, count = 1) {
+  const decoder = desktopDecoder(req, protocol, count)
+  if (!res.ok) return decoder.httpFailure(res.status, await res.text())
+  if (res.body && res.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+    for await (const frame of iterateSseEvents(res.body, req.signal)) {
+      if (await decoder.event(frame)) break
+    }
+  } else {
+    await decoder.json(await res.json())
+  }
+  return decoder.finish()
+}
+
 async function executeImagesApiGeneration(
   req: TracedImages,
   baseUrl: string,
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
-  const { params, generatedDir, signal } = req
+  const { params, signal } = req
   const validAttachments = (params.attachments || []).filter((att) => {
     if (isLocalOnlyAttachment(att)) return false
     const p =
@@ -842,7 +866,17 @@ async function executeImagesApiGeneration(
     return p && fs.existsSync(p)
   })
 
-  const wantStreaming = supportsGptImageStreaming(params.model)
+  const wantStreaming = streamImages(req.mode, params.model)
+  const gpt = supportsGptImageStreaming(params.model)
+  const legacy = /dall-e-[23]/i.test(params.model)
+  if (isOpenRouterImageApi(baseUrl)) {
+    const refs = collectValidAttachmentDataUris(validAttachments)
+    return requestImageMode(req.mode, wantStreaming, req.delivery, async (stream) =>
+      desktopImageResponse(req, 'images', await req.trace.fetch(baseUrl + '/images/generations', {
+        method: 'POST', headers: jsonHeaders(apiKey),
+        body: openRouterImageBody(params, refs, stream), signal
+      }), params.n))
+  }
 
   const sendRequest = async (withStream: boolean): Promise<Response> => {
     if (validAttachments.length === 0) {
@@ -855,12 +889,11 @@ async function executeImagesApiGeneration(
       if (params.size && params.size !== 'auto') body.size = params.size
       if (params.quality && params.quality !== 'auto') body.quality = params.quality
       if (params.background && params.background !== 'auto') body.background = params.background
-      if (wantStreaming) {
-        body.output_format = 'png'
-        if (withStream) {
-          body.stream = true
-          body.partial_images = 2
-        }
+      if (legacy) body.response_format = 'b64_json'
+      if (gpt) body.output_format = 'png'
+      if (withStream) {
+        body.stream = true
+        if (gpt) body.partial_images = 2
       }
 
       return req.trace.fetch(`${baseUrl}/images/generations`, {
@@ -884,12 +917,11 @@ async function executeImagesApiGeneration(
     if (params.quality && params.quality !== 'auto') form.append('quality', params.quality)
     if (params.background && params.background !== 'auto') form.append('background', params.background)
     if (params.inputFidelity) form.append('input_fidelity', params.inputFidelity)
-    if (wantStreaming) {
-      form.append('output_format', 'png')
-      if (withStream) {
-        form.append('stream', 'true')
-        form.append('partial_images', '2')
-      }
+    if (legacy) form.append('response_format', 'b64_json')
+    if (gpt) form.append('output_format', 'png')
+    if (withStream) {
+      form.append('stream', 'true')
+      if (gpt) form.append('partial_images', '2')
     }
 
     const useArrayField = validAttachments.length > 1
@@ -926,72 +958,8 @@ async function executeImagesApiGeneration(
     })
   }
 
-  let res = await sendRequest(wantStreaming)
-
-  // Graceful fallback when a third-party OpenAI-compatible proxy rejects stream/partial_images with 400/422
-  if (wantStreaming && !res.ok && (res.status === 400 || res.status === 422)) {
-    res = await sendRequest(false)
-  }
-
-  if (!res.ok) {
-    throw new HttpRequestError(res.status, await parseErrorResponse(res))
-  }
-
-  const contentType = (res.headers.get('content-type') || '').toLowerCase()
-  if (contentType.includes('text/event-stream') && res.body) {
-    const out: GeneratedImageItem[] = []
-    for await (const sse of iterateSseEvents(res.body, signal)) {
-      if (sse.data === '[DONE]') break
-      let ev: Record<string, unknown>
-      try {
-        ev = JSON.parse(sse.data)
-      } catch {
-        continue
-      }
-      const parsed = parseImageSseEvent(ev, sse.event)
-      if (parsed.kind === 'error') {
-        throw new Error(parsed.message)
-      }
-      if (parsed.kind === 'partial') {
-        const partialPath = saveBase64Image(parsed.b64, generatedDir, 'partial', parsed.mimeType)
-        req.emit({
-          requestId: req.requestId,
-          sessionId: req.sessionId,
-          itemId: req.itemId,
-          type: 'partial_image',
-          imagePath: partialPath,
-          partialIndex: parsed.partialIndex
-        })
-      } else if (parsed.kind === 'completed') {
-        for (const c of parsed.candidates) {
-          let savedPath: string | null = null
-          if (c.b64) {
-            savedPath = saveBase64Image(c.b64, generatedDir, 'gen', c.mimeType)
-          } else if (c.url) {
-            savedPath = await req.trace.download(c.url, () => downloadImageToFile(c.url!, generatedDir, signal))
-          }
-          if (savedPath) {
-            out.push({
-              id: `img_${Date.now()}_${out.length}_${Math.random().toString(36).slice(2, 6)}`,
-              path: savedPath,
-              revisedPrompt: c.revisedPrompt
-            })
-          }
-        }
-      }
-    }
-    if (out.length === 0) {
-      throw new Error('Image streaming API completed without returning final image data')
-    }
-    return out
-  }
-
-  const json = (await res.json()) as Record<string, unknown>
-  const out = await extractImagesFromGenericResponse(json, generatedDir, signal, req.trace)
-  if (out.length === 0) {
-    throw new Error('Image API response did not include base64 or image url')
-  }
-  return out
+  return requestImageMode(req.mode, wantStreaming, req.delivery, async (stream) =>
+    desktopImageResponse(req, 'images', await sendRequest(stream), params.n))
 }
 
 async function executeResponsesImageGeneration(
@@ -999,7 +967,7 @@ async function executeResponsesImageGeneration(
   baseUrl: string,
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
-  const { params, generatedDir, signal } = req
+  const { params, signal } = req
 
   const content: Array<Record<string, unknown>> = [
     {
@@ -1020,83 +988,12 @@ async function executeResponsesImageGeneration(
     }
   }
 
-  const toolConfig: Record<string, unknown> = {
-    type: 'image_generation',
-    partial_images: 2
-  }
-  if (params.size && params.size !== 'auto') toolConfig.size = params.size
-  if (params.quality && params.quality !== 'auto') toolConfig.quality = params.quality
-  if (params.background && params.background !== 'auto') toolConfig.background = params.background
-
-  // Responses API image tool is orchestrated by a text-capable model (defaultTextModel) or chosen model
-  const orchestratorModel =
-    req.settings.defaultTextModel || params.model
-
-  const body: Record<string, unknown> = {
-    model: orchestratorModel,
-    input: [{ role: 'user', content }],
-    tools: [toolConfig],
-    tool_choice: { type: 'image_generation' },
-    stream: true
-  }
-
-  const res = await req.trace.fetch(`${baseUrl}/responses`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(body),
-    signal
-  })
-
-  if (!res.ok) {
-    throw new HttpRequestError(res.status, await parseErrorResponse(res))
-  }
-  if (!res.body) {
-    throw new Error('Empty Responses API stream body')
-  }
-
-  const results: GeneratedImageItem[] = []
-  for await (const sse of iterateSseEvents(res.body, signal)) {
-    if (sse.data === '[DONE]') break
-    let ev: Record<string, unknown>
-    try {
-      ev = JSON.parse(sse.data)
-    } catch {
-      continue
-    }
-    const parsed = parseImageSseEvent(ev, sse.event)
-    if (parsed.kind === 'partial') {
-      const partialPath = saveBase64Image(parsed.b64, generatedDir, 'partial', parsed.mimeType)
-      req.emit({
-        requestId: req.requestId,
-        sessionId: req.sessionId,
-        itemId: req.itemId,
-        type: 'partial_image',
-        imagePath: partialPath,
-        partialIndex: parsed.partialIndex
-      })
-    } else if (parsed.kind === 'completed') {
-      for (const c of parsed.candidates) {
-        if (c.b64) {
-          const savedPath = saveBase64Image(c.b64, generatedDir, 'gen', c.mimeType)
-          results.push({
-            id: `img_${Date.now()}_${results.length}_${Math.random().toString(36).slice(2, 6)}`,
-            path: savedPath,
-            revisedPrompt: c.revisedPrompt
-          })
-        }
-      }
-    } else if (parsed.kind === 'error') {
-      throw new Error(parsed.message)
-    }
-  }
-
-  if (results.length === 0) {
-    throw new Error('Responses API completed without returning an image_generation_call result')
-  }
-  return results
+  return requestImageMode(req.mode, req.mode !== 'json', req.delivery, async (stream) =>
+    desktopImageResponse(req, 'responses', await req.trace.fetch(baseUrl + '/responses', {
+      method: 'POST', headers: jsonHeaders(apiKey),
+      body: JSON.stringify(imageToolBody(params, req.settings.defaultTextModel || params.model, content, stream)),
+      signal
+    })))
 }
 
 function collectValidAttachmentDataUris(attachments?: AttachmentItem[]): string[] {
@@ -1114,37 +1011,6 @@ function collectValidAttachmentDataUris(attachments?: AttachmentItem[]): string[
   return uris
 }
 
-async function extractImagesFromGenericResponse(
-  json: Record<string, unknown>,
-  generatedDir: string,
-  signal: AbortSignal,
-  trace: NetworkTrace
-): Promise<GeneratedImageItem[]> {
-  const candidates = extractRawImageCandidates(json)
-  const saved: GeneratedImageItem[] = []
-  for (let i = 0; i < candidates.length; i++) {
-    const c = candidates[i]
-    let savedPath: string | null = null
-    if (c.b64) {
-      savedPath = saveBase64Image(c.b64, generatedDir, 'gen', c.mimeType)
-    } else if (c.url) {
-      if (c.url.startsWith('data:')) {
-        savedPath = saveBase64Image(c.url, generatedDir, 'gen', c.mimeType)
-      } else {
-        savedPath = await trace.download(c.url, () => downloadImageToFile(c.url!, generatedDir, signal))
-      }
-    }
-    if (savedPath) {
-      saved.push({
-        id: `img_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-        path: savedPath,
-        revisedPrompt: c.revisedPrompt
-      })
-    }
-  }
-  return saved
-}
-
 /**
  * Google Gemini / Nano Banana Native Image Generation & Editing:
  * POST {baseUrl}/models/{model}:generateContent
@@ -1158,7 +1024,8 @@ async function executeGeminiImageGeneration(
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
   const { params, generatedDir, signal } = req
-  const endpoint = geminiEndpoint(baseUrl, params.model)
+  const stream = req.mode === 'stream'
+  const endpoint = geminiEndpoint(baseUrl, params.model, stream)
   const parts: Array<Record<string, unknown>> = []
 
   for (const att of params.attachments || []) {
@@ -1180,9 +1047,13 @@ async function executeGeminiImageGeneration(
 
   const headers = geminiHeaders(baseUrl, apiKey)
   const body = JSON.stringify(geminiImageBody(params, parts))
-  return collectGeminiImages(req, async () => {
+  return collectGeminiImages(req, async (accept) => {
     const res = await req.trace.fetch(endpoint, { method: 'POST', headers, body, signal })
     if (!res.ok) throw new HttpRequestError(res.status, await parseErrorResponse(res))
+    if (res.body && res.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+      for await (const frame of iterateSseEvents(res.body, signal)) if (await accept(frame)) break
+      return
+    }
     return res.text()
   }, async (fileName, source) => {
     if ('url' in source) return req.trace.download(source.url, () => downloadImageToFile(source.url, generatedDir, signal, fileName))
@@ -1202,7 +1073,7 @@ async function executeVolcengineImageGeneration(
   baseUrl: string,
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
-  const { params, generatedDir, signal } = req
+  const { params, signal } = req
   const targetCount = Math.max(1, Math.min(10, params.n || 1))
   const refUris = collectValidAttachmentDataUris(params.attachments)
   const out: GeneratedImageItem[] = []
@@ -1215,7 +1086,7 @@ async function executeVolcengineImageGeneration(
     const body: Record<string, unknown> = {
       model: params.model,
       prompt: params.prompt,
-      response_format: 'url'
+      response_format: 'b64_json'
     }
     if (params.size && params.size !== 'auto') {
       body.size = params.size
@@ -1226,25 +1097,11 @@ async function executeVolcengineImageGeneration(
       body.image = refUris
     }
 
-    const res = await req.trace.fetch(`${baseUrl}/images/generations`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body),
-      signal
-    })
-
-    if (!res.ok) {
-      throw new HttpRequestError(res.status, await parseErrorResponse(res))
-    }
-
-    const json = (await res.json()) as Record<string, unknown>
-    const batch = await extractImagesFromGenericResponse(json, generatedDir, signal, req.trace)
-    if (batch.length === 0) {
-      throw new Error('Volcengine Ark returned no image data')
-    }
+    const batch = await requestImageMode(req.mode, streamArk(req.mode, params.model), req.delivery, async (stream) =>
+      desktopImageResponse(req, 'ark', await req.trace.fetch(baseUrl + '/images/generations', {
+        method: 'POST', headers: jsonHeaders(apiKey),
+        body: JSON.stringify(stream ? { ...body, stream } : body), signal
+      })))
     out.push(...batch)
     remaining = targetCount - out.length
   }
@@ -1263,7 +1120,7 @@ async function executeBailianImageGeneration(
   baseUrl: string,
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
-  const { params, generatedDir, signal } = req
+  const { params, signal } = req
   const refUris = collectValidAttachmentDataUris(params.attachments)
   const modelLower = (params.model || '').toLowerCase()
   const useMultimodal =
@@ -1315,6 +1172,17 @@ async function executeBailianImageGeneration(
     }
   }
 
+  if (modelLower.includes('wan2.6-image') && refUris.length === 0) {
+    headers['X-DashScope-Sse'] = 'enable'
+    delete parameters.n
+    parameters.enable_interleave = true
+    parameters.stream = true
+    parameters.max_images = Math.max(1, Math.min(4, params.n))
+    return desktopImageResponse(req, 'bailian', await req.trace.fetch(endpoint, {
+      method: 'POST', headers, body: JSON.stringify(body), signal
+    }))
+  }
+
   const res = await req.trace.fetch(endpoint, {
     method: 'POST',
     headers,
@@ -1360,11 +1228,9 @@ async function executeBailianImageGeneration(
     }
   }
 
-  const saved = await extractImagesFromGenericResponse(json, generatedDir, signal, req.trace)
-  if (saved.length === 0) {
-    throw new Error('Alibaba Bailian (DashScope) completed without returning image URLs')
-  }
-  return saved
+  const decoder = desktopDecoder(req, 'bailian')
+  await decoder.json(json)
+  return decoder.finish()
 }
 
 /**
@@ -1378,18 +1244,10 @@ async function executeScnetImageGeneration(
   baseUrl: string,
   apiKey: string
 ): Promise<GeneratedImageItem[]> {
-  const { params, generatedDir, signal } = req
+  const { params, signal } = req
   const refUris = collectValidAttachmentDataUris(params.attachments)
-  const n = Math.max(1, Math.min(4, params.n || 1))
-
-  const input: Record<string, unknown> = { prompt: params.prompt }
-  if (refUris.length === 1) input.image = refUris[0]
-  else if (refUris.length > 1) input.images = refUris
-
-  const parameters: Record<string, unknown> = { n }
-  if (params.size && params.size !== 'auto') {
-    parameters.size = params.size
-  }
+  const { input, parameters } = scnetInput(params, refUris)
+  const { n } = parameters
 
   let res = await req.trace.fetch(`${baseUrl}/images/generations`, {
     method: 'POST',
@@ -1434,217 +1292,32 @@ async function executeScnetImageGeneration(
   }
 
   const json = (await res.json()) as Record<string, unknown>
-  const saved = await extractImagesFromGenericResponse(json, generatedDir, signal, req.trace)
-  if (saved.length === 0) {
-    throw new Error('SCNet image endpoint returned no image URLs or data')
-  }
-  return saved
+  const decoder = desktopDecoder(req, 'scnet')
+  await decoder.json(json)
+  return decoder.finish()
 }
 
-function parseWxH(sizeStr: string | undefined): { width: number; height: number } {
-  const m = /^(\d+)\s*[x*×]\s*(\d+)$/i.exec((sizeStr || '').trim())
-  if (m) {
-    return {
-      width: Math.max(256, Math.min(2048, parseInt(m[1], 10))),
-      height: Math.max(256, Math.min(2048, parseInt(m[2], 10)))
-    }
+function localImageJson(req: TracedImages): LocalJson {
+  return async (url, signal, body) => {
+    const response = await req.trace.fetch(url, body ? {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal
+    } : { signal })
+    if (!response.ok) throw new HttpRequestError(response.status, await parseErrorResponse(response))
+    return response.json()
   }
-  return { width: 1024, height: 1024 }
 }
 
-/**
- * F11: Local ComfyUI Native Image Generation Adapter (100% offline/intranet).
- * Queues a clean Checkpoint -> CLIPTextEncode (+/-) -> KSampler -> VAEDecode -> SaveImage graph
- * against `${baseUrl}/prompt`, polls `/history/{prompt_id}`, and fetches PNGs from `/view`.
- */
-async function executeComfyUiImageGeneration(
-  req: TracedImages,
-  baseUrl: string
-): Promise<GeneratedImageItem[]> {
-  const { params, generatedDir, signal } = req
-  const { width, height } = parseWxH(params.size)
-  const batchSize = Math.max(1, Math.min(4, params.n || 1))
-  const seed =
-    typeof params.seed === 'number' && Number.isFinite(params.seed)
-      ? Math.max(0, Math.floor(params.seed))
-      : Math.floor(Math.random() * 2_147_483_647)
-
-  let ckptName = params.model
-  if (!ckptName || ckptName === 'comfyui-default-checkpoint') {
-    const infoRes = await req.trace.fetch(`${baseUrl}/object_info/CheckpointLoaderSimple`, { signal })
-    if (infoRes.ok) {
-      const infoJson = (await infoRes.json()) as Record<string, any>
-      const list = infoJson?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0]
-      if (Array.isArray(list) && list.length > 0) {
-        ckptName = String(list[0])
-      }
-    }
-  }
-
-  const graph = {
-    '3': {
-      class_type: 'KSampler',
-      inputs: {
-        seed,
-        steps: 24,
-        cfg: 7,
-        sampler_name: 'euler',
-        scheduler: 'normal',
-        denoise: 1,
-        model: ['4', 0],
-        positive: ['6', 0],
-        negative: ['7', 0],
-        latent_image: ['5', 0]
-      }
-    },
-    '4': {
-      class_type: 'CheckpointLoaderSimple',
-      inputs: { ckpt_name: ckptName }
-    },
-    '5': {
-      class_type: 'EmptyLatentImage',
-      inputs: { width, height, batch_size: batchSize }
-    },
-    '6': {
-      class_type: 'CLIPTextEncode',
-      inputs: { text: params.prompt, clip: ['4', 1] }
-    },
-    '7': {
-      class_type: 'CLIPTextEncode',
-      inputs: {
-        text: params.negativePrompt || 'lowres, blurry, watermark, extra fingers, deformed',
-        clip: ['4', 1]
-      }
-    },
-    '8': {
-      class_type: 'VAEDecode',
-      inputs: { samples: ['3', 0], vae: ['4', 2] }
-    },
-    '9': {
-      class_type: 'SaveImage',
-      inputs: { filename_prefix: 'Aritsia', images: ['8', 0] }
-    }
-  }
-
-  const clientId = `aritsia_${Date.now()}`
-  const queueRes = await req.trace.fetch(`${baseUrl}/prompt`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prompt: graph, client_id: clientId }),
-    signal
+function executeComfyUiImageGeneration(req: TracedImages, baseUrl: string) {
+  return generateComfyUi(req, baseUrl, {
+    json: localImageJson(req),
+    download: url => req.trace.download(url, () => downloadImageToFile(url, req.generatedDir, req.signal))
   })
-  if (!queueRes.ok) {
-    throw new Error(`ComfyUI /prompt failed: ${await parseErrorResponse(queueRes)}`)
-  }
-  const queueJson = (await queueRes.json()) as { prompt_id?: string }
-  const promptId = queueJson.prompt_id
-  if (!promptId) {
-    throw new Error('ComfyUI did not return a prompt_id')
-  }
-
-  const deadline = Date.now() + 240_000
-  let outputs: Array<{ filename: string; subfolder?: string; type?: string }> = []
-  while (Date.now() < deadline) {
-    await sleepAbortable(1200, signal)
-    const histRes = await req.trace.fetch(`${baseUrl}/history/${encodeURIComponent(promptId)}`, { signal })
-    if (!histRes.ok) continue
-    const histJson = (await histRes.json()) as Record<string, any>
-    const entry = histJson[promptId]
-    if (entry?.outputs) {
-      for (const nodeOut of Object.values(entry.outputs as Record<string, any>)) {
-        if (Array.isArray(nodeOut?.images)) {
-          outputs.push(...nodeOut.images)
-        }
-      }
-      if (outputs.length > 0) break
-    }
-  }
-
-  if (outputs.length === 0) {
-    throw new Error('ComfyUI generation timed out or produced no images')
-  }
-
-  const saved: GeneratedImageItem[] = []
-  for (const out of outputs) {
-    const viewUrl = `${baseUrl}/view?filename=${encodeURIComponent(out.filename)}&subfolder=${encodeURIComponent(out.subfolder || '')}&type=${encodeURIComponent(out.type || 'output')}`
-    const filePath = await req.trace.download(viewUrl, () => downloadImageToFile(viewUrl, generatedDir, signal))
-    saved.push({
-      id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      path: filePath
-    })
-  }
-  return saved
 }
 
-/**
- * F11: Local Stable Diffusion WebUI (Automatic1111 / Forge) Adapter.
- * Automatically uses `/sdapi/v1/txt2img` or `/sdapi/v1/img2img` (with optional inpaint mask).
- */
-async function executeSdWebUiImageGeneration(
-  req: TracedImages,
-  baseUrl: string
-): Promise<GeneratedImageItem[]> {
-  const { params, generatedDir, signal } = req
-  const { width, height } = parseWxH(params.size)
-  const batchSize = Math.max(1, Math.min(4, params.n || 1))
-  const seed =
-    typeof params.seed === 'number' && Number.isFinite(params.seed)
-      ? Math.floor(params.seed)
-      : -1
-
-  const validAtts = (params.attachments || []).filter((a) => !isLocalOnlyAttachment(a))
-  const firstRef = validAtts[0]
-  const refPath = firstRef
-    ? firstRef.selection?.submissionMode === 'inpaint_mask'
-      ? firstRef.path
-      : firstRef.selection?.extractedPath || firstRef.path
-    : null
-  const maskPath =
-    firstRef?.selection?.submissionMode === 'inpaint_mask'
-      ? firstRef.selection.inpaintMaskPath
-      : null
-
-  const useImg2Img = Boolean(refPath && fs.existsSync(refPath))
-  const endpoint = useImg2Img ? `${baseUrl}/sdapi/v1/img2img` : `${baseUrl}/sdapi/v1/txt2img`
-  const body: Record<string, unknown> = {
-    prompt: params.prompt,
-    negative_prompt: params.negativePrompt || '',
-    width,
-    height,
-    batch_size: batchSize,
-    steps: 24,
-    cfg_scale: 7,
-    seed
-  }
-  if (params.model && params.model !== 'sd-webui-active-model') {
-    body.override_settings = { sd_model_checkpoint: params.model }
-  }
-  if (useImg2Img && refPath) {
-    body.init_images = [fs.readFileSync(refPath).toString('base64')]
-    body.denoising_strength = 0.65
-    if (maskPath && fs.existsSync(maskPath)) {
-      body.mask = fs.readFileSync(maskPath).toString('base64')
-      body.inpainting_fill = 1
-      body.inpaint_full_res = true
-    }
-  }
-
-  const res = await req.trace.fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal
+function executeSdWebUiImageGeneration(req: TracedImages, baseUrl: string) {
+  return generateSdWebUi(req, baseUrl, {
+    json: localImageJson(req),
+    read: path => fs.readFileSync(path).toString('base64'),
+    write: data => saveBase64Image(data, req.generatedDir, 'sdwebui')
   })
-  if (!res.ok) {
-    throw new Error(`SD WebUI ${useImg2Img ? 'img2img' : 'txt2img'} failed: ${await parseErrorResponse(res)}`)
-  }
-  const json = (await res.json()) as { images?: string[] }
-  const imgs = Array.isArray(json.images) ? json.images : []
-  if (imgs.length === 0) {
-    throw new Error('SD WebUI returned no images')
-  }
-  return imgs.slice(0, batchSize).map((b64) => ({
-    id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    path: saveBase64Image(b64, generatedDir, 'sdwebui', 'image/png')
-  }))
 }

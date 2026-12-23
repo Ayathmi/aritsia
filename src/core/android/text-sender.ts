@@ -5,7 +5,8 @@ import { insertCompactionCheckpoint } from '@shared/timelineQueue'
 import type { ControlMode, GeneratedImageItem, TimelineItem, TokenUsageInfo } from '@shared/types'
 import { runContextCompactionNative } from '../android-openai'
 import { joinPath, sanitizeFsName } from '../path-utils'
-import { estimateTimelineTokens, getActiveContextSlice, isAbortError, shouldAutoCompact } from '../pure-engine'
+import { estimateNextContext } from '../context-tokens'
+import { getActiveContextSlice, isAbortError, shouldAutoCompact } from '../pure-engine'
 import type { GenerationServices } from './generation-services'
 import type { ModelRequests } from './model-requests'
 import type { ExecuteTool } from './tool-context'
@@ -52,7 +53,11 @@ export function createTextSender(
 
       let effectiveHistory = payload.history
       const ctxLimit = getModelContextLimit(payload.model, settings.modelProfiles)
-      if (shouldAutoCompact(estimateTimelineTokens(effectiveHistory), ctxLimit, settings)) {
+      const canCompact = settings.autoCompactionEnabled !== false &&
+        effectiveHistory.length > (settings.compactionStrategy?.keepRecentTurns ?? 4)
+      if (canCompact && shouldAutoCompact(await estimateNextContext(effectiveHistory, payload.model, settings, {
+        workspace, controlMode, activeGoal: payload.activeGoal
+      }), ctxLimit, settings)) {
         const cmpStart = Date.now()
         const cmpOutcome = await runContextCompactionNative({
           audit,

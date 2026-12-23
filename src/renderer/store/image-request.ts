@@ -1,4 +1,5 @@
 import type { ImageRequestSlice, GetAppState, SetAppState } from './app-state'
+import { requestRelay } from '@shared/model-vendors'
 import type { Session, TimelineItem, ImageGenerationParams, AttachmentItem } from '@shared/types'
 import {
   captureOriginalSourceAttachments, findPrimaryPsd, imageDefaults, selectedImageConfig, sessionForSend, summarizeTitle, withMessage
@@ -71,6 +72,7 @@ export function createImageRequestSlice(set: SetAppState, get: GetAppState): Ima
         mode: 'image',
         createdAt: now,
         model,
+        relayVendor: requestRelay(st.settings, 'image', imageProviderId),
         content: promptText,
         attachments: [...attachments],
         imageParams: genParams,

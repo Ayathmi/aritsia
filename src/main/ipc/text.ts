@@ -80,7 +80,7 @@ export function registerTextHandlers(services: TextServices): void {
 
       try {
         const effectiveHistory = await compactTextHistory(
-          payload, settings, controller.signal, activeAgentId, emit, onTrace, audit
+          payload, settings, controller.signal, activeAgentId, emit, onTrace, audit, { workspace: ws, mcpTools }
         )
 
         const toolCtx: AgentToolContext = {

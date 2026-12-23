@@ -1,3 +1,5 @@
+import { finalImageCount, toolImages } from '../image-delivery'
+import { incompleteImageResult } from '../generated-image-tools'
 import type { AttachmentItem } from '@shared/types'
 import { describeGeneratedImage, resolveImageEditReferences, type GeneratedImageContext } from '../generated-image-tools'
 import { agentLayerMode, isLocalOnlyAttachment } from '../pure-engine'
@@ -61,7 +63,7 @@ export function createImageTool(
           : ctx.imageDefaults.n,
       attachments: [...refAtts, ...explicitReferences]
     }
-    const images = await requestImage({
+    const { images, problem } = await toolImages(requestImage({
       requestId: `${ctx.requestId}_img_${Date.now()}`,
       sessionId: ctx.sessionId,
       itemId: `msg_img_${Date.now()}`,
@@ -75,6 +77,7 @@ export function createImageTool(
           emitText({
             ...imgEv,
             type: imgEv.type,
+            imageReceipt: imgEv.images?.at(-1)?.receipt,
             requestId: ctx.requestId,
             sessionId: ctx.sessionId,
             agentId: ctx.agentId,
@@ -84,14 +87,14 @@ export function createImageTool(
           emitImage(imgEv)
         }
       }
-    })
+    }))
     for (const img of images) {
       await readImageDimensions(img)
       ctx.generatedImages.set(img.id, img)
     }
     ctx.generatedCountThisTurn += 1
     const nextRound = ctx.currentGoal ? ctx.currentGoal.currentRound + 1 : undefined
-    if (ctx.currentGoal && nextRound) {
+    if (!problem && ctx.currentGoal && nextRound) {
       ctx.currentGoal = {
         ...ctx.currentGoal,
         currentRound: nextRound,
@@ -118,7 +121,9 @@ export function createImageTool(
         model: imgParams.model,
         images,
         params: imgParams,
-        iterationRound: nextRound
+        error: problem?.message,
+        interrupted: problem?.name === 'AbortError',
+        iterationRound: problem ? undefined : nextRound
       }
     })
     await recordUsage({
@@ -126,14 +131,16 @@ export function createImageTool(
       workspaceId: ctx.workspaceId,
       sessionId: ctx.sessionId,
       model: imgParams.model,
-      success: true,
-      imageCount: images.length
+      success: !problem,
+      error: problem?.message,
+      imageCount: finalImageCount(images)
     })
+    if (problem) return incompleteImageResult(images, problem)
     return {
       ok: true,
       previewImages: images.map((im) => im.path),
-      summary: `Generated ${images.length} image(s)`,
-      payload: { ok: true, count: images.length, images: images.map(describeGeneratedImage) }
+      summary: `Generated ${finalImageCount(images)} image(s)`,
+      payload: { ok: true, count: finalImageCount(images), images: images.map(describeGeneratedImage) }
     }
   }
 }

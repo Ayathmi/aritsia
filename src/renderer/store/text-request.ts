@@ -1,4 +1,5 @@
 import type { TextRequestSlice, GetAppState, SetAppState } from './app-state'
+import { requestRelay } from '@shared/model-vendors'
 import { t } from '@shared/i18n'
 import type { Session, TimelineItem, ControlMode } from '@shared/types'
 import { createInitialQueueState } from '@shared/timelineQueue'
@@ -70,6 +71,7 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
         mode: 'text',
         createdAt: now + 1,
         model,
+        relayVendor: requestRelay(st.settings, 'text', textProviderId),
         content: '',
         reasoning: '',
         blocks: [],

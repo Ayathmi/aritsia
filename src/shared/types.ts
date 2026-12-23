@@ -1,3 +1,5 @@
+import type { RelayVendor } from './model-vendors'
+
 export type Locale = 'zh_CN' | 'en_US'
 
 /**
@@ -68,6 +70,13 @@ export interface ProviderModelEntry {
   kind: 'text' | 'image' | 'both'
 }
 
+export interface ModelCatalog {
+  all: string[]
+  textModels: string[]
+  imageModels: string[]
+  contextLengths?: Record<string, number>
+}
+
 export interface ProviderConfig {
   id: string
   name: string
@@ -76,6 +85,7 @@ export interface ProviderConfig {
   customBaseUrl: string
   textApiType: TextApiType
   imageApiType: ImageApiType
+  imageDelivery?: 'auto' | 'stream' | 'json'
   /** Item #4: Independently enable/disable text models and image models per provider (both default true) */
   enableTextModels?: boolean
   enableImageModels?: boolean
@@ -532,6 +542,7 @@ export interface AppSettings {
   /** Items #16 & #17: System tray & native bubble notifications */
   minimizeToTray: boolean
   enableSystemNotifications: boolean
+  expandMessageDetails?: boolean
   mcpServers: McpServerConfig[]
   cachedTextModels: string[]
   cachedImageModels: string[]
@@ -799,6 +810,10 @@ export interface AttachmentItem {
 }
 
 export interface TokenUsageInfo {
+  /** Latest model invocation. Totals below include all tool continuations. */
+  contextTokens?: number
+  estimated?: boolean
+  contextEstimated?: boolean
   inputTokens: number
   outputTokens: number
   reasoningTokens: number
@@ -808,7 +823,20 @@ export interface TokenUsageInfo {
   activeOutputDurationMs?: number
 }
 
+export interface ImageReceipt {
+  requestId: string
+  attempt: number
+  model: string
+  relayVendor?: RelayVendor
+  stage: 'preview' | 'final'
+  event: string
+  index: number
+  receivedAt: number
+  outcome?: 'retry' | 'failed' | 'aborted'
+}
+
 export interface GeneratedImageItem {
+  receipt?: ImageReceipt
   id: string
   path: string
   revisedPrompt?: string
@@ -853,6 +881,7 @@ export interface TimelineItem {
   mode: ComposerMode
   createdAt: number
   model?: string
+  relayVendor?: RelayVendor
   content: string
   reasoning?: string
   isReasoningActive?: boolean
@@ -876,6 +905,7 @@ export interface TimelineItem {
   /** Live intermediate partial image path during GPT-Image / Responses streaming generation */
   partialImagePath?: string
   partialImageIndex?: number
+  partialImageStage?: ImageReceipt['stage']
   attachments?: AttachmentItem[]
   images?: GeneratedImageItem[]
   imageParams?: ImageGenerationParams
@@ -1013,6 +1043,7 @@ export interface TextStreamEvent {
     | 'error'
   delta?: string
   imageId?: string
+  imageReceipt?: ImageReceipt
   imagePath?: string
   partialIndex?: number
   revisedPrompt?: string
@@ -1042,6 +1073,8 @@ export interface TextStreamEvent {
     attachmentPaths?: string[]
   }
   generatedResult?: {
+    error?: string
+    interrupted?: boolean
     itemId: string
     model: string
     images: GeneratedImageItem[]

@@ -1,5 +1,8 @@
+import { finalImageCount, toolImages } from '../core/image-delivery'
+import { incompleteImageResult } from '../core/generated-image-tools'
 import { adobeHost, hostNames, inspectHostScript, installedPanels, pluginScript } from './adobe-extensions'
 import crypto from 'crypto'
+import { requestRelay } from '@shared/model-vendors'
 import fs from 'fs'
 import path from 'path'
 import type {
@@ -803,7 +806,7 @@ async function dispatchAgentTool(
 
         const imgStartedAt = Date.now()
         const imgItemId = `msg_img_agent_${imgStartedAt}_${Math.random().toString(36).slice(2, 6)}`
-        const images = await runImageGenerationWithRetry({
+        const { images, problem } = await toolImages(runImageGenerationWithRetry({
           audit: ctx.auditLog,
           requestId: `${ctx.requestId}_img_${ctx.generatedCountThisTurn}`,
           sessionId: ctx.sessionId,
@@ -818,6 +821,7 @@ async function dispatchAgentTool(
               ctx.emitText({
                 ...imgEv,
                 type: imgEv.type,
+                imageReceipt: imgEv.images?.at(-1)?.receipt,
                 requestId: ctx.requestId,
                 sessionId: ctx.sessionId,
                 agentId: activeAgentId,
@@ -825,7 +829,7 @@ async function dispatchAgentTool(
               })
             }
           }
-        })
+        }))
 
         // Inspect generated dimensions
         for (const img of images) {
@@ -846,18 +850,19 @@ async function dispatchAgentTool(
           workspaceId: ctx.workspaceId,
           sessionId: ctx.sessionId,
           model: genParams.model,
-          success: true,
-          imageCount: images.length,
+          success: !problem,
+          error: problem?.message,
+          imageCount: finalImageCount(images),
           durationMs: Date.now() - imgStartedAt
         })
 
         ctx.generatedCountThisTurn += 1
 
         let iterationRound: number | undefined
-        if (
+        if (!problem && (
           ctx.controlMode === 'accelerate' ||
           (ctx.controlMode === 'unrestricted' && ctx.currentGoal && ctx.currentGoal.status !== 'ended')
-        ) {
+        )) {
           const prevGoal = ctx.currentGoal || {
             title: prompt.slice(0, 40),
             criteria: [],
@@ -885,7 +890,7 @@ async function dispatchAgentTool(
         let autoMergedPsdPath: string | undefined
         if (
           (ctx.controlMode === 'auto_generate' || ctx.controlMode === 'unrestricted') &&
-          (ctx.settings.autoMergePsdInAutoMode ?? true) &&
+          !problem && (ctx.settings.autoMergePsdInAutoMode ?? true) &&
           images.length > 0 &&
           !images[0].geminiLayer // A single background layer is not a complete PSD edit.
         ) {
@@ -928,19 +933,21 @@ async function dispatchAgentTool(
             model: genParams.model,
             images,
             params: genParams,
+            error: problem?.message,
+            interrupted: problem?.name === 'AbortError',
             iterationRound,
             autoMergedPsdPath
           }
         })
 
-        output = {
+        output = problem ? incompleteImageResult(images, problem) : {
           ok: true,
-          summary: `${images.length} image(s) · ${genParams.model}${iterationRound ? ` · R${iterationRound}` : ''}${autoMergedPsdPath ? ` · PSD: ${path.basename(autoMergedPsdPath)}` : ''}`,
+          summary: `${finalImageCount(images)} image(s) · ${genParams.model}${iterationRound ? ` · R${iterationRound}` : ''}${autoMergedPsdPath ? ` · PSD: ${path.basename(autoMergedPsdPath)}` : ''}`,
           previewImages: images.map((im) => im.path).filter(Boolean),
           payload: {
             ok: true,
             model: genParams.model,
-            imageCount: images.length,
+            imageCount: finalImageCount(images),
             iterationRound,
             autoMergedPsdPath,
             images: images.map(describeGeneratedImage),
@@ -1204,6 +1211,7 @@ async function dispatchAgentTool(
         mode: 'text',
         createdAt: now + 1,
         model: childModel,
+        relayVendor: requestRelay(ctx.settings, 'text', ctx.textProviderId),
         content: '',
         blocks: [],
         isStreaming: true
@@ -1268,7 +1276,7 @@ async function dispatchAgentTool(
         ctx.subAgentManager.updateSubAgent(ctx.sessionId, sub.id, (prev) => ({
           ...prev,
           status: prev.status === 'stopped' ? 'stopped' : 'completed',
-          contextUsedTokens: subOutcome.usage.totalTokens || prev.contextUsedTokens,
+          contextUsedTokens: subOutcome.usage.contextTokens || subOutcome.usage.totalTokens || prev.contextUsedTokens,
           items: prev.items.map((it) =>
             it.id === assistantItemId
               ? {
@@ -1413,6 +1421,7 @@ async function dispatchAgentTool(
           mode: 'text',
           createdAt: now + 1,
           model: targetSub.selectedTextModel,
+          relayVendor: requestRelay(ctx.settings, 'text', targetSub.selectedTextProviderId || ctx.textProviderId),
           content: '',
           blocks: [],
           isStreaming: true
@@ -1465,7 +1474,7 @@ async function dispatchAgentTool(
           ctx.subAgentManager.updateSubAgent(ctx.sessionId, targetId, (prev) => ({
             ...prev,
             status: prev.status === 'stopped' ? 'stopped' : 'completed',
-            contextUsedTokens: subOutcome.usage.totalTokens || prev.contextUsedTokens,
+            contextUsedTokens: subOutcome.usage.contextTokens || subOutcome.usage.totalTokens || prev.contextUsedTokens,
             items: prev.items.map((it) =>
               it.id === assistantItemId
                 ? {

@@ -58,9 +58,7 @@ import {
   buildOfficeAttachmentContextText,
   buildStatsOverview,
   canAgentCommunicate,
-  computeStepUsageMetrics,
   getActiveContextSlice,
-  estimateTimelineTokens,
   pruneHistoryForPrompt,
   getAgentDepth,
   isLocalOnlyAttachment,
@@ -81,6 +79,9 @@ import {
   formatOfficeToolHistory,
   normalizeOfficeWorkspaceFile
 } from '../src/core/office-tools'
+import { estimateTimelineTokens } from '../src/core/context-tokens'
+import { loadTokenCounter } from '../src/core/tokenizer'
+import { computeStepUsageMetrics } from '../src/core/token-usage'
 import { runContextCompaction } from '../src/core/compaction'
 import { buildRunningAgentTreeItems } from '../src/main/subagent-manager'
 import { buildTraceTimeProjection, mapTimestampToVirtual } from '../src/shared/trace-layout'
@@ -599,7 +600,7 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
     expect(cmdPreview).toContain('npx --dir "/my assets"')
   })
 
-  it('triggers context compaction at 90% default / custom thresholds and prunes older history cleanly', () => {
+  it('triggers context compaction at 90% default / custom thresholds and prunes older history cleanly', async () => {
     expect(
       shouldAutoCompact(90_000, 100_000, {
         autoCompactionEnabled: true,
@@ -671,8 +672,11 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
     ]
     const activeSlice = getActiveContextSlice(withCheckpoint)
     expect(activeSlice[0].id).toBe('cmp_1')
-    expect(estimateTimelineTokens([activeSlice[0]])).toBe(600 + Math.ceil('Summary checkpoint'.length / 3.2))
-    expect(estimateTimelineTokens(activeSlice)).toBeGreaterThan(600)
+    const count = await loadTokenCounter('gpt-5')
+    const summary = estimateTimelineTokens([activeSlice[0]], count, 'gpt-5')
+    expect(summary).toBe(4 + count('[Compacted Earlier Conversation Summary]\nSummary checkpoint'))
+    expect(estimateTimelineTokens(activeSlice, count, 'gpt-5')).toBeGreaterThan(summary)
+    expect(estimateTimelineTokens(withCheckpoint, count, 'gpt-5')).toBe(estimateTimelineTokens(activeSlice, count, 'gpt-5'))
   })
 
   it('keeps the recent user turn and concurrent replies after a real checkpoint', async () => {
@@ -1018,33 +1022,20 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
     ).toBe(false)
   })
 
-  it('counts thinking tokens as output context and computes average rate as total output / active output time', () => {
-    const metrics = computeStepUsageMetrics({
-      serverInputTokens: 1000,
-      fallbackInputTokens: 800,
-      serverOutputTokens: 0,
-      serverReasoningTokens: 0,
-      fullReasoningChars: 640, // 200 thinking tokens
-      fullTextChars: 320, // 100 text tokens
-      activeOutputDurationMs: 5000 // 5s active output time (excludes tool/idle wait)
-    })
+  it('separates generated thinking from the next user turn while retaining output speed', async () => {
+    const metrics = computeStepUsageMetrics(undefined, { input: 1000 }, {
+      input: () => 800, reasoning: () => 200, visible: () => 100
+    }, 5000)
     expect(metrics.reasoningTokens).toBe(200)
-    expect(metrics.outputTokens).toBe(300) // thinking (200) + text (100)
+    expect(metrics.outputTokens).toBe(300)
     expect(metrics.totalTokens).toBe(1300)
-    expect(metrics.tokensPerSecond).toBe(60) // 300 / 5s = 60 tok/s
-
-    // Timeline token estimator includes reasoning and skips raw PSD attachments
-    const withReasoning = estimateTimelineTokens([
-      {
-        id: 't1',
-        role: 'assistant',
-        mode: 'text',
-        createdAt: 1,
-        content: 'Short answer',
-        reasoning: 'R'.repeat(3200)
-      }
-    ])
-    expect(withReasoning).toBeGreaterThan(1500)
+    expect(metrics.tokensPerSecond).toBe(60)
+    const count = await loadTokenCounter('gpt-5')
+    const item: TimelineItem = {
+      id: 't1', role: 'assistant', mode: 'text', createdAt: 1, content: 'Short answer'
+    }
+    expect(estimateTimelineTokens([{ ...item, reasoning: 'R'.repeat(3200) }], count, 'gpt-5'))
+      .toBe(estimateTimelineTokens([item], count, 'gpt-5'))
 
     // Usage stats average speed strictly = total output / total active output time
     const now = Date.now()

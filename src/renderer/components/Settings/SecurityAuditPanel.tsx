@@ -257,11 +257,6 @@ export const SecurityAuditPanel: React.FC<{ locale: Locale }> = ({ locale }) => 
             </button>
           </div>
         </div>
-        <p className="text-xs leading-relaxed text-ag-secondary">
-          {zh
-            ? '点击记录查看详情。脱敏后的请求体和响应摘要仅在本次运行中保留，网络请求和安全事件各限最近 200 条。导出报告不包含这些正文。'
-            : 'Select a row for details. Redacted request bodies and response summaries stay in memory for this run only, up to 200 network requests and 200 audit events. Reports exclude these bodies.'}
-        </p>
         {chainStatus && (
           <p role="status" className={'flex items-center gap-2 text-xs ' + (chainStatus.valid ? 'text-ag-success' : 'text-ag-danger')}>
             {chainStatus.valid ? <ShieldCheck className="size-4" /> : <ShieldAlert className="size-4" />}

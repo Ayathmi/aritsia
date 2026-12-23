@@ -69,6 +69,8 @@ export function applyAgentResult(set: SetAppState, st: AppState, session: Sessio
       content: gr.params.prompt,
       attachments: gr.params.attachments,
       images: gr.images,
+      error: gr.interrupted ? undefined : gr.error,
+      interrupted: gr.interrupted,
       imageParams: gr.params,
       iterationRound: gr.iterationRound,
       originPromptItemId,
@@ -120,6 +122,7 @@ export function applyAgentResult(set: SetAppState, st: AppState, session: Sessio
               ...it,
               retry: undefined,
               partialImagePath: ev.imagePath,
+              partialImageStage: ev.imageReceipt?.stage,
               partialImageIndex: ev.partialIndex ?? (it.partialImageIndex || 0) + 1
             }
           : it
@@ -135,6 +138,7 @@ export function applyAgentResult(set: SetAppState, st: AppState, session: Sessio
     const inlineImg: GeneratedImageItem = {
       id: ev.imageId || `inline_${Date.now()}`,
       path: ev.imagePath,
+      receipt: ev.imageReceipt,
       revisedPrompt: ev.revisedPrompt
     }
     const updatedSession = updateItemsForAgent(session, ev.agentId, (items) =>

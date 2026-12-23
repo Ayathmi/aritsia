@@ -3,11 +3,11 @@ import type { CompactionStrategy, TextApiType, TimelineItem } from '@shared/type
 import {
   buildTranscriptForCompaction,
   COMPACTION_SYSTEM_PROMPT,
-  estimateTimelineTokens,
-  estimateTokens,
   getActiveContextSlice
 } from './pure-engine'
 
+import { loadTokenCounter } from './tokenizer'
+import { estimateTimelineTokens } from './context-tokens'
 import { requestShortText, type SendShortTextRequest } from './short-text'
 
 export async function runContextCompaction(params: {
@@ -30,7 +30,8 @@ export async function runContextCompaction(params: {
   if (olderItems.length === 0) return null
 
   const beforeItemId = active[splitIdx].id
-  const beforeTokens = estimateTimelineTokens(olderItems)
+  const count = await loadTokenCounter(params.model)
+  const beforeTokens = estimateTimelineTokens(olderItems, count, params.model)
   const transcript = buildTranscriptForCompaction(olderItems)
 
   if (!params.model) throw new Error('Select a text model for context compaction.')
@@ -66,7 +67,7 @@ export async function runContextCompaction(params: {
     }
   }
 
-  const afterTokens = estimateTokens(summary)
+  const afterTokens = count('[Compacted Earlier Conversation Summary]\n' + summary) + 4
   return {
     beforeItemId,
     compactedCount: olderItems.length,

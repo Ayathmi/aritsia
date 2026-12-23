@@ -162,6 +162,7 @@ function MenuField({
     <>
       {editable ? (
         <div ref={combo} aria-disabled={disabled} className={`md-field ag-select ag-combo ${className}`}>
+          {selected?.icon}
           <input
             {...expanded}
             ref={input}

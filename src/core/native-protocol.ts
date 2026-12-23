@@ -129,3 +129,16 @@ export function onNativeEvent<T = unknown>(
     set?.delete(wrapped)
   }
 }
+
+/** Each Android model operation may have multiple independently cancellable transfers. */
+export async function nativeTransfer<T>(signal: AbortSignal, run: (requestId: string) => Promise<T>) {
+  signal.throwIfAborted()
+  const requestId = crypto.randomUUID()
+  const abort = () => { void invokeNative('http.abort', { requestId }).catch(() => {}) }
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    return await run(requestId)
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}

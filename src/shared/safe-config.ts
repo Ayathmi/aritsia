@@ -81,6 +81,7 @@ export function stripSecretsForExport(settings: AppSettings): Record<string, unk
       customBaseUrl: validateEndpointBaseUrl(provider.customBaseUrl).ok ? provider.customBaseUrl : '',
       textApiType: provider.textApiType,
       imageApiType: provider.imageApiType,
+      imageDelivery: provider.imageDelivery,
       enableTextModels: provider.enableTextModels,
       enableImageModels: provider.enableImageModels,
       models: (provider.models || []).map(({ id, enabled, kind }) => ({ id, enabled, kind }))
@@ -114,6 +115,7 @@ function providerFromTemplate(value: unknown): ProviderConfig {
     textApiType: template.textApiType === 'chat_completions' || template.textApiType === 'gemini'
       ? template.textApiType : 'responses',
     imageApiType: imageApiType as ImageApiType,
+    ...(template.imageDelivery === 'stream' || template.imageDelivery === 'json' ? { imageDelivery: template.imageDelivery } : {}),
     enableTextModels: template.enableTextModels !== false,
     enableImageModels: template.enableImageModels !== false,
     models
@@ -121,7 +123,7 @@ function providerFromTemplate(value: unknown): ProviderConfig {
 }
 
 function sameRoute(a: ProviderConfig, b: ProviderConfig): boolean {
-  return a.textApiType === b.textApiType && a.imageApiType === b.imageApiType &&
+  return a.textApiType === b.textApiType && a.imageApiType === b.imageApiType && (a.imageDelivery || 'auto') === (b.imageDelivery || 'auto') &&
     a.useCustomBaseUrl === b.useCustomBaseUrl && (!a.useCustomBaseUrl ||
       validateEndpointBaseUrl(a.customBaseUrl).normalizedUrl === b.customBaseUrl)
 }

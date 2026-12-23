@@ -1,3 +1,4 @@
+import { buildGeneratedImageContext } from './generated-image-tools'
 /**
  * Platform-agnostic pure TypeScript engine shared between Electron Desktop and Android WebView.
  * Contains zero Node.js or Electron imports.
@@ -16,7 +17,6 @@ import type {
   StatsRange,
   SubAgentSession,
   TimelineItem,
-  TokenUsageInfo,
   UsageRecord
 } from '@shared/types'
 import {
@@ -140,45 +140,7 @@ export function buildOfficeAttachmentContextText(attachments?: AttachmentItem[])
   return blocks.join('\n\n')
 }
 
-export function computeStepUsageMetrics(input: {
-  serverInputTokens: number
-  fallbackInputTokens: number
-  serverOutputTokens: number
-  serverReasoningTokens: number
-  fullReasoningChars: number
-  fullTextChars: number
-  activeOutputDurationMs: number
-}): TokenUsageInfo {
-  const estReasoning =
-    input.fullReasoningChars > 0 ? Math.max(1, Math.ceil(input.fullReasoningChars / 3.2)) : 0
-  const estText =
-    input.fullTextChars > 0 ? Math.max(1, Math.ceil(input.fullTextChars / 3.2)) : 0
-  const reasoningTokens = Math.max(input.serverReasoningTokens, estReasoning)
-  const outputTokens = Math.max(input.serverOutputTokens, reasoningTokens + estText)
-  const inputTokens =
-    input.serverInputTokens > 0 ? input.serverInputTokens : input.fallbackInputTokens
-  const totalTokens = inputTokens + outputTokens
-  const activeMs = Math.max(0, Math.round(input.activeOutputDurationMs))
-  const tokensPerSecond =
-    outputTokens > 0 && activeMs > 0
-      ? Number((outputTokens / Math.max(0.05, activeMs / 1000)).toFixed(1))
-      : 0
-  return {
-    inputTokens,
-    outputTokens,
-    reasoningTokens,
-    totalTokens,
-    tokensPerSecond,
-    activeOutputDurationMs: activeMs
-  }
-}
-
 // --- Context Compaction Helpers ---
-export function estimateTokens(text: string): number {
-  if (!text) return 0
-  return Math.ceil(text.length / 3.2)
-}
-
 export function getActiveContextSlice(items: TimelineItem[]): TimelineItem[] {
   let lastCompactionIdx = -1
   for (let i = items.length - 1; i >= 0; i--) {
@@ -188,33 +150,6 @@ export function getActiveContextSlice(items: TimelineItem[]): TimelineItem[] {
     }
   }
   return lastCompactionIdx >= 0 ? items.slice(lastCompactionIdx) : items
-}
-
-export function estimateTimelineTokens(items: TimelineItem[]): number {
-  const active = getActiveContextSlice(items)
-  let total = 600
-  for (const item of active) {
-    if (item.compactionSummary) {
-      total += estimateTokens(item.compactionSummary.summary)
-      continue
-    }
-    total += estimateTokens(item.content || '')
-    if (item.reasoning) total += estimateTokens(item.reasoning)
-    const sendableAtts = (item.attachments || []).filter(
-      (a) => a.kind !== 'psd' && a.kind !== 'office'
-    )
-    if (sendableAtts.length > 0) total += sendableAtts.length * 760
-    const officeCtx = buildOfficeAttachmentContextText(item.attachments)
-    if (officeCtx) total += estimateTokens(officeCtx)
-    if (item.images && item.images.length > 0) total += Math.min(2, item.images.length) * 760
-    if (item.toolCalls && item.toolCalls.length > 0) {
-      for (const tc of item.toolCalls) {
-        total += estimateTokens(tc.argsSummary || '')
-        total += estimateTokens((tc.outputLog || tc.resultSummary || '').slice(0, 2000))
-      }
-    }
-  }
-  return total
 }
 
 export function shouldAutoCompact(
@@ -252,6 +187,8 @@ export function pruneHistoryForPrompt(
         ? undefined
         : item.attachments
     const offloadNotes: string[] = []
+    const keepReceipts = !preserveImages && item.images?.some((image) => image.receipt)
+    if (keepReceipts) offloadNotes.push(buildGeneratedImageContext(item))
     if (!preserveImages && item.attachments && item.attachments.length > 0) {
       offloadNotes.push(
         `[Offloaded earlier attachments: ${item.attachments.map((a) => `${a.name}${a.width ? ` (${a.width}x${a.height})` : ''}`).join(', ')}]`
@@ -270,6 +207,7 @@ export function pruneHistoryForPrompt(
         offloadNotes.length > 0
           ? `${item.content ?? ''}${item.content ? '\n' : ''}${offloadNotes.join('\n')}`
           : item.content,
+      ...(keepReceipts && item.role === 'image_result' && { role: 'assistant' as const }),
       attachments: prunedAttachments,
       images: preserveImages ? item.images : undefined,
       toolCalls: prunedTools
@@ -284,7 +222,7 @@ Structure your summary cleanly with these sections:
 2. Active Art Assets, PSD Layers, Visual Style & Prompts
 3. User Constraints, Preferences & Feedback
 4. Current State & Immediate Next Steps
-Be factual, specific about file paths/layer names/model choices/visual details, and concise. Preserve Office attachment IDs and working copy IDs as written.`
+Be factual, specific about file paths/layer names/model choices/visual details, and concise. Preserve Office attachment IDs, working copy IDs and generated image IDs as written. Distinguish incomplete previews from finished images.`
 
 export function buildTranscriptForCompaction(items: TimelineItem[]): string {
   const lines: string[] = []
@@ -312,7 +250,7 @@ export function buildTranscriptForCompaction(items: TimelineItem[]): string {
       )
     }
     if (it.images && it.images.length > 0) {
-      parts.push(`Generated ${it.images.length} image(s)`)
+      parts.push(buildGeneratedImageContext(it))
     }
     if (parts.length > 0) lines.push(`[${roleTag}] ${parts.join(' | ')}`)
   }
@@ -354,6 +292,7 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
     compactionThresholdPercent: 90,
     minimizeToTray: false,
     enableSystemNotifications: true,
+    expandMessageDetails: false,
     mcpServers: [],
     cachedTextModels: [],
     cachedImageModels: [],
@@ -523,7 +462,7 @@ export function resolveEffectiveImageConfig(settings: AppSettings, providerId?: 
   const provider = imageProvider(settings, providerId)
   const apiType = provider?.imageApiType ?? settings.imageApi.apiType
   const source = provider ?? (settings.useSameApiKey ? settings.textApi : settings.imageApi)
-  return { apiType, ...endpointCredentials(source, getDefaultImageBaseUrl(apiType)) }
+  return { apiType, ...(provider?.imageDelivery && { imageDelivery: provider.imageDelivery }), ...endpointCredentials(source, getDefaultImageBaseUrl(apiType)) }
 }
 
 // --- SubAgent Hierarchy Rules ---

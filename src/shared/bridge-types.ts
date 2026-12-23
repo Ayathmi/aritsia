@@ -15,6 +15,7 @@ import type {
   McpServerConfig,
   McpServerRuntimeState,
   McpTerminalShell,
+  ModelCatalog,
   NetworkAuditEntry,
   OfficeRenderResult,
   PythonRuntimeStatus,
@@ -28,7 +29,6 @@ import type {
   Workspace,
   WorkspaceFileEntry
 } from './types'
-import type { ModelVendor } from './models'
 
 export type AritsiaPlatform = 'win32' | 'darwin' | 'linux' | 'android' | string
 
@@ -87,10 +87,6 @@ export interface AritsiaBridge {
     pickImages?: () => Promise<string[]>
     pickPsdFile: (defaultPath?: string) => Promise<string | null>
     pickMcpbFile: () => Promise<string | null>
-  }
-
-  logo: {
-    getVendorUrl: (vendor: ModelVendor) => Promise<string | null>
   }
 
   mcp: {
@@ -187,7 +183,7 @@ export interface AritsiaBridge {
     fetchModels: (
       config: ApiEndpointConfig & { imageApiType?: string },
       fallbackBaseUrl?: string
-    ) => Promise<{ all: string[]; textModels: string[]; imageModels: string[] }>
+    ) => Promise<ModelCatalog>
 
     checkProviderHealth?: (
       config: ApiEndpointConfig & { imageApiType?: string },
