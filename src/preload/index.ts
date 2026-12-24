@@ -181,6 +181,8 @@ export const aritsiaApi: AritsiaBridge = {
   },
 
   openai: {
+    getProviderUsage: provider => ipcRenderer.invoke('openai:getProviderUsage', provider),
+    testProviderModel: (provider, probe) => ipcRenderer.invoke('openai:testProviderModel', provider, probe),
     generateTitle: (input) => ipcRenderer.invoke('openai:generateTitle', input),
     fetchModels: (
       config: ApiEndpointConfig & { imageApiType?: string },
@@ -214,6 +216,7 @@ export const aritsiaApi: AritsiaBridge = {
 
     generateImage: (payload) => ipcRenderer.invoke('openai:generateImage', payload),
 
+    pauseTask: (requestId) => ipcRenderer.invoke('openai:pauseTask', requestId),
     abort: (requestId: string): Promise<boolean> => ipcRenderer.invoke('openai:abort', requestId),
 
     onTextEvent: (cb: (ev: TextStreamEvent) => void): (() => void) => {

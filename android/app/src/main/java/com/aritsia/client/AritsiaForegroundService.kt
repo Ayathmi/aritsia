@@ -22,11 +22,13 @@ class AritsiaForegroundService : Service() {
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_DETAIL = "detail"
 
-        fun startOrUpdate(context: Context, title: String, detail: String) {
+        fun startOrUpdate(context: Context, title: String, detail: String, sessionId: String?, agentId: String?) {
             try {
                 val intent = Intent(context, AritsiaForegroundService::class.java).apply {
                     putExtra(EXTRA_TITLE, title)
                     putExtra(EXTRA_DETAIL, detail)
+                    putExtra(NotificationHelper.EXTRA_SESSION_ID, sessionId)
+                    putExtra(NotificationHelper.EXTRA_AGENT_ID, agentId)
                 }
                 ContextCompat.startForegroundService(context, intent)
             } catch (e: Exception) {
@@ -48,7 +50,11 @@ class AritsiaForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Aritsia 正在运行"
         val detail = intent?.getStringExtra(EXTRA_DETAIL) ?: "正在执行 AI 任务..."
-        val notification = NotificationHelper.buildRunningNotification(this, title, detail)
+        val notification = NotificationHelper.buildRunningNotification(
+            this, title, detail,
+            intent?.getStringExtra(NotificationHelper.EXTRA_SESSION_ID),
+            intent?.getStringExtra(NotificationHelper.EXTRA_AGENT_ID)
+        )
 
         try {
             val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

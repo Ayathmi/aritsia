@@ -1,9 +1,12 @@
 import { modelTrace } from '../../core/network-trace'
 import { generateChatTitle } from '../../core/chat-title'
 import { ipcMain } from 'electron'
-import type { ApiEndpointConfig } from '@shared/types'
+import type { ApiEndpointConfig, ProviderConfig } from '@shared/types'
+import type { ModelProbe } from '@shared/provider-check'
+import { fetchCheck, testProviderModel } from '../../core/provider-check'
+import { queryProviderUsage } from '../../core/provider-usage'
 import { assertAuthorizedSender } from '../ipc-guard'
-import { checkProviderHealth, fetchOpenAIModels, resolveEffectiveTextConfig } from '../openai-service'
+import { checkProviderHealth, fetchOpenAIModels, resolveEffectiveTextConfig, runImageGenerationWithRetry } from '../openai-service'
 import type { IpcServices } from './services'
 
 export function registerModelsHandlers(
@@ -27,6 +30,17 @@ export function registerModelsHandlers(
       return await checkProviderHealth(config, fallbackBaseUrl, expectedModel, audit)
     }
   )
+
+  ipcMain.handle('openai:getProviderUsage', (event, provider: ProviderConfig) => {
+    assertAuthorizedSender(event)
+    return queryProviderUsage(provider, fetchCheck, audit)
+  })
+
+  ipcMain.handle('openai:testProviderModel', (event, provider: ProviderConfig, probe: ModelProbe) => {
+    assertAuthorizedSender(event)
+    return testProviderModel(provider, probe, fetchCheck, request =>
+      runImageGenerationWithRetry({ ...request, audit, generatedDir: storage.getCacheDir() }), audit)
+  })
 
   ipcMain.handle('openai:generateTitle', async (event, input: { providerId?: string; model: string; prompt: string }) => {
     assertAuthorizedSender(event)

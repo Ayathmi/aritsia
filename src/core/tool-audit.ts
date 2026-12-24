@@ -1,6 +1,8 @@
+import type { ReviewResult } from './assisted-review'
 import { CONTROL_MODE_ORDER, parseToolArguments } from '@shared/agent-tools'
 import type { ModeApproval } from '@shared/bridge-types'
 import type { AskQuestionState, AuditLogEntry, ControlMode } from '@shared/types'
+import { registerApproval, resolveApproval, taskFor } from './task-run'
 import { waitForUserAsk } from './pure-engine'
 
 type Event = Omit<AuditLogEntry, 'id' | 'timestamp' | 'prevHash' | 'hash'>
@@ -28,7 +30,7 @@ export function rejectedToolAudit(ctx: Context, append: (entry: Event) => unknow
 
 /** The renderer reports only the decision. Build the actual entry in the host. */
 export function modeApprovalEvent({ from, to, approved, durationMs }: ModeApproval): Event {
-  if (!CONTROL_MODE_ORDER.includes(from) || !['auto_generate', 'accelerate', 'unrestricted'].includes(to) ||
+  if ((!CONTROL_MODE_ORDER.includes(from) && from !== 'fill_prompt') || !['auto_generate', 'assisted_review', 'accelerate', 'unrestricted'].includes(to) ||
       typeof approved !== 'boolean' || !Number.isSafeInteger(durationMs) || durationMs < 0 || from === to) {
     throw new Error('Invalid control mode confirmation')
   }
@@ -52,7 +54,7 @@ export class ToolAudit {
 
   constructor(
     private readonly ctx: Context,
-    callId: string,
+    private readonly callId: string,
     private readonly name: string,
     args: string,
     private readonly append: (entry: Event) => unknown
@@ -73,12 +75,30 @@ export class ToolAudit {
     if (category === 'out_of_workspace_blocked') this.blocked = true
   }
 
-  async approval(ask: AskQuestionState, approve: string, reason: string) {
+  async review(result: ReviewResult, digest: string) {
+    await this.append({
+      ...this.context, category: 'approval_request', action: 'review_action', target: this.name,
+      detail: [this.context.detail, result.providerId, result.model, digest, result.reason, ...result.risks].filter(Boolean).join('\n'),
+      summary: [result.model, result.decision, result.reason].join(' · ').slice(0, 500),
+      outcome: result.decision === 'approve_once' ? 'confirmed' : 'referred',
+      durationMs: result.durationMs, responseBody: JSON.stringify(result)
+    })
+  }
+
+  async approval(ask: AskQuestionState, approve: string, reason: string, present?: () => void) {
     const event = {
       ...this.context, category: 'approval_request' as const, action: this.name, target: ask.askId,
       detail: `${this.context.detail}\n${reason}`
     }
-    const reply = await waitForUserAsk(ask, this.ctx.signal).catch(async (error) => {
+    const { signal } = this.ctx
+    const run = taskFor(signal)
+    const previous = registerApproval(this.ctx, this.callId, ask)
+    const valid = previous?.reviewDigest && previous.reviewDigest === ask.reviewDigest
+    const decision: ReturnType<typeof waitForUserAsk> = valid
+      ? Promise.resolve({ answer: approve, skipped: false })
+      : waitForUserAsk(ask, signal, run?.timeout)
+    if (!valid) present?.()
+    const reply = await decision.catch(async (error) => {
       this.blocked = true
       await this.append({
         ...event, outcome: 'blocked', summary: 'Approval interrupted', durationMs: Date.now() - ask.createdAt,
@@ -86,7 +106,14 @@ export class ToolAudit {
       })
       throw error
     })
+    if (reply.deferred) {
+      resolveApproval(signal, this.callId, 'waiting')
+      await this.append({ ...event, summary: 'Deferred pending user decision', outcome: 'referred',
+        durationMs: Date.now() - ask.createdAt, responseBody: JSON.stringify({ executed: false, deferred: true }) })
+      throw new Error('Deferred pending user decision')
+    }
     const approved = !reply.skipped && reply.answer === approve
+    resolveApproval(signal, this.callId, approved ? 'approved' : 'denied')
     this.blocked = !approved
     const summary = reply.skipped ? 'Approval skipped' : approved ? 'User approved' : 'User denied'
     await this.append({
@@ -121,7 +148,8 @@ export class ToolAudit {
     await this.append({
       ...this.context, category: 'tool_call', action: this.name, ...this.risk,
       durationMs: Date.now() - this.started,
-      outcome: this.blocked ? 'blocked' : ok ? 'allowed' : 'error',
+      outcome: !ok && summary.startsWith('Deferred pending user') ? 'referred' :
+        this.blocked ? 'blocked' : ok ? 'allowed' : 'error',
       summary: summary.slice(0, 500), error, responseBody: JSON.stringify({ ok, summary })
     })
   }

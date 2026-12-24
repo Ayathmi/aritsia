@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react'
 import {
   Plus,
   BarChart3,
+  ListChecks,
   Ellipsis,
   FolderPlus,
   Settings,
@@ -96,6 +97,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
   const openWorkspaceHome = useAppStore((s) => s.openWorkspaceHome)
   const openWorkspaceModal = useAppStore((s) => s.openWorkspaceModal)
   const setMainView = useAppStore((s) => s.setMainView)
+  const showTasks = useAppStore(s => s.showTasks)
+  const unattended = useAppStore(s => s.sessions.reduce((n, session) =>
+    n + (session.agentTasks?.filter(t => t.status === 'waiting' || t.status === 'paused').length || 0), 0))
   const openSettingsView = useAppStore((s) => s.openSettingsView)
 
   const locale = settings?.locale ?? 'zh_CN'
@@ -235,6 +239,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate }) => {
           <span>{t(locale, 'navNewChat')}</span>
         </button>
 
+        <button className="ag-nav-item" onClick={() => { showTasks('list'); onNavigate?.() }}>
+          <ListChecks aria-hidden />
+          <span>{locale === 'zh_CN' ? '任务中心' : 'Tasks'}</span>
+          {unattended > 0 && <span className="ml-auto text-ag-secondary">{unattended}</span>}
+        </button>
         <button
           onClick={() => {
             setMainView('stats')

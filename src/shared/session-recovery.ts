@@ -1,6 +1,23 @@
+import { recoverTask } from './agent-task'
 import type { AssistantContentBlock, Session, SubAgentSession, TimelineItem, ToolCallRecord } from './types'
 
-function isItemInFlight(item: TimelineItem): boolean {
+function recoverAssetItems(items: TimelineItem[], tasks: Session['agentTasks']) {
+  if (!tasks?.length) return items
+  const recorded = new Set(items.flatMap(i => i.images?.map(a => a.id) || []))
+  const recovered: TimelineItem[] = []
+  for (const task of tasks) for (const op of task.operations) {
+    const images = op.assets?.filter(asset => !recorded.has(asset.id) &&
+      (op.state !== 'done' || asset.receipt?.stage !== 'preview' || !!asset.receipt?.outcome))
+    if (!images?.length) continue
+    for (const image of images) recorded.add(image.id)
+    recovered.push({ id: 'recovered_' + op.id, role: 'image_result', mode: 'image', model: task.imageModel,
+      createdAt: op.endedAt || op.startedAt, content: op.label, originPromptItemId: task.userItemId, images,
+      interrupted: op.state !== 'done' })
+  }
+  return recovered.length ? [...items, ...recovered.sort((a,b) => a.createdAt - b.createdAt)] : items
+}
+
+function isItemInFlight(item: TimelineItem, pending: Set<string>): boolean {
   if (item.isStreaming || item.isReasoningActive) return true
   if (item.toolCalls?.some((tc) => tc.status === 'running')) return true
   if (
@@ -8,7 +25,7 @@ function isItemInFlight(item: TimelineItem): boolean {
       (b) =>
         (b.type === 'reasoning' && b.active) ||
         (b.type === 'tool' && b.toolCall.status === 'running') ||
-        (b.type === 'ask' && b.ask.status === 'pending')
+        (b.type === 'ask' && b.ask.status === 'pending' && !pending.has(b.ask.askId))
     )
   ) {
     return true
@@ -27,8 +44,8 @@ function finalizeInterruptedToolCall(tc: ToolCallRecord, now: number): ToolCallR
   }
 }
 
-function recoverItem(item: TimelineItem, now: number): { item: TimelineItem; changed: boolean } {
-  if (!isItemInFlight(item)) {
+function recoverItem(item: TimelineItem, now: number, pending: Set<string>): { item: TimelineItem; changed: boolean } {
+  if (!isItemInFlight(item, pending)) {
     return { item, changed: false }
   }
 
@@ -40,7 +57,7 @@ function recoverItem(item: TimelineItem, now: number): { item: TimelineItem; cha
     if (b.type === 'tool' && b.toolCall.status === 'running') {
       return { ...b, toolCall: finalizeInterruptedToolCall(b.toolCall, now) }
     }
-    if (b.type === 'ask' && b.ask.status === 'pending') {
+    if (b.type === 'ask' && b.ask.status === 'pending' && !pending.has(b.ask.askId)) {
       return {
         ...b,
         ask: {
@@ -58,6 +75,7 @@ function recoverItem(item: TimelineItem, now: number): { item: TimelineItem; cha
     item: {
       ...item,
       isStreaming: false,
+      liveImages: undefined,
       isReasoningActive: false,
       retry: undefined,
       interrupted: true,
@@ -70,11 +88,12 @@ function recoverItem(item: TimelineItem, now: number): { item: TimelineItem; cha
 
 function recoverItemsList(
   items: TimelineItem[],
-  now: number
+  now: number,
+  pending: Set<string>
 ): { items: TimelineItem[]; changed: boolean } {
   let changed = false
   const next = items.map((it) => {
-    const res = recoverItem(it, now)
+    const res = recoverItem(it, now, pending)
     if (res.changed) changed = true
     return res.item
   })
@@ -92,14 +111,17 @@ export function recoverInterruptedSession(
 ): { session: Session; changed: boolean } {
   let changed = false
 
-  const rootRes = recoverItemsList(session.items || [], now)
+  const agentTasks = session.agentTasks?.map(task => recoverTask(task, now))
+  if (session.agentTasks?.some(task => task.status === 'running')) changed = true
+  const pending = new Set(agentTasks?.flatMap(t => t.operations.flatMap(op => op.pending ? [op.pending.ask.askId] : [])))
+  const rootRes = recoverItemsList(session.items || [], now, pending)
   if (rootRes.changed) changed = true
 
   let nextSubs: SubAgentSession[] | undefined = session.subAgents
   if (session.subAgents && session.subAgents.length > 0) {
     let subsChanged = false
     const mapped = session.subAgents.map((sub) => {
-      const subItemsRes = recoverItemsList(sub.items || [], now)
+      const subItemsRes = recoverItemsList(sub.items || [], now, pending)
       let subChanged = subItemsRes.changed
       let items = subItemsRes.items
       let status = sub.status
@@ -137,7 +159,8 @@ export function recoverInterruptedSession(
     nextGoal = { ...nextGoal, status: 'awaiting_review', updatedAt: now }
   }
 
-  if (!changed) {
+  const restored = recoverAssetItems(rootRes.items, agentTasks)
+  if (!changed && restored === rootRes.items) {
     return { session, changed: false }
   }
 
@@ -145,7 +168,8 @@ export function recoverInterruptedSession(
     changed: true,
     session: {
       ...session,
-      items: rootRes.items,
+      agentTasks,
+      items: restored,
       subAgents: nextSubs,
       iterationGoal: nextGoal,
       updatedAt: now

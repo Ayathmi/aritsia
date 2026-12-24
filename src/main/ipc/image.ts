@@ -1,4 +1,5 @@
 import { retainedImages, finalImageCount } from '../../core/image-delivery'
+import { notifyImage } from '../../core/task-notices'
 import { ipcMain } from 'electron'
 import fs from 'fs'
 import path from 'path'
@@ -83,12 +84,12 @@ export function registerImageHandlers(services: ImageServices): void {
           if (targetPath && (ext === '.bmp' || ext === '.gif')) {
             const convOut = path.join(
               batchOutputDir ?? storage.getCacheDir(),
-              `conv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.png`
+              `conv_${crypto.randomUUID()}.png`
             )
             await python.call('convert_to_png', {
               source_path: targetPath,
               output_path: convOut
-            })
+            }, undefined, controller.signal)
             normalizedAttachments.push({ ...att, path: convOut })
           } else {
             normalizedAttachments.push(att)
@@ -108,18 +109,17 @@ export function registerImageHandlers(services: ImageServices): void {
           emit
         })
 
-        for (const img of images) {
-          if (batchOutputDir) controller.signal.throwIfAborted()
+        await Promise.all(images.map(async (img) => {
           try {
             const meta = await python.call<ImageInspectResult>('inspect_image', {
               file_path: img.path
-            })
+            }, undefined, controller.signal)
             img.width = meta.width
             img.height = meta.height
           } catch {
             // optional metadata
           }
-        }
+        }))
 
         if (batchOutputDir) controller.signal.throwIfAborted()
 
@@ -186,11 +186,7 @@ export function registerImageHandlers(services: ImageServices): void {
           previewImages: images.map((i) => i.path)
         })
 
-        notifyUser(
-          settings.locale === 'zh_CN' ? 'Aritsia 图像生成完成' : 'Aritsia Image Ready',
-          `${finalImageCount(images)} image(s) · ${payload.params.model}`,
-          true
-        )
+        notifyImage(notifyUser, settings.locale === 'zh_CN', payload, finalImageCount(images))
 
         return { ok: true, images }
       } catch (err) {
@@ -218,11 +214,7 @@ export function registerImageHandlers(services: ImageServices): void {
             label: `Image Gen Failed (${payload.params.model})`,
             detail: errMsg
           })
-          notifyUser(
-            settings.locale === 'zh_CN' ? 'Aritsia 生图失败' : 'Aritsia Image Generation Failed',
-            errMsg.slice(0, 140),
-            false
-          )
+          notifyImage(notifyUser, settings.locale === 'zh_CN', payload, finalImageCount(images), errMsg)
         }
         emit({
           requestId: payload.requestId,

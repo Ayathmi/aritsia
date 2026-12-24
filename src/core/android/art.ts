@@ -241,7 +241,7 @@ export function createArt(getEnv: GetEnv, loadSettings: AritsiaBridge['settings'
     mergeToPsd: async (payload) => {
       const env = await getEnv()
       const stem = basename(payload.sourcePsdPath).replace(/\.ps[db]$/i, '') || 'merged'
-      const tmpTarget = joinPath(env.cacheDir, `${stem}_aritsia_${Date.now()}.psd`)
+      const tmpTarget = joinPath(env.cacheDir, `${stem}_aritsia_${crypto.randomUUID()}.psd`)
       const res = await callPython<{ outputPath: string; layerName: string; backupPath?: string | null; mtimeMs?: number }>(
         'merge_image_into_psd',
         {
@@ -373,7 +373,7 @@ export function createArt(getEnv: GetEnv, loadSettings: AritsiaBridge['settings'
       const env = await getEnv()
       const rawB64 = String(payload.dataUrl || '').replace(/^data:image\/[^;]+;base64,/, '')
       const suggested = payload.suggestedName || `aritsia_doc_${Date.now()}.png`
-      const tmpPath = joinPath(env.cacheDir, 'office_captures', `tmp_${Date.now()}.png`)
+      const tmpPath = joinPath(env.cacheDir, 'office_captures', `tmp_${crypto.randomUUID()}.png`)
       await invokeNative('fs.writeBase64', { path: tmpPath, base64: rawB64 })
       const saved = await invokeNative<{ canceled: boolean; outputPath?: string }>(
         'dialog.saveFile',
@@ -398,7 +398,7 @@ export function createArt(getEnv: GetEnv, loadSettings: AritsiaBridge['settings'
         env.cacheDir,
         'office_captures',
         safeSession,
-        `${safeStem}_${Date.now()}.png`
+        `${safeStem}_${crypto.randomUUID()}.png`
       )
       await invokeNative('fs.writeBase64', { path: outPath, base64: rawB64 })
       return { path: outPath }

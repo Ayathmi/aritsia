@@ -29,7 +29,7 @@ interface NativeHttpRequest {
 
 // Stub only native I/O. The text turn must dispatch a real generate_image tool and
 // feed its result into the next text request, even if the image gateway refuses it.
-function createHost(status: number, spawnChild = false, layer_mode?: 'svg' | 'raster', timeout = false) {
+function createHost(status: number, spawnChild: false | 'instant' | 'continuable' = false, layer_mode?: 'svg' | 'raster', timeout = false) {
   const text: NativeHttpRequest[] = []
   const images: NativeHttpRequest[] = []
   const saved: string[] = []
@@ -71,7 +71,7 @@ function createHost(status: number, spawnChild = false, layer_mode?: 'svg' | 'ra
             }
             text.push(params)
             const call = spawnChild && text.length === 1
-              ? { id: 'spawn', type: 'function', function: { name: 'spawn_subagent', arguments: JSON.stringify({ task: prompt }) } }
+              ? { id: 'spawn', type: 'function', function: { name: 'spawn_subagent', arguments: JSON.stringify({ task: prompt, mode: spawnChild }) } }
               : { id: 'make-image', type: 'function', function: { name: 'generate_image', arguments: JSON.stringify({ prompt, layer_mode }) } }
             const choice = text.length <= (spawnChild ? 2 : 1)
               ? { message: { tool_calls: [call] }, finish_reason: 'tool_calls' }
@@ -174,8 +174,25 @@ it.each([200, 403, 503])('routes Android generate_image to the selected native G
   expect(saved).toEqual(status === 403 ? [] : ['QUJD'])
 })
 
+it('blocks an instant Android child attempting to spend the parent image budget', async () => {
+  const { bridge, text, images } = createHost(200, 'instant')
+  const [workspace] = await bridge.workspace.list()
+  const session = await bridge.session.create({ workspaceId: workspace.id, kind: 'chat' })
+  const result = await bridge.openai.sendText({
+    requestId: 'parent', sessionId: session.id, workspaceId: workspace.id, itemId: 'reply',
+    providerId: 'chat', model: 'text-model', imageProviderId: 'creative', imageModel, controlMode: 'assisted_review',
+    history: [{ id: 'user', role: 'user', mode: 'text', createdAt: 1, content: 'Inspect the poster brief' }]
+  })
+  expect(result).toEqual({ ok: true })
+  expect(images).toHaveLength(0)
+  expect(JSON.parse(text[1].body).tools).not.toContainEqual(expect.objectContaining({
+    function: expect.objectContaining({ name: 'generate_image' })
+  }))
+  expect(JSON.parse(JSON.parse(text[2].body).messages.at(-1).content)).toMatchObject({ ok: false })
+})
+
 it('shares the selected image provider with a child but keeps child tools and images on the child timeline', async () => {
-  const { bridge, text, images, taskCounts } = createHost(200, true)
+  const { bridge, text, images, taskCounts } = createHost(200, 'continuable')
   const [workspace] = await bridge.workspace.list()
   const session = await bridge.session.create({ workspaceId: workspace.id, kind: 'chat' })
   const generatedBy: (string | undefined)[] = []

@@ -1,6 +1,8 @@
+import { ListChecks } from 'lucide-react'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Plus,
+  PenLine,
   ArrowUp,
   Sparkles,
   MessageSquare,
@@ -342,6 +344,31 @@ export const Composer: React.FC<ComposerProps> = ({
       ? [{ icon: ImageIcon, label: locale === 'zh_CN' ? '从相册添加' : 'Add from Photos', run: handlePickPhotos }]
       : []),
     { icon: FolderOpen, label: t(locale, 'browseWorkspaceFiles'), run: () => setWsFilePickerOpen(true) },
+    ...(composerMode === 'text' && !isInstantSubAgent ? [{
+      icon: ListChecks,
+      label: zh ? '批准并开始长任务' : 'Authorize a long task',
+      run: () => {
+        if (!composerPrompt.trim() && !composerAttachments.length) {
+          showToast(zh ? '请先输入任务要求' : 'Describe the task first')
+          return
+        }
+        if (currentControlMode === 'read_only' || currentControlMode === 'fill_prompt') {
+          showToast(zh ? '请先选择可执行工具的权限档位' : 'Choose a tool-enabled mode first')
+          return
+        }
+        useAppStore.getState().showTasks('plan')
+      }
+    }, {
+      icon: PenLine,
+      label: zh ? '帮我填写生图提示词' : 'Prepare an image prompt',
+      run: () => {
+        if (!composerPrompt.trim() && !composerAttachments.length) {
+          showToast(zh ? '请先输入画面要求或添加参考图' : 'Describe an image or attach a reference first.')
+          return
+        }
+        return sendTextMessage(undefined, undefined, { fillPrompt: true })
+      }
+    }] : []),
     { icon: Workflow, label: locale === 'zh_CN' ? '工作流' : 'Workflows', run: () => setWorkflowModalOpen(true) },
     ...(!isAndroid
       ? [{ icon: Layers, label: locale === 'zh_CN' ? '批处理' : 'Batch Art', run: () => setBatchModalOpen(true) }]

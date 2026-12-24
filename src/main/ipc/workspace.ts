@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron'
 import type { Session } from '@shared/types'
+import { mergeSessionActivity } from '@shared/session-activity'
 import type { IpcServices } from './services'
 
 export function registerWorkspaceHandlers({ storage }: Pick<IpcServices, 'storage'>): void {
@@ -38,7 +39,7 @@ export function registerWorkspaceHandlers({ storage }: Pick<IpcServices, 'storag
   )
 
   ipcMain.handle('session:save', (_ev, session: Session) => {
-    return storage.saveSession(session)
+    return storage.saveSession(mergeSessionActivity(storage.getSession(session.id), session))
   })
 
   ipcMain.handle('session:delete', (_ev, id: string) => {

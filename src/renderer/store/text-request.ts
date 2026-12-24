@@ -1,3 +1,4 @@
+import { createTaskControls } from './task-controls'
 import type { TextRequestSlice, GetAppState, SetAppState } from './app-state'
 import { requestRelay } from '@shared/model-vendors'
 import { t } from '@shared/i18n'
@@ -10,22 +11,26 @@ import {
 export function createTextRequestSlice(set: SetAppState, get: GetAppState): TextRequestSlice {
   return {
     activeTextTasks: {},
+    ...createTaskControls(set, get),
 
-    sendTextMessage: async (overrideText, overrideAttachments) => {
+    sendTextMessage: async (overrideText, overrideAttachments, options) => {
       const st = get()
       if (!st.settings) return
 
-      const session = sessionForSend(st, st.settings)
+      const resume = options?.resume
+      const prior = resume?.task
+      const session = prior ? st.sessions.find(s => s.id === prior.sessionId) : sessionForSend(st, st.settings)
       if (!session) return
 
       const promptText = (overrideText ?? st.composerPrompt).trim()
       const attachments = overrideAttachments ?? st.composerAttachments
-      if (!promptText && attachments.length === 0) return
+      if (!prior && !promptText && attachments.length === 0) return
 
-      const activeSubId = st.activeAgentBySession[session.id] || null
+      const activeSubId = prior ? prior.agentId === session.id ? null : prior.agentId : st.activeAgentBySession[session.id] || null
       const activeSub = activeSubId
         ? (session.subAgents || []).find((sub) => sub.id === activeSubId) || null
         : null
+      if (activeSubId && !activeSub) return
       if (get().activeTextTasks[activeSub?.id ?? session.id] || activeSub?.status === 'running') return
 
       // Item #8: Instant SubAgents are strictly model-only and cannot receive direct user messages
@@ -34,13 +39,13 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
         return
       }
 
-      const model =
+      const model = prior?.model ||
         activeSub?.selectedTextModel || session.selectedTextModel || st.settings.defaultTextModel
-      const textProviderId =
+      const textProviderId = prior?.providerId ||
         activeSub?.selectedTextProviderId ||
         session.selectedTextProviderId ||
         st.settings.defaultTextProviderId
-      const { imageModel, imageProviderId, nanoBanana3 } = selectedImageConfig(st.settings, session, activeSub)
+      const { imageModel, imageProviderId, nanoBanana3 } = selectedImageConfig(st.settings, session, prior ? { selectedImageModel: prior.imageModel, selectedImageProviderId: prior.imageProviderId } : activeSub)
       if (textProviderId && !st.settings.providers.some((p) => p.id === textProviderId)) {
         st.showToast(st.settings.locale === 'zh_CN' ? '原供应商已移除，请重新选择文本模型' : 'Provider removed. Select a text model again.')
         return
@@ -78,8 +83,8 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
         isStreaming: true
       }
 
-      const effectiveControlMode: ControlMode =
-        session.controlMode || st.settings.controlMode || 'read_only'
+      const sessionMode = session.controlMode || st.settings.controlMode || 'read_only'
+      const effectiveControlMode: ControlMode = options?.fillPrompt ? 'fill_prompt' : sessionMode
       const supportsGoalMode =
         effectiveControlMode === 'accelerate' || effectiveControlMode === 'unrestricted'
       const nextGoal =
@@ -93,7 +98,22 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
       let updatedSession: Session
       let historyToSend: TimelineItem[]
 
-      if (activeSub) {
+      if (prior) {
+        if (prior.mode !== effectiveControlMode || prior.workspaceId !== session.workspaceId) {
+          st.showToast(st.settings.locale === 'zh_CN' ? '请先恢复任务原有权限档位和工作区' : 'Restore the task’s original mode and workspace first')
+          return
+        }
+        const items = activeSub?.items ?? session.items
+        const begin = items.findIndex(i => i.id === prior.userItemId)
+        if (begin < 0) return
+        const end = items.findIndex((i, index) => index > begin && i.role === 'user')
+        historyToSend = items.slice(0, end < 0 ? items.length : end)
+        // The preserved user message is the authority. Resuming is not a new user instruction.
+        updatedSession = activeSub ? {
+          ...session, subAgents: session.subAgents?.map(s => s.id === activeSub.id
+            ? { ...s, status: 'running', activationCount: s.activationCount + 1, updatedAt: now, items: [...s.items, assistantPlaceholder] } : s)
+        } : { ...session, items: [...session.items, assistantPlaceholder], hasError: false }
+      } else if (activeSub) {
         historyToSend = [...activeSub.items, userItem]
         updatedSession = {
           ...session,
@@ -115,7 +135,7 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
           ...session,
           started: true,
           hasError: false,
-          controlMode: effectiveControlMode,
+          controlMode: sessionMode,
           iterationGoal: nextGoal,
           status: session.status === 'error' ? 'active' : session.status,
           title: !session.started ? summarizeTitle(promptText, attachments, session.kind) : session.title,
@@ -133,9 +153,9 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
 
       set((prev) => ({
         sessions: withMessage(prev.sessions, updatedSession),
-        activeSessionId: session.id,
-        composerPrompt: overrideText !== undefined ? prev.composerPrompt : '',
-        composerAttachments: overrideAttachments !== undefined ? prev.composerAttachments : [],
+        activeSessionId: prior ? prev.activeSessionId : session.id,
+        composerPrompt: prior || overrideText !== undefined ? prev.composerPrompt : '',
+        composerAttachments: prior || overrideAttachments !== undefined ? prev.composerAttachments : [],
         activeTextTasks: {
           ...prev.activeTextTasks,
           [taskKey]: {
@@ -170,7 +190,9 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
       const resolvedEffort = activeSub?.selectedReasoningEffort ??
         updatedSession.selectedReasoningEffort ?? st.settings.reasoningEffort
 
-      void window.aritsia.openai.sendText({
+      void Promise.resolve(window.aritsia.openai.sendText({
+        taskPlan: options?.taskPlan,
+        taskRun: resume,
         requestId,
         workspaceId: updatedSession.workspaceId,
         sessionId: updatedSession.id,
@@ -183,13 +205,16 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
         imageProviderId,
         imageModel,
         primaryPsdPath: updatedSession.primaryPsdPath,
-        imageDefaults: imageDefaults(st, nanoBanana3),
+        imageDefaults: prior?.defaults ?? imageDefaults(st, nanoBanana3),
         activeGoal:
           !activeSub && supportsGoalMode && nextGoal && nextGoal.status !== 'ended'
             ? nextGoal
             : null,
         history: historyToSend
-      })
+      })).catch((error: unknown) => get().handleTextEvent({
+        type: 'error', error: error instanceof Error ? error.message : String(error), requestId,
+        itemId: assistantItemId, sessionId: session.id, agentId: taskKey
+      }))
     }
   }
 }

@@ -37,6 +37,7 @@ import { VendorIcon } from '../ui/VendorIcon'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ChatImageActions } from './ChatImageActions'
 import { RetryStatus } from './RetryStatus'
+import { LiveImageStrip } from './LiveImageStrip'
 
 interface MessageItemProps {
   item: TimelineItem
@@ -192,7 +193,7 @@ const ToolCallInspectorRow: React.FC<{
   )
 }
 
-const AskQuestionCard: React.FC<{
+export const AskQuestionCard: React.FC<{
   ask: AskQuestionState
   locale: Locale
 }> = ({ ask, locale }) => {
@@ -201,6 +202,7 @@ const AskQuestionCard: React.FC<{
   const [selected, setSelected] = useState<number | 'custom'>(ask.options.length ? 0 : 'custom')
   const [customText, setCustomText] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const queued = useAppStore(s => s.queuedDecisions.includes(ask.askId))
   const groupId = useId()
 
   const submit = async (answer: string, skipped = false) => {
@@ -217,6 +219,9 @@ const AskQuestionCard: React.FC<{
       {ask.question}
     </div>
   )
+  if (queued) return <p className="text-sm text-ag-secondary">
+    {locale === 'zh_CN' ? '已记录决定，等待当前步骤完成' : 'Decision queued'}
+  </p>
   if (ask.status !== 'pending') {
     return (
       <details open={defaultExpanded} className="min-w-0 text-sm text-ag-secondary [overflow-wrap:anywhere]">
@@ -709,22 +714,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
       {item.retry && <RetryStatus locale={locale} retry={item.retry} />}
 
-      {item.partialImagePath && (
-        <div className="relative inline-flex max-w-full overflow-hidden rounded-xl bg-checkerboard">
-          <img
-            src={window.aritsia.toFileUrl(item.partialImagePath)}
-            alt="Partial streaming preview"
-            className="max-h-[300px] object-contain"
-          />
-          <span className="absolute bottom-2 right-2 px-2.5 py-0.5 rounded-full bg-black/60 text-white text-[11px] backdrop-blur-sm">
-            {item.partialImageStage === 'final'
-              ? (locale === 'zh_CN' ? '已收到成图' : 'Image received')
-              : (locale === 'zh_CN' ? '中间预览' : 'Preview')} #{item.partialImageIndex || 1}
-          </span>
-        </div>
-      )}
-
-      {item.images && item.images.length > 0 && (
+      {item.isStreaming && (item.liveImages?.length || item.images?.length) ? (
+        <LiveImageStrip images={[...(item.images || []), ...(item.liveImages || [])]} locale={locale} onOpen={onOpenImageLightbox} />
+      ) : item.images && item.images.length > 0 && (
         <InlineGeneratedImages
           images={item.images}
           locale={locale}

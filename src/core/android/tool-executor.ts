@@ -29,19 +29,15 @@ export function createToolExecutor({
   const { emitText } = tasks
 
   const dispatch = async (
+    callId: string,
     toolName: string,
     args: ToolArgs,
     ctx: ToolContext,
     ws: Workspace | undefined,
     env: NativeEnvInfo,
-    audit: ToolAudit
+    audit: ToolAudit,
+    imageContext: GeneratedImageContext
   ): Promise<ToolResult> => {
-    const imageContext: GeneratedImageContext = {
-      workspaceRoot: ws?.primaryFolder,
-      history: ctx.officeAttachmentHistory || ctx.history,
-      generatedImages: ctx.generatedImages,
-      callPython
-    }
     if (isOfficeAgentTool(toolName)) return officeFiles(toolName, args, ctx, imageContext, env)
     switch (toolName) {
       case 'list_workspace_files':
@@ -55,9 +51,9 @@ export function createToolExecutor({
       case 'set_iteration_goal':
         return setIterationGoal(args, ctx, emitText)
       case 'generate_image':
-        return generateImage(args, ctx, imageContext)
+        return generateImage(args, ctx, imageContext, callId)
       case 'ask_user':
-        return askUser(args, ctx, tasks, appendTraceEvent)
+        return askUser(args, ctx, tasks, appendTraceEvent, callId)
       case 'spawn_subagent':
         return subAgents.spawn(args, ctx, ws, executeTool)
       case 'message_subagent':
@@ -126,9 +122,15 @@ export function createToolExecutor({
     const env = await getEnv()
     const wss = await loadWorkspaces()
     const ws = wss.find((w) => w.id === ctx.workspaceId)
+    const imageContext: GeneratedImageContext = {
+      workspaceRoot: ws?.primaryFolder,
+      history: ctx.officeAttachmentHistory || ctx.history,
+      generatedImages: ctx.generatedImages,
+      callPython: (method, params) => callPython(method, params, ctx.signal)
+    }
     try {
-      await authorizeTool(toolName, args, rawCommand, allowed, ctx, ws, tasks, audit)
-      const { ok, summary, payload, previewImages } = await dispatch(toolName, args, ctx, ws, env, audit)
+      await authorizeTool(toolName, args, rawCommand, allowed, ctx, ws, tasks, audit, callId, imageContext, loadWorkspaces)
+      const { ok, summary, payload, previewImages } = await dispatch(callId, toolName, args, ctx, ws, env, audit, imageContext)
 
       const endedAt = Date.now()
       const exitCode = ok ? 0 : 1

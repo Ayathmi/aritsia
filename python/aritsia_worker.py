@@ -6,6 +6,7 @@ can execute PSD/PNG/GIF/selection/merge tasks with near-zero latency.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -38,7 +39,22 @@ def _ping(**_kwargs: Any) -> Dict[str, Any]:
     }
 
 
+def _review_file_versions(file_paths: list[str]) -> dict[str, str]:
+    """Fingerprint resolved local inputs only. The reviewer receives no file contents."""
+    versions = {}
+    for path in file_paths:
+        if not os.path.isfile(path):
+            raise ValueError("A reviewed file is missing.")
+        with open(path, "rb") as source:
+            digest = hashlib.sha256()
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(block)
+            versions[path] = digest.hexdigest()
+    return versions
+
+
 METHODS: Dict[str, Callable[..., Any]] = {
+    "review_file_versions": _review_file_versions,
     "ping": _ping,
     "inspect_psd": psd_engine.inspect_psd,
     "render_psd_layer_thumb": psd_engine.render_psd_layer_thumb,
@@ -84,6 +100,10 @@ def handle_request(req: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     try:
+        # Check again after acquiring the command queue's lock on the working copy.
+        approved = params.pop("_approved_sources", None)
+        if approved and _review_file_versions(list(approved)) != approved:
+            raise ValueError("Reviewed file changed. Request a fresh approval.")
         result = METHODS[method](**params)
         return {
             "id": req_id,

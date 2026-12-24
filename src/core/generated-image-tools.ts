@@ -8,6 +8,7 @@ export interface GeneratedImageContext {
   generatedImages?: Map<string, GeneratedImageItem>
   workspaceRoot?: string
   callPython: CallPython
+  approvedSources?: Record<string, string>
 }
 
 export function describeGeneratedImage(image: GeneratedImageItem) {
@@ -102,6 +103,7 @@ export async function executeGeneratedImageTool(toolName: string, args: Record<s
   const image = resolveGeneratedImage(args.image_id, ctx)
   const file = await ctx.callPython<{ name: string; relativePath: string; mimeType: string }>('copy_generated_image_to_workspace', {
     workspace_root: ctx.workspaceRoot,
+    ...(ctx.approvedSources && { _approved_sources: ctx.approvedSources }),
     source_path: image.path,
     target_name: args.output_name
   })

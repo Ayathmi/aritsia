@@ -5,6 +5,7 @@ import type {
   AttachmentItem,
   ComposerMode,
   ControlMode,
+  GeneratedImageItem,
   ImageGenEvent,
   ImageGenerationParams,
   Locale,
@@ -25,9 +26,7 @@ export interface ActiveImageTask {
   params: ImageGenerationParams
   originPromptItemId?: string
   sourcePsdPath?: string
-  partialImagePath?: string
-  partialImageIndex?: number
-  partialImageStage?: 'preview' | 'final'
+  liveImages?: GeneratedImageItem[]
   retry?: RetryProgress
   startedAt: number
 }
@@ -144,7 +143,13 @@ export interface ComposerSlice extends ComposerDraft {
 
 export interface TextRequestSlice {
   activeTextTasks: Record<string, ActiveTextTask>
-  sendTextMessage: (overrideText?: string, overrideAttachments?: AttachmentItem[]) => Promise<void>
+  queuedDecisions: string[]
+  taskCenter: 'list' | 'plan' | null
+  showTasks: (view: 'list' | 'plan' | null) => void
+  resumeTask: (id: string, changes?: import('@shared/agent-task').TaskPlan, decision?: import('@shared/agent-task').TaskDecision, acknowledgeUnknown?: string[]) => Promise<void>
+  stopTask: (id: string) => Promise<void>
+  flushTaskDecision: (id: string) => void
+  sendTextMessage: (overrideText?: string, overrideAttachments?: AttachmentItem[], options?: { fillPrompt?: boolean; taskPlan?: import('@shared/agent-task').TaskPlan; resume?: import('@shared/agent-task').TaskResume }) => Promise<void>
 }
 
 export interface ImageRequestSlice {

@@ -1,3 +1,5 @@
+import { attenuateSubAgentMode } from '@shared/capability-policy'
+import { shareTask } from '../task-run'
 import type { GeneratedImageItem, SubAgentMode, SubAgentSession, TimelineItem, Workspace } from '@shared/types'
 import { requestRelay } from '@shared/model-vendors'
 import { canAgentCommunicate, getAgentDepth } from '../pure-engine'
@@ -9,9 +11,9 @@ import type { ExecuteTool, ToolArgs, ToolContext, ToolResult } from './tool-cont
 import { rejectedToolAudit } from '../tool-audit'
 
 export function createSubAgentTools(
-  { loadSessions, persistSession }: SessionStore,
+  { loadSessions, mutateSession }: SessionStore,
   { appendTraceEvent, stopSubAgent }: AgentControl,
-  { emitText, subAgentControllers }: Tasks,
+  { emitText, subAgentControllers, followParent }: Tasks,
   requestText: ModelRequests['requestText']
 ) {
   const spawn = async (
@@ -33,15 +35,16 @@ export function createSubAgentTools(
     if (depth >= 4) throw new Error('Maximum SubAgent nesting depth (4) reached.')
 
     const now = Date.now()
-    const subId = `sub_${now}_${Math.random().toString(36).slice(2, 6)}`
+    const subId = 'sub_' + crypto.randomUUID()
+    const requestId = 'subreq_' + subId
     const userItem: TimelineItem = {
-      id: `msg_su_${now}`,
+      id: 'msg_su_' + subId,
       role: 'user',
       mode: 'text',
       createdAt: now,
       content: taskPrompt
     }
-    const assistantItemId = `msg_sa_${now + 1}`
+    const assistantItemId = 'msg_sa_' + subId
     const assistantPlaceholder: TimelineItem = {
       id: assistantItemId,
       role: 'assistant',
@@ -74,36 +77,38 @@ export function createSubAgentTools(
       items: [userItem, assistantPlaceholder]
     }
 
-    await persistSession({ ...root, subAgents: [...(root.subAgents || []), sub] })
-    emitText({
-      requestId: `sub_create_${now}`,
-      sessionId: ctx.sessionId,
-      agentId: subId,
-      itemId: '',
-      type: 'subagent_updated',
-      subAgent: sub
-    })
-    await appendTraceEvent(ctx.sessionId, {
-      id: `tr_edge_${now}`,
-      kind: 'edge',
-      fromAgentId: ctx.agentId,
-      toAgentId: subId,
-      edgeType: 'spawn',
-      timestamp: now,
-      label: `Spawn ${title} (${mode})`,
-      detail: taskPrompt
-    })
-
+    ctx.signal.throwIfAborted()
     const subCtrl = new AbortController()
+    const unlinkNotices = followParent(requestId, ctx.requestId)
+    shareTask(ctx.signal, subCtrl.signal)
     subAgentControllers.set(subId, subCtrl)
     const onParentAbort = () => subCtrl.abort()
     ctx.signal.addEventListener('abort', onParentAbort, { once: true })
 
+    let created = false
     try {
+      const saved = await mutateSession(ctx.sessionId, (current) => {
+        subCtrl.signal.throwIfAborted()
+        const existing = current.subAgents || []
+        if (existing.filter(s => s.status === 'running').length >= 6) {
+          throw new Error('Maximum concurrent SubAgents (6) reached.')
+        }
+        return { ...current, subAgents: [...existing, sub] }
+      })
+      if (!saved) throw new Error('Root session no longer exists')
+      created = true
+      emitText({ requestId, sessionId: ctx.sessionId, agentId: subId, itemId: '',
+        type: 'subagent_updated', subAgent: sub })
+      await appendTraceEvent(ctx.sessionId, {
+        id: 'tr_edge_' + subId, kind: 'edge', fromAgentId: ctx.agentId, toAgentId: subId,
+        edgeType: 'spawn', timestamp: now, label: `Spawn ${title} (${mode})`, detail: taskPrompt
+      })
+      subCtrl.signal.throwIfAborted()
       const childHistory = [userItem]
       const childToolCtx = {
         ...ctx,
-        requestId: `subreq_${subId}`,
+        controlMode: attenuateSubAgentMode(ctx.controlMode, mode),
+        requestId,
         agentId: subId,
         itemId: assistantItemId,
         history: childHistory,
@@ -112,7 +117,7 @@ export function createSubAgentTools(
         signal: subCtrl.signal,
         generatedCountThisTurn: 0,
         protectedToolCallsThisTurn: 0,
-        officeContentRead: false
+        officeContentRead: ctx.officeContentRead
       }
       const outcome = await requestText({
         requestId: childToolCtx.requestId,
@@ -122,8 +127,8 @@ export function createSubAgentTools(
         settings: ctx.settings,
         providerId: ctx.textProviderId,
         model: ctx.textModel,
-        controlMode: ctx.controlMode,
-        allowSubAgents: depth + 1 < 4,
+        controlMode: childToolCtx.controlMode,
+        allowSubAgents: mode !== 'instant' && depth + 1 < 4,
         maxToolCalls: (ws?.budgetLimits || ctx.settings.budgetLimits)?.maxToolCallsPerTask,
         systemPromptOverride: `You are SubAgent "${title}" (${role}). Complete your parent agent's task clearly and concisely.`,
         history: childHistory,
@@ -136,31 +141,22 @@ export function createSubAgentTools(
         executeTool: (cId, tName, rArgs) => executeTool(cId, tName, rArgs, childToolCtx)
       })
 
-      const freshRoot = (await loadSessions()).get(ctx.sessionId)
-      if (freshRoot) {
-        const doneSub: SubAgentSession = {
-          ...sub,
-          status: 'completed',
+      subCtrl.signal.throwIfAborted()
+      const freshRoot = await mutateSession(ctx.sessionId, (current) => ({
+        ...current,
+        subAgents: current.subAgents?.map(x => x.id !== subId || x.status !== 'running' ? x : {
+          ...x, status: 'completed', updatedAt: Date.now(),
           contextUsedTokens: outcome.usage.contextTokens || outcome.usage.totalTokens,
-          updatedAt: Date.now(),
-          items: [
-            userItem,
-            {
-              ...assistantPlaceholder,
-              content: outcome.text,
-              reasoning: outcome.reasoning,
-              images: [...childToolCtx.generatedImages.values()],
-              isStreaming: false,
-              usage: outcome.usage
-            }
-          ]
-        }
-        await persistSession({
-          ...freshRoot,
-          subAgents: (freshRoot.subAgents || []).map((x) => (x.id === subId ? doneSub : x))
+          items: x.items.map(item => item.id !== assistantItemId ? item : {
+            ...item, content: outcome.text, reasoning: outcome.reasoning,
+            images: [...childToolCtx.generatedImages.values()],
+            isStreaming: false, isReasoningActive: false, usage: outcome.usage
+          })
         })
+      }))
+      if (freshRoot) {
         emitText({
-          requestId: `sub_done_${Date.now()}`,
+          requestId,
           sessionId: ctx.sessionId,
           agentId: subId,
           itemId: assistantItemId,
@@ -170,7 +166,7 @@ export function createSubAgentTools(
         })
       }
       await appendTraceEvent(ctx.sessionId, {
-        id: `tr_ret_${Date.now()}`,
+        id: 'tr_ret_' + subId,
         kind: 'edge',
         fromAgentId: subId,
         toAgentId: ctx.agentId,
@@ -184,7 +180,25 @@ export function createSubAgentTools(
         summary: `SubAgent "${title}" completed`,
         payload: { ok: true, subagent_id: subId, mode, reply: outcome.text }
       }
+    } catch (error) {
+      if (created) {
+        const aborted = subCtrl.signal.aborted
+        const message = aborted ? 'ABORTED' : error instanceof Error ? error.message : String(error)
+        await mutateSession(ctx.sessionId, current => ({
+          ...current,
+          subAgents: current.subAgents?.map(s => s.id !== subId || s.status !== 'running' ? s : {
+            ...s, status: aborted ? 'stopped' : 'error', updatedAt: Date.now(),
+            items: s.items.map(i => i.id === assistantItemId ? {
+              ...i, error: aborted ? undefined : message, isStreaming: false, isReasoningActive: false
+            } : i)
+          })
+        }))
+        emitText({ requestId, sessionId: ctx.sessionId, agentId: subId, itemId: assistantItemId,
+          type: 'error', error: message })
+      }
+      throw error
     } finally {
+      unlinkNotices()
       subAgentControllers.delete(subId)
       ctx.signal.removeEventListener('abort', onParentAbort)
     }
@@ -199,7 +213,7 @@ export function createSubAgentTools(
     if (!check.allowed) throw new Error(check.reason || 'Hierarchy violation')
 
     await appendTraceEvent(ctx.sessionId, {
-      id: `tr_msg_${Date.now()}`,
+      id: 'tr_msg_' + crypto.randomUUID(),
       kind: 'edge',
       fromAgentId: ctx.agentId,
       toAgentId: targetId,

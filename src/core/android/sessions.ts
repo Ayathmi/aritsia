@@ -1,14 +1,14 @@
 import type { AritsiaBridge } from '@shared/bridge-types'
 import type { Session } from '@shared/types'
+import { mergeSessionActivity } from '@shared/session-activity'
 import { invokeNative } from '../native-protocol'
 import { joinPath, sanitizeFsName } from '../path-utils'
 import type { GetEnv } from './environment'
 
 export function createSessions(getEnv: GetEnv, loadSettings: AritsiaBridge['settings']['get']) {
-  let sessionsCache: Map<string, Session> | null = null
-
-  const loadSessions = async (): Promise<Map<string, Session>> => {
-    if (sessionsCache) return sessionsCache
+  let sessionsCache: Promise<Map<string, Session>> | undefined
+  const loadSessions = () => sessionsCache ??= readSessions()
+  async function readSessions(): Promise<Map<string, Session>> {
     const env = await getEnv()
     const raw = await invokeNative<string | null>('fs.readText', {
       path: joinPath(env.storageRoot, 'sessions-index.json')
@@ -36,28 +36,44 @@ export function createSessions(getEnv: GetEnv, loadSettings: AritsiaBridge['sett
         // ignore
       }
     }
-    sessionsCache = map
     return map
   }
 
-  const persistSession = async (session: Session): Promise<Session> => {
-    const map = await loadSessions()
+  let writes: Promise<unknown> = Promise.resolve()
+  function serialize<T>(write: () => Promise<T>) {
+    const result = writes.then(write)
+    writes = result.catch(() => {})
+    return result
+  }
+  const write = async (map: Map<string, Session>, session: Session) => {
     const env = await getEnv()
     const next: Session = { ...session, updatedAt: Date.now() }
-    map.set(next.id, next)
     await invokeNative('fs.writeText', {
       path: joinPath(env.storageRoot, 'sessions', `${next.id}.json`),
       content: JSON.stringify(next)
     })
-    await invokeNative('fs.writeText', {
+    if (!map.has(next.id)) await invokeNative('fs.writeText', {
       path: joinPath(env.storageRoot, 'sessions-index.json'),
-      content: JSON.stringify(Array.from(map.keys()))
+      content: JSON.stringify([...map.keys(), next.id])
     })
+    map.set(next.id, next)
     return structuredClone(next)
   }
 
+  // The read and mutation belong in the same queue entry as the file write.
+  const mutateSession = (id: string, change: (current: Session) => Session) => serialize(async () => {
+    const map = await loadSessions()
+    const current = map.get(id)
+    if (current) return write(map, change(current))
+  })
+  const persistSession = (session: Session) => serialize(async () => {
+    const map = await loadSessions()
+    return write(map, mergeSessionActivity(map.get(session.id), session))
+  })
+
   const session: AritsiaBridge['session'] = {
     list: async () => {
+      await writes
       const map = await loadSessions()
       return Array.from(map.values())
         .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -97,7 +113,7 @@ export function createSessions(getEnv: GetEnv, loadSettings: AritsiaBridge['sett
       return persistSession(sess)
     },
     save: persistSession,
-    delete: async (id) => {
+    delete: (id) => serialize(async () => {
       const map = await loadSessions()
       const env = await getEnv()
       map.delete(id)
@@ -109,10 +125,10 @@ export function createSessions(getEnv: GetEnv, loadSettings: AritsiaBridge['sett
         content: JSON.stringify(Array.from(map.keys()))
       })
       return true
-    }
+    })
   }
 
-  return { session, loadSessions, persistSession }
+  return { session, loadSessions, mutateSession }
 }
 
 export type SessionStore = ReturnType<typeof createSessions>

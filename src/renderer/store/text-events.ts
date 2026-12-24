@@ -1,3 +1,4 @@
+import { replaceTask } from '@shared/agent-task'
 import type { TextEventsSlice, GetAppState, SetAppState } from './app-state'
 import { t } from '@shared/i18n'
 import type { TimelineItem } from '@shared/types'
@@ -37,6 +38,13 @@ export function createTextEventsSlice(set: SetAppState, get: GetAppState, saves:
           (item) => item.id === ev.itemId && item.isStreaming
         ))
       ) {
+        return
+      }
+
+      if (ev.type === 'task_update' && ev.task) {
+        const next = replaceTask(session, ev.task)
+        set({ sessions: st.sessions.map(s => s.id === next.id ? next : s) })
+        saves.saveNow(next)
         return
       }
 
@@ -220,6 +228,7 @@ export function createTextEventsSlice(set: SetAppState, get: GetAppState, saves:
           }
         })
         saves.saveNow(result.session)
+        get().flushTaskDecision(taskKey)
         return
       }
 

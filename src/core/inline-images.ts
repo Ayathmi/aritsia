@@ -1,3 +1,4 @@
+import { recordAsset } from './task-run'
 import type { GeneratedImageItem, ImageReceipt } from '@shared/types'
 import type { TextTurnOptions } from './text-turn'
 
@@ -30,11 +31,14 @@ export class InlineImages {
     const receipt = { requestId, model, event, index, stage, receivedAt: Date.now(), attempt: this.attempt }
     this.pending.push(Promise.resolve().then(async () => {
       const path = await saveInlineImage(data)
-      if (stage === 'preview' && !this.published) {
+      const file = { id: 'img_' + crypto.randomUUID(), path, revisedPrompt, receipt }
+      recordAsset(this.options.signal, requestId, file)
+      if (!this.published) {
         const { sessionId, agentId, itemId } = this.options
-        this.options.emit({ type: 'partial_image', imagePath: path, partialIndex: index, requestId, sessionId, agentId, itemId })
+        this.options.emit({ type: 'partial_image', imagePath: path, partialIndex: index, requestId, sessionId, agentId, itemId,
+          imageId: file.id, imageReceipt: receipt, images: [file] })
       }
-      return { id: 'img_' + crypto.randomUUID(), path, revisedPrompt, receipt }
+      return file
     }).catch((error) => { this.failure = error; return undefined }))
   }
 

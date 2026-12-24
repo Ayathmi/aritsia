@@ -129,6 +129,7 @@ export async function generateComfyUi(req: LocalImageRequest, baseUrl: string, i
     }) as { prompt_id?: string }
     const promptId = queued.prompt_id
     if (!promptId) throw new Error('ComfyUI did not return a prompt_id')
+    req.delivery.markAccepted()
     const historyUrl = baseUrl + '/history/' + encodeURIComponent(promptId)
     history = pollHistory(historyUrl, promptId, polling.signal, io.json)
       .then(push, error => { if (!polling.signal.aborted) push({ error }) })

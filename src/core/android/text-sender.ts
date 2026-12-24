@@ -1,5 +1,9 @@
+import { reviewIntent } from '../assisted-review'
 import type { AritsiaBridge } from '@shared/bridge-types'
+import { outputFolder } from '@shared/agent-task'
+import { TaskRun, replayContext, taskEndpointScope } from '../task-run'
 import { workspaceInstructions } from '@shared/agent-instructions'
+import { TurnNotices } from '../task-notices'
 import { getModelContextLimit } from '@shared/models'
 import { insertCompactionCheckpoint } from '@shared/timelineQueue'
 import type { ControlMode, GeneratedImageItem, TimelineItem, TokenUsageInfo } from '@shared/types'
@@ -23,19 +27,30 @@ export function createTextSender(
     const settings = await loadSettings()
     const workspace = (await loadWorkspaces()).find((item) => item.id === payload.workspaceId)
     const env = await getEnv()
-    const generatedDir = joinPath(env.generatedDir, sanitizeFsName(payload.workspaceId, 'ws'))
+    let generatedDir = joinPath(env.generatedDir, sanitizeFsName(payload.workspaceId, 'ws'))
     const activeAgentId = payload.agentId || payload.sessionId
     const isSubTurn = Boolean(payload.agentId && payload.agentId !== payload.sessionId)
 
+    const notices = new TurnNotices(notifyAndroid, settings.locale === 'zh_CN', payload.sessionId,
+      isSubTurn ? activeAgentId : null, payload.model)
     const { signal, finish } = tasks.start(
       payload.requestId,
       settings.locale === 'zh_CN' ? 'Aritsia 正在运行' : 'Aritsia Running',
       payload.model,
-      isSubTurn ? activeAgentId : undefined
+      payload.sessionId,
+      isSubTurn ? activeAgentId : undefined,
+      notices
     )
     const startedAt = Date.now()
+    let task: TaskRun | undefined
     try {
       const controlMode: ControlMode = payload.controlMode || settings.controlMode || 'read_only'
+      if (controlMode !== 'read_only' && controlMode !== 'fill_prompt') {
+        const folder = outputFolder((payload.taskPlan ?? payload.taskRun?.task.plan)?.outputFolder)
+        if (folder) generatedDir = joinPath(generatedDir, folder)
+        task = new TaskRun(payload, settings, workspace?.budgetLimits || settings.budgetLimits, signal, emitText,
+          workspace?.primaryFolder, await taskEndpointScope(payload, settings))
+      }
       const lastUser = [...payload.history].reverse().find((it) => it.role === 'user')
       const userAttNote =
         lastUser?.attachments && lastUser.attachments.length > 0
@@ -101,7 +116,7 @@ export function createTextSender(
       }
 
       const toolCtx = {
-        logAudit,
+        logAudit, audit, recordUsage, reviewIntent: reviewIntent(payload.history),
         requestId: payload.requestId,
         workspaceId: payload.workspaceId,
         sessionId: payload.sessionId,
@@ -121,7 +136,7 @@ export function createTextSender(
         settings,
         history: effectiveHistory,
         officeAttachmentHistory: payload.history,
-        generatedImages: new Map<string, GeneratedImageItem>(),
+        generatedImages: task?.assetsFor(activeAgentId) ?? new Map<string, GeneratedImageItem>(),
         primaryPsdPath: payload.primaryPsdPath,
         currentGoal: payload.activeGoal ?? null,
         generatedDir,
@@ -153,9 +168,10 @@ export function createTextSender(
         executeTool:
           controlMode === 'read_only'
             ? undefined
-            : (cId, name, rawArgs) => executeTool(cId, name, rawArgs, toolCtx)
+            : (cId, name, rawArgs) => executeTool(cId, name, rawArgs, replayContext(toolCtx, cId))
       })
 
+      task?.finish()
       await recordUsage({
         kind: 'text',
         workspaceId: payload.workspaceId,
@@ -182,17 +198,12 @@ export function createTextSender(
         tokensPerSecond: outcome.usage.tokensPerSecond
       })
 
-      notifyAndroid(
-        settings.locale === 'zh_CN' ? 'Aritsia 任务完成' : 'Aritsia Task Completed',
-        (outcome.text || payload.model).replace(/\s+/g, ' ').slice(0, 100),
-        true,
-        payload.sessionId,
-        isSubTurn ? activeAgentId : null
-      )
+      notices.finish(outcome.text || '')
       return { ok: true }
     } catch (err) {
       const aborted = signal.aborted || isAbortError(err)
       const errMsg = err instanceof Error ? err.message : String(err)
+      task?.finish(aborted ? 'ABORTED' : errMsg)
       const partialUsage = (err as Error & { partialUsage?: TokenUsageInfo })?.partialUsage
 
       if (aborted) {
@@ -230,7 +241,7 @@ export function createTextSender(
           error: errMsg
         })
         await appendTraceEvent(payload.sessionId, {
-          id: `tr_err_${Date.now()}`,
+          id: 'tr_err_' + payload.requestId,
           kind: 'point',
           agentId: activeAgentId,
           pointType: 'error',
@@ -238,13 +249,7 @@ export function createTextSender(
           label: 'Task Failed',
           detail: errMsg
         })
-        notifyAndroid(
-          settings.locale === 'zh_CN' ? 'Aritsia 任务失败' : 'Aritsia Task Failed',
-          errMsg.slice(0, 140),
-          false,
-          payload.sessionId,
-          isSubTurn ? activeAgentId : null
-        )
+        notices.finish('', errMsg)
       }
 
       emitText({

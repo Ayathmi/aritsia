@@ -1,4 +1,9 @@
+import { reviewIntent } from '../../core/assisted-review'
+import { outputFolder } from '@shared/agent-task'
+import path from 'node:path'
+import { TaskRun, replayContext, taskEndpointScope } from '../../core/task-run'
 import { workspaceInstructions } from '@shared/agent-instructions'
+import { TurnNotices } from '../../core/task-notices'
 import { ipcMain } from 'electron'
 import type { ControlMode, TextStreamEvent, TraceEvent } from '@shared/types'
 import { renderPdfOfficeScreenshots } from '../pdf-screenshots'
@@ -43,7 +48,7 @@ export function registerTextHandlers(services: TextServices): void {
     async (_ev, payload: Parameters<AritsiaBridge['openai']['sendText']>[0]) => {
       const settings = storage.getSettings()
       const ws = storage.getWorkspace(payload.workspaceId)
-      const generatedDir = ws ? storage.getWorkspaceGeneratedDir(ws) : storage.getCacheDir()
+      let generatedDir = ws ? storage.getWorkspaceGeneratedDir(ws) : storage.getCacheDir()
       const activeAgentId = payload.agentId || payload.sessionId
       const isSubAgentTurn = Boolean(payload.agentId && payload.agentId !== payload.sessionId)
 
@@ -55,8 +60,13 @@ export function registerTextHandlers(services: TextServices): void {
       }
 
       const startedAt = Date.now()
-      const emit = (ev: TextStreamEvent) =>
-        sendToRenderer('openai:textEvent', { ...ev, agentId: ev.agentId ?? activeAgentId })
+      const notices = new TurnNotices(notifyUser, settings.locale === 'zh_CN', payload.sessionId,
+        isSubAgentTurn ? activeAgentId : null, payload.model)
+      const emit = (ev: TextStreamEvent) => {
+        const event = { ...ev, agentId: ev.agentId ?? activeAgentId }
+        notices.observe(event)
+        sendToRenderer('openai:textEvent', event)
+      }
       const onTrace = (tr: TraceEvent) =>
         subAgentManager.appendTraceEvent(payload.sessionId, tr)
       const controlMode: ControlMode = payload.controlMode || settings.controlMode || 'read_only'
@@ -78,7 +88,14 @@ export function registerTextHandlers(services: TextServices): void {
         detail: `${(lastUser?.content || '').slice(0, 8000)}${userAttNote}`.trim()
       })
 
+      let task: TaskRun | undefined
       try {
+        if (controlMode !== 'read_only' && controlMode !== 'fill_prompt') {
+          const folder = outputFolder((payload.taskPlan ?? payload.taskRun?.task.plan)?.outputFolder)
+          if (folder) generatedDir = path.join(generatedDir, folder)
+          task = new TaskRun(payload, settings, ws?.budgetLimits || settings.budgetLimits, controller.signal, emit,
+            ws?.primaryFolder, await taskEndpointScope(payload, settings))
+        }
         const effectiveHistory = await compactTextHistory(
           payload, settings, controller.signal, activeAgentId, emit, onTrace, audit, { workspace: ws, mcpTools }
         )
@@ -90,6 +107,7 @@ export function registerTextHandlers(services: TextServices): void {
           agentId: activeAgentId,
           itemId: payload.itemId,
           controlMode,
+          reviewIntent: reviewIntent(payload.history),
           textProviderId: payload.providerId,
           textModel: payload.model,
           imageProviderId: payload.imageProviderId,
@@ -103,7 +121,7 @@ export function registerTextHandlers(services: TextServices): void {
           settings,
           history: effectiveHistory,
           officeAttachmentHistory: payload.history,
-          generatedImages: new Map(),
+          generatedImages: task?.assetsFor(activeAgentId) ?? new Map(),
           primaryPsdPath: payload.primaryPsdPath,
           currentGoal: payload.activeGoal ?? null,
           generatedDir,
@@ -115,7 +133,6 @@ export function registerTextHandlers(services: TextServices): void {
           saveOfficeDocumentToDevice,
           mcpManager,
           subAgentManager,
-          notifyUser: (title, body) => notifyUser(title, body, false),
           onTrace,
           emitText: emit,
           auditLog: audit,
@@ -123,8 +140,10 @@ export function registerTextHandlers(services: TextServices): void {
           toolCallsThisTurn: 0
         }
 
-        const executeTextAttempt = (provId: string | undefined, mdl: string) =>
-          runTextStreamWithRetry({
+        const executeTextAttempt = (provId: string | undefined, mdl: string) => {
+          toolCtx.textProviderId = provId
+          toolCtx.textModel = mdl
+          return runTextStreamWithRetry({
             audit,
             requestId: payload.requestId,
             sessionId: payload.sessionId,
@@ -150,8 +169,9 @@ export function registerTextHandlers(services: TextServices): void {
             executeTool:
               controlMode === 'read_only'
                 ? undefined
-                : (callId, name, rawArgs) => executeSafeAgentTool(callId, name, rawArgs, toolCtx)
+                : (callId, name, rawArgs) => executeSafeAgentTool(callId, name, rawArgs, replayContext(toolCtx, callId))
           })
+        }
 
         const outcome = await runWithTextFailover(payload, settings.taskRouting, executeTextAttempt)
 
@@ -170,6 +190,7 @@ export function registerTextHandlers(services: TextServices): void {
           durationMs: Date.now() - startedAt
         })
 
+        task?.finish()
         emit({
           requestId: payload.requestId,
           sessionId: payload.sessionId,
@@ -194,17 +215,13 @@ export function registerTextHandlers(services: TextServices): void {
           // non-fatal
         }
 
-        // Item #17: System notification on task completion (when app is in background/unfocused)
-        notifyUser(
-          settings.locale === 'zh_CN' ? 'Aritsia 任务完成' : 'Aritsia Task Completed',
-          (outcome.text || payload.model).replace(/\s+/g, ' ').slice(0, 100),
-          true
-        )
+        notices.finish(outcome.text || '')
 
         return { ok: true, outcome }
       } catch (err) {
         const aborted = controller.signal.aborted || isAbortError(err)
         const errMsg = err instanceof Error ? err.message : String(err)
+        task?.finish(aborted ? 'ABORTED' : errMsg)
         const partialUsage = (err as Error & { partialUsage?: import('@shared/types').TokenUsageInfo })
           ?.partialUsage
 
@@ -256,12 +273,7 @@ export function registerTextHandlers(services: TextServices): void {
             label: 'Task Failed',
             detail: errMsg
           })
-          // Item #17: System notification on task failure (NOT individual recoverable tool errors)
-          notifyUser(
-            settings.locale === 'zh_CN' ? 'Aritsia 任务失败' : 'Aritsia Task Failed',
-            errMsg.slice(0, 140),
-            false
-          )
+          notices.finish('', errMsg)
         }
         emit({
           requestId: payload.requestId,

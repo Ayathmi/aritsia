@@ -1,29 +1,24 @@
 import type { NetworkRecorder } from '@shared/request-audit'
 import type { AritsiaBridge } from '@shared/bridge-types'
-import type { Session, SubAgentSession, TimelineItem, TraceEvent } from '@shared/types'
+import type { SubAgentSession, TimelineItem, TraceEvent } from '@shared/types'
 import { runContextCompactionNative } from '../android-openai'
 import { resolveUserAsk } from '../pure-engine'
 import type { SessionStore } from './sessions'
 import type { Tasks } from './tasks'
 
 export function createAgentControl(
-  { loadSessions, persistSession }: SessionStore,
+  { loadSessions, mutateSession }: SessionStore,
   { emitText, subAgentControllers }: Tasks,
   loadSettings: AritsiaBridge['settings']['get'],
   audit?: NetworkRecorder
 ) {
   const appendTraceEvent = async (rootSessionId: string, ev: TraceEvent) => {
-    const map = await loadSessions()
-    const sess = map.get(rootSessionId)
-    if (sess) {
-      const updated: Session = {
-        ...sess,
-        traceEvents: [...(sess.traceEvents || []), ev]
-      }
-      await persistSession(updated)
-    }
+    const saved = await mutateSession(rootSessionId, (sess) => ({
+      ...sess, traceEvents: [...(sess.traceEvents || []), ev]
+    }))
+    if (!saved) return
     emitText({
-      requestId: `trace_${Date.now()}`,
+      requestId: 'trace_' + ev.id,
       sessionId: rootSessionId,
       itemId: '',
       type: 'trace_event',
@@ -44,32 +39,17 @@ export function createAgentControl(
     const target = subs.find((s) => s.id === targetAgentId)
     if (!target) return { ok: false, error: `SubAgent not found: ${targetAgentId}` }
 
-    // Recursively stop running direct children first
+    // Stop the parent immediately. Child controllers also observe this signal.
+    const ctrl = subAgentControllers.get(targetAgentId)
+    ctrl?.abort()
+    subAgentControllers.delete(targetAgentId)
     for (const child of subs.filter((s) => s.parentId === targetAgentId)) {
       if (subAgentControllers.has(child.id) || child.status === 'running') {
         await stopSubAgent(rootSessionId, child.id, targetAgentId, 'Parent SubAgent stopped')
       }
     }
 
-    const ctrl = subAgentControllers.get(targetAgentId)
-    if (ctrl) {
-      ctrl.abort()
-      subAgentControllers.delete(targetAgentId)
-    }
-
     const now = Date.now()
-    const freshRoot = (await loadSessions()).get(rootSessionId) || root
-    const freshSubs = (freshRoot.subAgents || []).map((s) =>
-      s.id === targetAgentId
-        ? {
-            ...s,
-            status: 'stopped' as const,
-            updatedAt: now,
-            items: s.items.map((it) => ({ ...it, isStreaming: false, isReasoningActive: false }))
-          }
-        : s
-    )
-    const stoppedSub = freshSubs.find((s) => s.id === targetAgentId)!
 
     const noticeText = reason
       ? `[SubAgent Stopped] "${target.title}" (${target.id}) was stopped by ${stoppedBy}. Reason: ${reason}`
@@ -82,20 +62,24 @@ export function createAgentControl(
       content: noticeText
     }
 
-    let nextRootItems = freshRoot.items
-    let nextSubs = freshSubs
-    if (target.parentId === rootSessionId) {
-      nextRootItems = [...freshRoot.items, notifyItem]
-    } else {
-      nextSubs = freshSubs.map((s) =>
-        s.id === target.parentId ? { ...s, items: [...s.items, notifyItem], updatedAt: now } : s
-      )
-    }
-
-    await persistSession({ ...freshRoot, items: nextRootItems, subAgents: nextSubs })
+    const saved = await mutateSession(rootSessionId, (current) => ({
+      ...current,
+      items: target.parentId === rootSessionId ? [...current.items, notifyItem] : current.items,
+      subAgents: current.subAgents?.map((s) => {
+        if (s.id === targetAgentId && s.activationCount === target.activationCount) {
+          return { ...s, status: 'stopped' as const, updatedAt: now,
+            items: s.items.map((it) => ({ ...it, isStreaming: false, isReasoningActive: false })) }
+        }
+        if (s.id === target.parentId) return { ...s, items: [...s.items, notifyItem], updatedAt: now }
+        return s
+      })
+    }))
+    const nextSubs = saved?.subAgents || []
+    const stoppedSub = nextSubs.find((s) => s.id === targetAgentId)
+    if (!stoppedSub) return { ok: false, error: 'SubAgent no longer exists' }
 
     emitText({
-      requestId: `sub_stop_${now}`,
+      requestId: 'sub_stop_' + notifyItem.id,
       sessionId: rootSessionId,
       agentId: targetAgentId,
       itemId: '',
@@ -107,7 +91,7 @@ export function createAgentControl(
       const parentSub = nextSubs.find((s) => s.id === target.parentId)
       if (parentSub) {
         emitText({
-          requestId: `sub_pnotify_${now}`,
+          requestId: 'sub_pnotify_' + notifyItem.id,
           sessionId: rootSessionId,
           agentId: parentSub.id,
           itemId: '',

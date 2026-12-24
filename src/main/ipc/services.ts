@@ -9,6 +9,7 @@ import type { StagingManager } from '../staging-manager'
 import type { CheckpointManager } from '../checkpoint-manager'
 import type { TaskQueueManager } from '../task-queue'
 import type { SubAgentManager } from '../subagent-manager'
+import type { NotifyTask } from '../../core/task-notices'
 
 export interface IpcServices {
   storage: StorageManager
@@ -16,7 +17,7 @@ export interface IpcServices {
   python: PythonRuntimeManager
   mcpManager: McpClientManager
   subAgentManager: SubAgentManager
-  notifyUser: (title: string, body: string, onlyWhenUnfocused?: boolean) => void
+  notifyUser: NotifyTask
   audit: AuditLogManager
   historyStore: GenerationHistoryStore
   cacheManager: CacheManager

@@ -1,4 +1,4 @@
-import { RefreshCw, Plus, Trash2, SlidersHorizontal, Activity } from 'lucide-react'
+import { RefreshCw, Plus, Trash2, SlidersHorizontal } from 'lucide-react'
 import type { Locale, ProviderConfig, ProviderModelEntry } from '@shared/types'
 import { resolveModelProfile } from '@shared/models'
 import { validateEndpointBaseUrl } from '@shared/security'
@@ -24,7 +24,7 @@ export function ProviderModels({ locale, selectedProvider, updateSelectedProvide
   const relay = providerRelay(selectedProvider)
   const {
     newModelId, setNewModelId, newModelKind, setNewModelKind, expandedModelId, setExpandedModelId,
-    checkingHealth, fetching, fetchInfo, handleCheckProviderHealth, handleFetchProviderModels,
+    fetching, fetchInfo, handleFetchProviderModels,
     handleManualAddModel, modelProfiles, updateModelProfileById
   } = models
   const modelKindLabel = locale === 'zh_CN' ? '模型类型' : 'Model Type'
@@ -47,15 +47,6 @@ export function ProviderModels({ locale, selectedProvider, updateSelectedProvide
           {t(locale, 'providerModelsHeading')}
         </h3>
         <div className="flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            disabled={checkingHealth}
-            onClick={() => void handleCheckProviderHealth(selectedProvider)}
-            className="md-button"
-          >
-            <Activity className={`size-[18px] ${checkingHealth ? 'animate-pulse text-ag-accent' : ''}`} />
-            <span>{locale === 'zh_CN' ? '连接健康体检' : 'Health Check'}</span>
-          </button>
           <button
             type="button"
             disabled={

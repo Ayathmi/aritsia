@@ -35,7 +35,7 @@ export function createAndroidAritsiaBridge(): AritsiaBridge {
 
   const tasks = createTasks(store.notificationsEnabled)
   const control = createAgentControl(sessions, tasks, loadSettings, audit)
-  const { requestText, requestImage, providers } = createModelRequests(audit, loadSettings)
+  const { requestText, requestImage, providers } = createModelRequests(audit, loadSettings, getEnv)
   const { appendTraceEvent } = control
   const generation = { audit, getEnv, loadSettings, tasks, appendTraceEvent, recordUsage, logAudit: store.logAudit }
   const executeTool = createToolExecutor({

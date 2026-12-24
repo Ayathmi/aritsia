@@ -307,7 +307,11 @@ class AritsiaNativeBridge(
                 val title = params.optString("title", "Aritsia 正在运行")
                 val detail = params.optString("detail", "")
                 if (count > 0) {
-                    AritsiaForegroundService.startOrUpdate(activity.applicationContext, title, detail)
+                    AritsiaForegroundService.startOrUpdate(
+                        activity.applicationContext, title, detail,
+                        params.optString("sessionId", "").ifBlank { null },
+                        params.optString("agentId", "").ifBlank { null }
+                    )
                 } else {
                     AritsiaForegroundService.stop(activity.applicationContext)
                 }
@@ -326,7 +330,8 @@ class AritsiaNativeBridge(
                     body,
                     onlyWhenBackground,
                     sessionId,
-                    agentId
+                    agentId,
+                    params.optString("kind", "completed")
                 )
                 true
             }

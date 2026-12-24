@@ -6,8 +6,11 @@ import type {
 } from './types'
 import { CONTROL_MODE_ORDER, isOfficeWriteTool, OFFICE_WRITE_TOOLS } from './agent-tools'
 
+// The legacy prompt action is below every writing mode, but is not a selectable tier.
+const permissionOrder: readonly ControlMode[] = ['read_only', 'fill_prompt', ...CONTROL_MODE_ORDER.slice(1)]
+
 export function getControlModeRank(mode: ControlMode): number {
-  const idx = CONTROL_MODE_ORDER.indexOf(mode)
+  const idx = permissionOrder.indexOf(mode)
   return idx >= 0 ? idx : 0
 }
 
@@ -31,7 +34,7 @@ export function attenuateSubAgentMode(
   if (requestedMode) {
     capRank = Math.min(capRank, getControlModeRank(requestedMode))
   }
-  return CONTROL_MODE_ORDER[Math.max(0, capRank)] || 'read_only'
+  return permissionOrder[Math.max(0, capRank)] || 'read_only'
 }
 
 export const SENSITIVE_WRITE_TOOLS = new Set([
@@ -95,12 +98,12 @@ export function evaluateToolAuthorization(
   } = input
 
   // 1. Read-only mode permits zero tool calls
-  if (controlMode === 'read_only') {
+  if (controlMode === 'read_only' || (controlMode === 'fill_prompt' && isMcpTool)) {
     return {
       allowed: false,
       requiresConfirmation: false,
       riskLevel: 'low',
-      reason: 'All tool invocations are blocked in Read-Only mode.'
+      reason: controlMode === 'read_only' ? 'All tool invocations are blocked in Read-Only mode.' : 'Prompt preparation cannot call MCP tools.'
     }
   }
 
@@ -143,6 +146,8 @@ export function evaluateToolAuthorization(
       reason: `Session financial budget reached ($${estimatedSessionCost.toFixed(3)} >= $${budgetLimits.maxCostPerSession.toFixed(2)}).`
     }
   }
+
+  const assisted = controlMode === 'assisted_review' || controlMode === 'accelerate'
 
   // 3. MCP Trust Manager & Workspace Whitelist (S07 / F13)
   if (isMcpTool) {
@@ -194,7 +199,7 @@ export function evaluateToolAuthorization(
       }
     }
 
-    const needsConfirm = Boolean(taintedByUntrustedData || dryRunHighRiskTools || trust === 'restricted')
+    const needsConfirm = Boolean(assisted || taintedByUntrustedData || dryRunHighRiskTools || trust === 'restricted')
     return {
       allowed: true,
       requiresConfirmation: needsConfirm,
@@ -219,7 +224,11 @@ export function evaluateToolAuthorization(
     return { allowed: true, requiresConfirmation: false, riskLevel: 'medium' }
   }
 
-  // 5. Custom JSX ALWAYS requires independent explicit confirmation (S09)
+  if (assisted && (isOfficeWriteTool(toolName) || ['illustrator_draw_shapes', 'photoshop_modify_layers', 'adobe_place_image'].includes(toolName))) {
+    return { allowed: true, requiresConfirmation: true, riskLevel: 'medium', reason: 'Review the planned workspace or document changes.' }
+  }
+
+  // 5. Custom JSX ALWAYS requires independent review (S09)
   if (toolName === 'adobe_run_jsx' || toolName === 'adobe_invoke_plugin') {
     return {
       allowed: true,

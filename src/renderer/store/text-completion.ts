@@ -5,9 +5,16 @@ function closeBlocks(item: TimelineItem, event: TextStreamEvent): TimelineItem {
   return {
     ...item,
     isStreaming: false,
+    liveImages: undefined,
     retry: undefined,
     isReasoningActive: false,
-    blocks: item.blocks?.map((block) => block.type === 'reasoning' ? { ...block, active: false } : block),
+    blocks: item.blocks?.map((block) => {
+      if (block.type === 'reasoning') return { ...block, active: false }
+      if (event.error === 'ABORTED' && block.type === 'ask' && block.ask.status === 'pending') {
+        return { ...block, ask: { ...block.ask, status: 'skipped', answeredAt: Date.now() } }
+      }
+      return block
+    }),
     usage: event.usage ?? item.usage
   }
 }
@@ -42,8 +49,6 @@ export function finishRootText(session: Session, ev: TextStreamEvent, queue: Tim
   const aborted = ev.error === 'ABORTED'
   const finalized = session.items.map((item) => item.id !== ev.itemId ? item : {
     ...closeBlocks(item, ev),
-    partialImagePath: undefined,
-    partialImageIndex: undefined,
     error: failed && !aborted ? ev.error : undefined
   })
   const flushed = onTextPhaseTransition(finalized, queue, 'idle', 'text_done')

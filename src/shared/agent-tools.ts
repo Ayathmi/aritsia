@@ -2,8 +2,8 @@ import type { ControlMode, McpToolInfo } from './types'
 
 export const CONTROL_MODE_ORDER: readonly ControlMode[] = [
   'read_only',
-  'fill_prompt',
   'auto_generate',
+  'assisted_review',
   'accelerate',
   'unrestricted'
 ] as const
@@ -274,6 +274,9 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
     parameters: {
       type: 'object',
       properties: {
+        asset_id: {
+          type: 'string', description: 'Stable task-local asset identifier, e.g. hair_front_01. Use distinct IDs for intentional variations of a prompt. Do not replace IDs to repeat pending or completed work.'
+        },
         prompt: {
           type: 'string',
           description: 'Detailed, pure visual prompt for the image generation model.'
@@ -613,7 +616,7 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   spawn_subagent: {
     name: 'spawn_subagent',
     description:
-      'Create and invoke a direct child SubAgent under the current agent. Choose mode "continuable" (can be re-activated and chatted with directly by the user) or "instant" (one-shot model-only helper, cannot be re-activated or messaged by user).',
+      'Create and invoke a direct child SubAgent under the current agent. Use mode "continuable" for generation or edits within the parent permissions. An "instant" child can only inspect and prepare prompts, cannot generate images, write files, use MCP, or be reactivated.',
     parameters: {
       type: 'object',
       properties: {
@@ -748,6 +751,7 @@ export function getAllowedToolNames(
         ...(adobeEnabled ? [...ADOBE_READ_TOOLS] : [])
       ]
     case 'auto_generate':
+    case 'assisted_review':
       return [
         'list_workspace_files',
         'list_generated_images',
@@ -794,9 +798,9 @@ export function getResponsesApiTools(
     }
   })
 
-  // External MCP tools are exposed only outside read_only mode
+  // A prompt-only turn (including an instant child) cannot call external tools.
   const external =
-    mode !== 'read_only' && options?.mcpTools
+    mode !== 'read_only' && mode !== 'fill_prompt' && options?.mcpTools
       ? options.mcpTools.map((mt) => ({
           type: 'function',
           name: mt.qualifiedName,
@@ -839,17 +843,20 @@ When you have crafted a ready-to-use image prompt, call "prepare_image_prompt" w
 When asked to create, edit, or draw artwork, directly execute the appropriate tools without asking the user to copy-paste prompts manually.
 For requested Office and PDF tasks, run available built-in Office tools directly without asking for approval. Export to the workspace. Set save_to_device to true only when the user requests a separate system Save As dialog.`
 
+    case 'assisted_review':
+      return 'Control Mode: Assisted Review. Use the enabled generation and workspace tools for the requested task. The host independently reviews sensitive actions. Use workspace copies, never provide your own approval, and do not retry deferred or denied calls.'
+
     case 'accelerate': {
       const goalContext =
         activeGoal && activeGoal.status !== 'ended'
-          ? `\nActive Iteration Goal: "${activeGoal.title}" (Completed rounds so far: ${activeGoal.currentRound}; Criteria: ${activeGoal.criteria.join('; ')}). Incorporate the user's latest review feedback and any newly drawn mask/reference image to refine the prompt and run the next generation round.`
+          ? `\nActive Iteration Goal: "${activeGoal.title}" (Completed rounds so far: ${activeGoal.currentRound}; Criteria: ${activeGoal.criteria.join('; ')}). Use current results and any user feedback to refine the next round.`
           : `\nWhen starting an image task without an active goal, first call "set_iteration_goal" to lay out the visual goal and criteria, then call "generate_image" for Round 1.`
       return `Control Mode: Accelerate (Goal-Driven Multi-Round Iteration). You have the configured workspace and automation tools, "set_iteration_goal", and "generate_image".
 For Office-only requests, use the available Office tools without starting an image task.
 Workflow for image generation and review turns:
 1. Establish or update the Goal using "set_iteration_goal" when starting or when the user pivots direction.
-2. Call "generate_image" ONCE for this iteration round using the refined visual prompt (respecting any edited mask or original full reference image provided by the user).
-3. After "generate_image" finishes, complete any requested workspace copy or document actions, then present a concise review summary and wait for user review feedback or "End Iteration". Never run back-to-back generation rounds without pausing for user review.${goalContext}`
+2. Continue the requested generations in batches within the authorized budget. Respect edited masks and source images. Summarize progress at milestones. Stop when the requested assets are complete.
+3. The host independently reviews sensitive operations. Continue unrelated work while an approval is deferred. Do not resubmit pending actions.${goalContext}`
     }
 
     case 'unrestricted': {

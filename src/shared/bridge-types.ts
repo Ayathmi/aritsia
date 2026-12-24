@@ -1,5 +1,7 @@
+import type { ProviderHealthCheckResult, ProviderUsage, ModelProbe, ProbeResult } from './provider-check'
 import type {
   ApiEndpointConfig,
+  ProviderConfig,
   AppSettings,
   AttachmentItem,
   AuditLogEntry,
@@ -39,6 +41,7 @@ export interface GenerateImageRequest {
   itemId: string
   providerId?: string
   purpose?: 'batch'
+  batch?: { index: number; total: number; failed: number }
   params: ImageGenerationParams
 }
 
@@ -185,27 +188,17 @@ export interface AritsiaBridge {
       fallbackBaseUrl?: string
     ) => Promise<ModelCatalog>
 
-    checkProviderHealth?: (
+    checkProviderHealth: (
       config: ApiEndpointConfig & { imageApiType?: string },
       fallbackBaseUrl?: string,
       expectedModel?: string
-    ) => Promise<{
-      ok: boolean
-      httpStatus?: number
-      status:
-        | 'ok'
-        | 'invalid_format'
-        | 'invalid_key'
-        | 'insufficient_quota'
-        | 'model_mismatch'
-        | 'network_error'
-      latencyMs: number
-      modelCount: number
-      isLocalLoopback: boolean
-      message: string
-    }>
+    ) => Promise<ProviderHealthCheckResult>
+    getProviderUsage: (provider: ProviderConfig) => Promise<ProviderUsage>
+    testProviderModel: (provider: ProviderConfig, probe: ModelProbe) => Promise<ProbeResult>
 
     sendText: (payload: {
+      taskRun?: import('./agent-task').TaskResume
+      taskPlan?: import('./agent-task').TaskPlan
       requestId: string
       workspaceId: string
       sessionId: string
@@ -229,6 +222,7 @@ export interface AritsiaBridge {
       error?: string
     }>
 
+    pauseTask: (requestId: string) => Promise<boolean>
     abort: (requestId: string) => Promise<boolean>
     onTextEvent: (cb: (ev: TextStreamEvent) => void) => () => void
     onImageEvent: (cb: (ev: ImageGenEvent) => void) => () => void

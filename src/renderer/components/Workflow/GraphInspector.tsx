@@ -35,7 +35,7 @@ export function GraphInspector({ doc, zh, selection, onChange, onOpen, onGroup, 
         <div className="wf-field">
           {label}
           <MenuSelect
-            label={label} value={doc.controlMode}
+            label={label} value={doc.controlMode === 'fill_prompt' ? (zh ? '帮我填写' : 'Fill Prompt') : doc.controlMode}
             onChange={(value) => onChange({ ...doc, controlMode: value as ControlMode })}
             options={controlModeOptions(zh ? 'zh_CN' : 'en_US')}
           />

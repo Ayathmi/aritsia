@@ -1,3 +1,6 @@
+import { taskFor } from './task-run'
+import { scheduleTools } from './tool-scheduler'
+import { taskAllows, taskInstructions, taskSummary } from '@shared/agent-task'
 import { InlineImages } from './inline-images'
 import type { NetworkTrace } from './network-trace'
 import { redactSensitiveText } from '@shared/security'
@@ -74,6 +77,7 @@ export interface TextTurnOptions {
   tools: unknown[]
   requestFields: Data
   maxToolCalls?: number
+  mcpTools?: import('@shared/types').McpToolInfo[]
   preferPreviousResponseId?: boolean
   signal: AbortSignal
   emit: (event: TextStreamEvent) => void
@@ -144,7 +148,22 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
   const gemini = options.protocol === 'gemini'
   const inlineImages: GeneratedImageItem[] = []
   const toolResults = new Map<string, { call: FunctionCall; output: string }>()
-  const limit = toolLimit(options.maxToolCalls)
+  const task = taskFor(options.signal)
+  const limit = task ? task.remaining : toolLimit(options.maxToolCalls)
+  const availableTools = options.tools.flatMap((tool): unknown[] => {
+    const declaration = asData(tool)
+    const fns = declaration.functionDeclarations
+    if (Array.isArray(fns)) {
+      const allowed = fns.filter(fn => taskAllows(task?.task.plan, string(fn.name)))
+      return allowed.length ? [{ ...declaration, functionDeclarations: allowed }] : []
+    }
+    const name = string(declaration.name || asData(declaration.function).name)
+    return taskAllows(task?.task.plan, name) ? [tool] : []
+  })
+  const concurrentReads = new Set(options.mcpTools?.filter(t => t.readOnlyHint).map(t => t.qualifiedName))
+  let batchStart = 0
+  let geminiCall = 0
+  const note = (text: string) => gemini ? { role: 'user', parts: [{ text }] } : { role: 'user', content: text }
   let callsUsed = 0
   let responseId: string | undefined
   let previousResponseId: string | undefined
@@ -352,7 +371,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
           const fn = asData(part.functionCall)
           const geminiId = string(fn.id)
           round.calls.push({
-            id: geminiId || `${options.requestId}_gemini_${input.length}_${round.calls.length}`,
+            id: geminiId || `${options.requestId}_gemini_${++geminiCall}`,
             name: string(fn.name), arguments: JSON.stringify(fn.args ?? {}), geminiId
           })
         }
@@ -475,8 +494,8 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       return existing.output
     }
     let payload: Data
-    if (callsUsed < limit && options.executeTool) {
-      callsUsed += 1
+    if ((callsUsed < limit || task?.replaying) && options.executeTool) {
+      if (!task?.replaying) callsUsed += 1
       try {
         const value = JSON.parse(call.arguments || '{}')
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
@@ -490,7 +509,9 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       }
       hasProgress = true
       try {
-        payload = (await options.executeTool(call.id, call.name, call.arguments || '{}')).payload
+        const execute = () => options.executeTool!(call.id, call.name, call.arguments || '{}')
+        payload = task ? await task.perform(options.signal, options.agentId || options.sessionId, call, execute)
+          : (await execute()).payload
       } catch (error) {
         if (options.signal.aborted || isAbortError(error)) throw error
         payload = { ok: false, error: errorMessage(asData(error), 'Tool execution failed.') }
@@ -511,8 +532,12 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
   emit({ type: 'start' })
   let activeRound: RoundOutcome | undefined
   try {
+    const resume = await task?.resume(options.signal, toolOutput)
+    if (resume) input.push(note(resume))
     for (let index = 0; ; index++) {
-      const finalAnswer = callsUsed >= limit || index >= limit
+      checkAbort(options.signal)
+      if (task?.paused && finishedUsage) break
+      const finalAnswer = callsUsed >= limit || index >= limit || !!task?.exhausted
       await withAutoRetry(async (attempt) => {
         inline = new InlineImages(options, attempt + 1)
         const round = activeRound = newRound()
@@ -539,7 +564,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
           }
           if (!useStreamOptions) delete body.stream_options
           if (!useResponsesReasoning) delete body.reasoning
-          if (options.tools.length && options.executeTool && !finalAnswer) body.tools = options.tools
+          if (availableTools.length && options.executeTool && !finalAnswer) body.tools = availableTools
           if (priorId) body.previous_response_id = priorId
           let estimatedInput: number | undefined
           round.estimateInput = () => estimatedInput ??= estimateRequestTokens(
@@ -587,17 +612,36 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       })
       const round = activeRound!
       round.finishTrace(false)
+      const previousUsage = finishedUsage
       finishedUsage = reportUsage(round)
+      task?.chargeText(options.model, finishedUsage, previousUsage)
       activeRound = undefined
       responseId = round.responseId || responseId
       if (responses) await inline!.publish(inlineImages, false)
-      if (!round.calls.length) break
+      if (!round.calls.length) {
+        if (!finalAnswer && task?.continueAfterBatch(options.signal)) {
+          input.splice(options.initialInput.length, input.length, note(taskInstructions + '\n' + taskSummary(task.task)))
+          batchStart = callsUsed
+          previousResponseId = undefined
+          pendingResults = []
+          emit({ type: 'text_delta', delta: '\n\n' })
+          text += '\n\n'
+          continue
+        }
+        break
+      }
       if (!options.executeTool || finalAnswer) {
         const error = 'The provider requested more tools after the tool calls ended and did not return a final answer.'
         for (const call of round.calls) await options.onToolRejected?.(call, error, true)
         throw new StreamProtocolError(error)
       }
       // Keep each provider's assistant reply and tool results together in the continuation.
+      if (task && callsUsed - batchStart >= task.batch) {
+        // Bound long provider histories. Never split the current call/result group.
+        input.splice(options.initialInput.length, input.length, note(taskInstructions + '\n' + taskSummary(task.task)))
+        batchStart = callsUsed
+        round.responseStored = false
+      }
       if (responses) {
         input.push(...round.output)
       } else if (gemini) {
@@ -612,8 +656,9 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
         })
       }
       pendingResults = []
-      for (const call of round.calls) {
-        const output = await toolOutput(call)
+      const outputs = await scheduleTools(round.calls, task?.width ?? 3, options.signal, toolOutput, concurrentReads)
+      for (const [i, call] of round.calls.entries()) {
+        const output = outputs[i]
         if (gemini) {
           pendingResults.push({ functionResponse: {
             name: call.name, ...(call.geminiId && { id: call.geminiId }), response: JSON.parse(output)

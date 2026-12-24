@@ -6,10 +6,9 @@ import { buildStatsOverview } from '../pure-engine'
 import type { GetEnv } from './environment'
 
 export function createUsageStore(getEnv: GetEnv) {
-  let usageCache: UsageRecord[] | null = null
-
-  const loadUsage = async (): Promise<UsageRecord[]> => {
-    if (usageCache) return usageCache
+  let usageCache: Promise<UsageRecord[]> | undefined
+  const loadUsage = () => usageCache ??= readUsage()
+  async function readUsage(): Promise<UsageRecord[]> {
     const env = await getEnv()
     const raw = await invokeNative<string | null>('fs.readText', {
       path: joinPath(env.storageRoot, 'usage.jsonl')
@@ -26,7 +25,6 @@ export function createUsageStore(getEnv: GetEnv) {
         }
       }
     }
-    usageCache = list
     return list
   }
 
@@ -36,7 +34,7 @@ export function createUsageStore(getEnv: GetEnv) {
     const list = await loadUsage()
     const env = await getEnv()
     const full: UsageRecord = {
-      id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: 'u_' + crypto.randomUUID(),
       timestamp: entry.timestamp ?? Date.now(),
       ...entry
     }

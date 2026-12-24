@@ -54,8 +54,8 @@ export function createImageRequestSlice(set: SetAppState, get: GetAppState): Ima
 
       const sourcePsdPath = override?.sourcePsdPath || findPrimaryPsd(attachments, session.primaryPsdPath)
       const now = Date.now()
-      const requestId = `req_img_${now}_${Math.random().toString(36).slice(2, 6)}`
-      const itemId = `msg_img_${now}_${Math.random().toString(36).slice(2, 6)}`
+      const requestId = 'req_img_' + crypto.randomUUID()
+      const itemId = 'msg_img_' + crypto.randomUUID()
 
       const genParams: ImageGenerationParams = {
         model,

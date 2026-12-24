@@ -3,6 +3,8 @@ import fs from 'fs'
 import path from 'path'
 import { spawn, execFileSync, type ChildProcessWithoutNullStreams } from 'child_process'
 import { version } from '../../package.json'
+import { CommandPool } from '../core/command-pool'
+import { commandScope } from './command-scope'
 import { isDangerousShellCommand, redactSensitiveText } from '@shared/security'
 import type {
   McpEnvPair,
@@ -273,6 +275,7 @@ export function inspectMcpbArchive(mcpbPath: string): {
 
 class McpStdioClient {
   private proc: ChildProcessWithoutNullStreams | null = null
+  private connecting?: Promise<void>
   private nextId = 1
   private pending = new Map<number, PendingRpc>()
   private buffer = ''
@@ -284,7 +287,19 @@ class McpStdioClient {
   constructor(public config: McpServerConfig) {}
 
   async connect(): Promise<void> {
+    if (this.connecting) return this.connecting
+    this.connecting = this.open()
+    try {
+      await this.connecting
+    } finally {
+      this.connecting = undefined
+    }
+  }
+
+  private async open(): Promise<void> {
     this.stop()
+    this.buffer = ''
+    this.stderrTail = ''
     if (this.config.trustLevel === 'untrusted') {
       throw new Error(
         `MCP server "${this.config.name}" is marked Untrusted. Approve it in Settings -> MCP Trust Manager before connecting.`
@@ -345,16 +360,20 @@ class McpStdioClient {
       throw new Error(`MCP startup failed for "${command}": ${rawMsg}`)
     }
 
+    const child = this.proc
     this.proc.stdout.setEncoding('utf8')
     this.proc.stderr.setEncoding('utf8')
 
     this.proc.stdout.on('data', (chunk: string) => {
+      if (child !== this.proc) return
       this.handleStdout(chunk)
     })
     this.proc.stderr.on('data', (chunk: string) => {
+      if (child !== this.proc) return
       this.stderrTail = (this.stderrTail + redactSensitiveText(chunk)).slice(-1600)
     })
     this.proc.on('error', (err: NodeJS.ErrnoException) => {
+      if (child !== this.proc) return
       const hint =
         err.code === 'ENOENT'
           ? `Command "${command}" not found. Verify the runtime (node/python/npx/uvx) is installed and on PATH.`
@@ -366,6 +385,7 @@ class McpStdioClient {
       this.rejectAllPending(new Error(hint))
     })
     this.proc.on('exit', (code) => {
+      if (child !== this.proc) return
       this.connected = false
       const extraHint = /EADDRINUSE/i.test(this.stderrTail)
         ? ' (Port already in use — check conflicting local servers.)'
@@ -410,11 +430,13 @@ class McpStdioClient {
       .filter((t) => (!allowlist ? true : allowlist.has(String(t.name))))
       .map((t) => {
         const rawName = String(t.name)
+        const annotations = t.annotations as { readOnlyHint?: boolean } | undefined
         return {
           serverId: this.config.id,
           serverName: this.config.displayName || this.config.name,
           name: rawName,
           qualifiedName: buildQualifiedMcpToolName(this.config.id, rawName),
+          readOnlyHint: this.config.trustLevel === 'trusted' && annotations?.readOnlyHint === true,
           description: typeof t.description === 'string' ? t.description : '',
           inputSchema:
             t.inputSchema && typeof t.inputSchema === 'object'
@@ -487,18 +509,29 @@ class McpStdioClient {
     this.proc.stdin.write(payload)
   }
 
-  request(method: string, params: Record<string, unknown>, timeoutMs = 20_000): Promise<Record<string, unknown>> {
+  request(method: string, params: Record<string, unknown>, timeoutMs = 20_000, signal?: AbortSignal): Promise<Record<string, unknown>> {
     if (!this.proc?.stdin.writable) {
       return Promise.reject(new Error('MCP server process is not running'))
     }
     const id = this.nextId++
     const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'
-    return new Promise((resolve, reject) => {
+    const cancel = () => {
+      const pending = this.pending.get(id)
+      if (!pending) return
+      clearTimeout(pending.timer)
+      this.pending.delete(id)
+      this.notify('notifications/cancelled', { requestId: id, reason: 'Cancelled by user' })
+      pending.reject(signal!.reason)
+    }
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      signal?.throwIfAborted()
       const timer = setTimeout(() => {
         this.pending.delete(id)
+        if (method === 'tools/call') this.notify('notifications/cancelled', { requestId: id, reason: 'Timed out' })
         reject(new Error(`MCP request "${method}" timed out after ${timeoutMs}ms`))
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
+      signal?.addEventListener('abort', cancel, { once: true })
       this.proc!.stdin.write(payload, (err) => {
         if (err) {
           clearTimeout(timer)
@@ -506,14 +539,16 @@ class McpStdioClient {
           reject(err)
         }
       })
-    })
+    }).finally(() => signal?.removeEventListener('abort', cancel))
   }
 
   async callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const signal = commandScope.getStore()
+    signal?.throwIfAborted()
     if (!this.connected) {
       await this.connect()
     }
-    return await this.request('tools/call', { name, arguments: args }, 60_000)
+    return await this.request('tools/call', { name, arguments: args }, 60_000, signal)
   }
 
   private rejectAllPending(err: Error): void {
@@ -539,14 +574,28 @@ class McpStdioClient {
 }
 
 export class McpClientManager {
+  private readonly startup = new CommandPool(3)
   private clients = new Map<string, McpStdioClient>()
   private toolLookup = new Map<string, { serverId: string; rawName: string }>()
 
   private rebuildToolLookup(): void {
     this.toolLookup.clear()
+    const names = new Map<string, number>()
+    for (const client of this.clients.values()) {
+      if (!client.connected) continue
+      for (const tool of client.tools) {
+        const name = buildQualifiedMcpToolName(tool.serverId, tool.name)
+        names.set(name, (names.get(name) ?? 0) + 1)
+      }
+    }
     for (const [serverId, client] of this.clients) {
       if (!client.connected) continue
       for (const tool of client.tools) {
+        const base = buildQualifiedMcpToolName(serverId, tool.name)
+        // Truncated slugs can collide when servers are registered together.
+        // Keep their transport IDs and scheduling hints attached to the same tool.
+        tool.qualifiedName = names.get(base) === 1 ? base : base.slice(0, 51) + '_' +
+          crypto.createHash('sha256').update(JSON.stringify([serverId, tool.name])).digest('hex').slice(0, 12)
         this.toolLookup.set(tool.qualifiedName, {
           serverId,
           rawName: tool.name
@@ -566,23 +615,25 @@ export class McpClientManager {
       }
     }
 
-    // Start or update enabled servers
-    for (const cfg of configs) {
-      if (!cfg.enabled) continue
+    // Independent server commands start concurrently, respecting the process cap.
+    await Promise.all(configs.map(async (cfg) => {
+      if (!cfg.enabled) return
       const existing = this.clients.get(cfg.id)
       const sameSig = existing && JSON.stringify(existing.config) === JSON.stringify(cfg)
-      if (sameSig && existing.connected) {
-        continue
-      }
-      if (existing) existing.stop()
-      const client = new McpStdioClient(cfg)
+      if (sameSig && existing.connected) return
+      if (!sameSig) existing?.stop()
+      const client = sameSig ? existing! : new McpStdioClient(cfg)
       this.clients.set(cfg.id, client)
-      try {
-        await client.connect()
-      } catch (err) {
-        client.lastError = err instanceof Error ? err.message : String(err)
-      }
-    }
+      await this.startup.run([cfg.id], async () => {
+        if (this.clients.get(cfg.id) !== client || client.connected) return
+        try {
+          await client.connect()
+        } catch (err) {
+          client.stop()
+          client.lastError = err instanceof Error ? err.message : String(err)
+        }
+      })
+    }))
 
     this.rebuildToolLookup()
     return this.getStates(configs)

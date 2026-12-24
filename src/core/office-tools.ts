@@ -61,7 +61,7 @@ function officeImagePath(attachment: AttachmentItem): string | undefined {
   if (path && /\.(png|jpe?g|webp|gif|bmp)$/i.test(path)) return path
 }
 
-async function prepareOfficeImages(operations: unknown, ctx: OfficeContext) {
+async function prepareOfficeImages(operations: unknown, ctx: GeneratedImageContext) {
   if (!Array.isArray(operations) || operations.length > 100) return { operations, image_sources: {} }
   const sources = new Map<string, string>()
   const references = new Map<string, string>()
@@ -121,7 +121,7 @@ interface OfficeToolResult {
   previewImages?: string[]
 }
 
-function workspaceRoot(ctx: OfficeContext): string {
+function workspaceRoot(ctx: GeneratedImageContext): string {
   if (!ctx.workspaceRoot) throw new Error('Select a workspace with a primary folder.')
   return ctx.workspaceRoot
 }
@@ -140,7 +140,7 @@ function withoutOfficePaths(error: unknown, paths: unknown[]): Error {
 }
 
 async function callOfficeWorker<T>(
-  ctx: OfficeContext,
+  ctx: GeneratedImageContext,
   method: string,
   params: Record<string, unknown>
 ): Promise<T> {
@@ -155,7 +155,7 @@ async function callOfficeWorker<T>(
   }
 }
 
-async function resolveDocument(args: Record<string, unknown>, ctx: OfficeContext): Promise<string> {
+async function resolveDocument(args: Record<string, unknown>, ctx: GeneratedImageContext): Promise<string> {
   const keys = ['attachment_id', 'working_copy_id', 'workspace_file'].filter((key) => args[key] !== undefined)
   if (keys.length !== 1 || typeof args[keys[0]] !== 'string') {
     throw new Error('Supply exactly one Office attachment ID, working copy ID or relative workspace file.')
@@ -175,6 +175,14 @@ async function resolveDocument(args: Record<string, unknown>, ctx: OfficeContext
     working_copy_id: ref
   })
   return result.path
+}
+
+export async function reviewOfficeSources(tool: string, args: Record<string, unknown>, ctx: GeneratedImageContext) {
+  if (tool === 'create_office_document') return []
+  const source = await resolveDocument(tool === 'copy_office_document' ? args : { working_copy_id: args.working_copy_id }, ctx)
+  if (tool !== 'edit_office_document') return [source]
+  const { image_sources } = await prepareOfficeImages(args.operations, ctx)
+  return [source, ...Object.values(image_sources) as string[]]
 }
 
 export function officeMaxPages(value: unknown, fallback = 15): number {
@@ -227,6 +235,7 @@ export async function executeOfficeAgentTool(
     const source = await resolveDocument(args, ctx)
     const result = await callOfficeWorker<Record<string, unknown>>(ctx, 'copy_office_working_document', {
       workspace_root: root,
+      ...(ctx.approvedSources && { _approved_sources: ctx.approvedSources }),
       source_path: source,
       convert_legacy: args.convert_legacy === true
     })
@@ -238,7 +247,10 @@ export async function executeOfficeAgentTool(
       throw new Error('An ID returned by copy_office_document is required.')
     }
     const editing = toolName === 'edit_office_document'
-    const params = { workspace_root: workspaceRoot(ctx), working_copy_id: args.working_copy_id }
+    const params = {
+      workspace_root: workspaceRoot(ctx), working_copy_id: args.working_copy_id,
+      ...(ctx.approvedSources && { _approved_sources: ctx.approvedSources })
+    }
     if (editing) {
       const result = await callOfficeWorker<Record<string, unknown>>(ctx, 'edit_office_working_document', {
         ...params,

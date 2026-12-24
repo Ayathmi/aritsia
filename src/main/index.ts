@@ -5,7 +5,6 @@ import {
   nativeImage,
   nativeTheme,
   net,
-  Notification,
   protocol,
   session as electronSession,
   shell,
@@ -21,6 +20,7 @@ import { McpClientManager } from './mcp-manager'
 import { AuditLogManager } from './audit-log'
 import { SubAgentManager, buildRunningAgentTreeItems } from './subagent-manager'
 import { registerIpcHandlers } from './ipc'
+import { createTaskNotifier } from './task-notifications'
 
 // Register custom scheme for rendering local art assets (PNG/PSD previews/generated images) securely
 protocol.registerSchemesAsPrivileged([
@@ -298,25 +298,15 @@ if (!gotLock) {
       () => refreshTrayMenu?.()
     )
 
-    // Item #17: Native OS bubble notifications
-    const notifyUser = (title: string, body: string, onlyWhenUnfocused = false) => {
-      try {
-        if (storage.getSettings().enableSystemNotifications === false) return
-        if (!Notification.isSupported()) return
-        if (onlyWhenUnfocused && mainWindow && mainWindow.isVisible() && mainWindow.isFocused()) {
-          return
-        }
-        const n = new Notification({
-          title,
-          body,
-          icon: path.join(app.getAppPath(), 'build', 'icon.png')
-        })
-        n.on('click', () => showAndFocusMainWindow())
-        n.show()
-      } catch {
-        // non-fatal on platforms without notification daemon
+    const notifyUser = createTaskNotifier(
+      () => tray,
+      () => storage.getSettings().enableSystemNotifications !== false,
+      () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()),
+      ({ sessionId, agentId }) => {
+        showAndFocusMainWindow()
+        sendToAllWindows('tray:navigate', { kind: 'agent', sessionId, agentId })
       }
-    }
+    )
 
     // Warm up offline Python worker asynchronously so app window opens instantaneously
     pythonRuntime.start().catch((err) => {

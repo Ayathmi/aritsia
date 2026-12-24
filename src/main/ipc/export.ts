@@ -132,7 +132,7 @@ export function registerExportHandlers(
         .replace(/\.png$/i, '')
       const outDir = path.join(storage.getCacheDir(), 'office_captures', safeSession)
       fs.mkdirSync(outDir, { recursive: true })
-      const outPath = path.join(outDir, `${safeName}_${Date.now()}.png`)
+      const outPath = path.join(outDir, `${safeName}_${crypto.randomUUID()}.png`)
       const rawB64 = String(payload.dataUrl || '').replace(/^data:image\/[^;]+;base64,/, '')
       fs.writeFileSync(outPath, Buffer.from(rawB64, 'base64'))
       return { path: outPath }

@@ -1,4 +1,9 @@
-import type { AskQuestionState, Workspace } from '@shared/types'
+import type { Workspace } from '@shared/types'
+import type { AritsiaBridge } from '@shared/bridge-types'
+import { nativeTransfer, invokeNative, type NativeHttpResponse } from '../native-protocol'
+import type { GeneratedImageContext } from '../generated-image-tools'
+import { confirmOperation } from '../review-gate'
+import { taskFor, hasLateDecision } from '../task-run'
 import { evaluateToolAuthorization } from '@shared/capability-policy'
 import { isOfficeAgentTool } from '@shared/agent-tools'
 import type { ToolAudit } from '../tool-audit'
@@ -12,12 +17,15 @@ export async function authorizeTool(
   allowed: string[],
   ctx: ToolContext,
   ws: Workspace | undefined,
-  { emitText, notifyAndroid }: Tasks,
-  audit: ToolAudit
+  { emitText }: Tasks,
+  audit: ToolAudit,
+  callId: string,
+  files: GeneratedImageContext,
+  loadWorkspaces: AritsiaBridge['workspace']['list']
 ): Promise<void> {
   const officeTool = isOfficeAgentTool(toolName)
   const savesGeneratedImage = toolName === 'copy_generated_image_to_workspace'
-  const usesWorkspaceImage = toolName === 'generate_image' && args.workspace_image_files !== undefined
+  const usesWorkspaceImage = toolName === 'generate_image'
   if (!officeTool && !savesGeneratedImage && !usesWorkspaceImage) return
 
   const decision = evaluateToolAuthorization({
@@ -30,7 +38,7 @@ export async function authorizeTool(
     ),
     dryRunHighRiskTools: ctx.settings.dryRunHighRiskTools,
     twoPhaseWorkspaceWrites: ctx.settings.twoPhaseWorkspaceWrites,
-    budgetLimits: ws?.budgetLimits || ctx.settings.budgetLimits,
+    budgetLimits: taskFor(ctx.signal) ? { maxToolCallsPerTask: 0, maxImagesPerTask: 0 } : ws?.budgetLimits || ctx.settings.budgetLimits,
     toolCallsThisTurn: ctx.protectedToolCallsThisTurn || 0,
     generatedImagesThisTurn: ctx.generatedCountThisTurn
   })
@@ -39,42 +47,21 @@ export async function authorizeTool(
     throw new Error(decision.reason || 'Tool operation is not permitted.')
   }
   ctx.protectedToolCallsThisTurn = (ctx.protectedToolCallsThisTurn || 0) + 1
-  if (decision.requiresConfirmation) {
-    const zh = ctx.settings.locale === 'zh_CN'
-    const approve = zh ? '允许本次执行' : 'Approve once'
-    const operation = officeTool
-      ? zh ? '确认办公文档操作' : 'Confirm Office document operation'
-      : zh ? '确认图像操作' : 'Confirm image operation'
-    const ask: AskQuestionState = {
-      kind: 'confirmation',
-      askId: `ask_tool_${ctx.sessionId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-      question: `${operation}\n${rawCommand}`,
-      options: [approve, zh ? '拒绝执行' : 'Deny'],
-      status: 'pending',
-      createdAt: Date.now()
-    }
-    const askEvent = {
-      requestId: ctx.requestId,
-      sessionId: ctx.sessionId,
-      agentId: ctx.agentId,
-      itemId: ctx.itemId
-    }
-    emitText({ ...askEvent, type: 'ask_prompt', ask })
-    notifyAndroid(
-      zh ? 'Aritsia 需要安全操作确认' : 'Aritsia Security Confirmation',
-      toolName, false, ctx.sessionId, ctx.agentId
-    )
-    const reply = await audit.approval(ask, approve, decision.reason || operation)
-    emitText({
-      ...askEvent,
-      type: 'ask_resolved',
-      ask: {
-        ...ask,
-        status: reply.skipped ? 'skipped' : 'answered',
-        answer: reply.skipped ? undefined : reply.answer,
-        answeredAt: Date.now()
-      }
+  if (decision.requiresConfirmation || hasLateDecision(ctx.signal, callId)) {
+    const approved = await confirmOperation({
+      ctx, callId, rawCommand, files, audit, emit: emitText,
+      reason: decision.reason, target: { name: toolName, args, externalInput: ctx.officeContentRead },
+      network: ctx.audit, usage: ctx.recordUsage,
+      resourceState: async () => {
+        const current = (await loadWorkspaces()).find((workspace) => workspace.id === ctx.workspaceId)
+        if (current?.primaryFolder !== ws?.primaryFolder) throw new Error('Workspace changed. Request fresh approval.')
+        return { root: current?.primaryFolder, imageModel: ctx.imageModel, imageProvider: ctx.imageProviderId, defaults: ctx.imageDefaults }
+      },
+      send: (request, signal) => nativeTransfer(signal, async (requestId) => {
+        const result = await invokeNative<NativeHttpResponse>('http.request', { requestId, method: 'POST', ...request })
+        return { status: result.status, text: result.text || '' }
+      })
     })
-    if (!reply.approved) throw new Error('Tool operation was declined.')
+    if (!approved) throw new Error('Tool operation was declined.')
   }
 }

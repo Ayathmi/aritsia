@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Layers, FolderArchive, Plus, Play, Square, CheckCircle2, Loader2, ExternalLink, Trash2 } from 'lucide-react'
-import type { AttachmentItem, GeminiLayerMode, RetryProgress, TimelineItem } from '@shared/types'
+import type { AttachmentItem, GeneratedImageItem, GeminiLayerMode, RetryProgress, TimelineItem } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { t } from '@shared/i18n'
 import { ChatDialog } from './ChatDialog'
 import { RetryStatus } from './RetryStatus'
 import { retryProgress } from '../../store/retry-progress'
+import { LiveImageStrip } from './LiveImageStrip'
+import { mergeLiveImages } from '../../store/live-images'
 
 interface BatchArtModalProps {
   open: boolean
@@ -26,6 +28,7 @@ interface BatchItemState {
   attachment: AttachmentItem
   status: 'pending' | 'running' | 'done' | 'error'
   outputPaths?: string[]
+  received?: GeneratedImageItem[]
   retry?: RetryProgress
   error?: string
 }
@@ -72,6 +75,7 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
   const [versionTag, setVersionTag] = useState('v1')
   const [archiveTemplate, setArchiveTemplate] = useState('{project}/{role}/{size}/{version}')
   const [running, setRunning] = useState(false)
+  const [preview, setPreview] = useState<string>()
   const [stopping, setStopping] = useState(false)
   const [archiveResultRoot, setArchiveResultRoot] = useState<string | null>(null)
   const activeRun = useRef<BatchRun | null>(null)
@@ -89,6 +93,7 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
   }
 
   useAndroidBackHandler(open, handleClose)
+  useAndroidBackHandler(open && !!preview, () => setPreview(undefined))
 
   if (!open) return null
 
@@ -120,20 +125,23 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
     activeRun.current = run
     setRunning(true)
     try {
-      for (const current of items) {
+      const pending = items.filter((item) => item.status !== 'done')
+      let failed = 0
+      for (const [index, current] of pending.entries()) {
         if (run.cancelled) break
-        if (current.status === 'done') continue
 
         const updateItem = (patch: Partial<BatchItemState>) => {
           setItems((prev) => prev.map((it) => (it.id === current.id ? { ...it, ...patch } : it)))
         }
-        updateItem({ status: 'running', error: undefined })
+        updateItem({ status: 'running', error: undefined, received: undefined })
+        let received: GeneratedImageItem[] = []
         const requestId = `batch_${crypto.randomUUID()}`
         run.requestId = requestId
         const prompt = promptTemplate.replace(/\{name\}/g, current.attachment.name.replace(/\.[^.]+$/, ''))
         const unsubscribe = window.aritsia.openai.onImageEvent((event) => {
           if (!run.cancelled && event.requestId === requestId && (event.type === 'retry' || event.type === 'partial_image')) {
-            updateItem({ retry: retryProgress(event) })
+            if (event.type === 'partial_image') received = mergeLiveImages(received, event)
+            updateItem({ retry: retryProgress(event), received })
           }
         })
 
@@ -149,12 +157,13 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
             itemId: `batch_item_${current.id}`,
             providerId: imageProviderId,
             purpose: 'batch',
+            batch: { index: index + 1, total: pending.length, failed },
             params
           })
           if (res.images?.length) {
             const outputPaths = res.images.filter((img) => !res.ok || img.receipt?.stage !== 'preview')
               .flatMap((image) => image.layeredSvgPath ? [image.path, image.layeredSvgPath] : [image.path])
-            updateItem({ outputPaths })
+            updateItem({ outputPaths, received: res.images.filter(image => outputPaths.includes(image.path)) })
             if (!res.ok || res.images.some((img) => img.receipt?.outcome)) {
               const session = useAppStore.getState().sessions.find((s) => s.id === sessionId)
               if (session) {
@@ -176,9 +185,11 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
             run.cancelled = true
             updateItem({ status: 'pending' })
           } else {
+            failed++
             updateItem({ status: 'error', error: res.error || 'Failed' })
           }
         } catch (err) {
+          failed++
           updateItem(
             run.cancelled
               ? { status: 'pending' }
@@ -219,6 +230,7 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
   }
 
   const doneCount = items.filter((i) => i.status === 'done').length
+  const received = items.flatMap(item => item.received || [])
 
   return (
     <ChatDialog
@@ -228,6 +240,12 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
       className="max-w-[820px]"
       onClose={handleClose}
     >
+      {preview && (
+        <ChatDialog icon={Layers} className="max-w-[1200px]" title={locale === 'zh_CN' ? '查看图像' : 'View image'}
+          onClose={() => setPreview(undefined)}>
+          <img className="min-h-0 object-contain bg-checkerboard" src={window.aritsia.toFileUrl(preview)} alt="" />
+        </ChatDialog>
+      )}
       <div className="min-h-24 flex-1 overflow-y-auto px-4 sm:px-6 pb-4 space-y-4">
         <div className="space-y-1.5">
           <label htmlFor="batch-prompt-template" className="text-[13px] text-ag-secondary leading-relaxed block">
@@ -261,6 +279,7 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
           </button>
         </div>
 
+        {received.length > 0 && <LiveImageStrip images={received} locale={locale} onOpen={setPreview} />}
         <div className="divide-y divide-ag-border max-h-[240px] overflow-y-auto">
           {items.map((it) => (
             <div

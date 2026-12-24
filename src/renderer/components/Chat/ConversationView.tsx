@@ -29,6 +29,7 @@ import { useAndroidPhoneLayout } from '../../utils/android-layout'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { MessageItem } from './MessageItem'
 import { RetryStatus } from './RetryStatus'
+import { LiveImageStrip } from './LiveImageStrip'
 import { GeneratedImageCard } from './GeneratedImageCard'
 import { Composer } from './Composer'
 import { AnchoredPopover } from '../ui/AnchoredPopover'
@@ -78,12 +79,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const visibleItems = activeSubAgent ? activeSubAgent.items : session.items
   const activeTextTask = activeTextTasks[activeSubAgent ? activeSubAgent.id : session.id]
   const activeImageTask = activeSubAgent ? undefined : activeImageTasks[session.id]
-  const progressLabel = activeImageTask?.partialImageStage === 'final'
-    ? (locale === 'zh_CN' ? '已收到成图' : 'Image received')
-    : (locale === 'zh_CN' ? '中间预览' : 'Preview')
-  const pendingQueuedCount = activeSubAgent
-    ? 0
-    : timelineQueues[session.id]?.pendingImages.length || 0
+  const progressImages = activeImageTask?.liveImages
+  const queuedImages = activeSubAgent ? [] : timelineQueues[session.id]?.pendingImages.flatMap(item => item.images ?? []) ?? []
   const isCompacting = Boolean(compactingSessions[session.id])
 
   const contextPoint = useRef<HTMLSpanElement>(null)
@@ -131,7 +128,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
   useEffect(() => {
     timelineEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [visibleItems.length, activeSubAgent?.id, activeImageTask?.partialImagePath])
+  }, [visibleItems.length, activeSubAgent?.id, Boolean(progressImages?.length)])
 
   // Global keyboard shortcut Ctrl/Cmd+Shift+C for "Extract as Image Prompt"
   useEffect(() => {
@@ -583,27 +580,16 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                 </div>
                 {!activeImageTask.retry && (
                   <span className="text-[11.5px] text-ag-accent">
-                    {activeImageTask.partialImagePath
-                      ? progressLabel + ' #' + (activeImageTask.partialImageIndex || 1)
-                      : locale === 'zh_CN'
-                        ? '正在生成图像...'
-                        : 'Generating image...'}
+                    {progressImages?.length
+                      ? locale === 'zh_CN' ? '已收到 ' + progressImages.length + ' 张图像' : progressImages.length + ' images received'
+                      : locale === 'zh_CN' ? '正在生成图像…' : 'Generating images…'}
                   </span>
                 )}
               </div>
               {activeImageTask.retry && <RetryStatus locale={locale} retry={activeImageTask.retry} />}
 
-              {activeImageTask.partialImagePath ? (
-                <div className="relative rounded-2xl overflow-hidden bg-checkerboard flex justify-center">
-                  <img
-                    src={window.aritsia.toFileUrl(activeImageTask.partialImagePath)}
-                    alt="Partial preview"
-                    className="max-h-[340px] object-contain transition-opacity duration-300"
-                  />
-                  <span className="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-full bg-black/60 text-white text-[11px] backdrop-blur-sm">
-                    {progressLabel} #{activeImageTask.partialImageIndex || 1}
-                  </span>
-                </div>
+              {progressImages?.length ? (
+                <LiveImageStrip key={activeImageTask.requestId} locale={locale} images={progressImages} onOpen={setLightboxPath} />
               ) : (
                 <div className="flex items-center gap-2 text-ag-secondary">
                   {!activeImageTask.retry && <div className="size-4 shrink-0 rounded-full border-2 border-ag-accent/30 border-t-ag-accent animate-spin" />}
@@ -615,10 +601,13 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             </div>
           )}
 
-          {pendingQueuedCount > 0 && (
-            <div className="flex items-center gap-2 py-2 text-xs text-ag-accent">
-              <Clock className="w-3.5 h-3.5 animate-pulse" />
-              <span>{t(locale, 'queuedImageHint')}</span>
+          {queuedImages.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 py-2 text-xs text-ag-accent">
+                <Clock className="w-3.5 h-3.5 animate-pulse" />
+                <span>{t(locale, 'queuedImageHint')}</span>
+              </div>
+              <LiveImageStrip images={queuedImages} locale={locale} onOpen={setLightboxPath} />
             </div>
           )}
 

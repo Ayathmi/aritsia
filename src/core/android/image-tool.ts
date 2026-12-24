@@ -1,3 +1,4 @@
+import { taskFor, imageRequestId } from '../task-run'
 import { finalImageCount, toolImages } from '../image-delivery'
 import { incompleteImageResult } from '../generated-image-tools'
 import type { AttachmentItem } from '@shared/types'
@@ -14,19 +15,9 @@ export function createImageTool(
   { emitText, emitImage }: Tasks,
   recordUsage: RecordUsage
 ) {
-  return async (args: ToolArgs, ctx: ToolContext, imageContext: GeneratedImageContext): Promise<ToolResult> => {
+  return async (args: ToolArgs, ctx: ToolContext, imageContext: GeneratedImageContext, callId = ''): Promise<ToolResult> => {
     const prompt = String(args.prompt || '').trim()
     if (!prompt) throw new Error('prompt cannot be empty')
-    if (ctx.controlMode === 'accelerate' && ctx.generatedCountThisTurn >= 1) {
-      return {
-        ok: false,
-        summary: 'Awaiting user review',
-        payload: {
-          ok: false,
-          error: 'Already generated one round this turn. Present the result to the user for review.'
-        }
-      }
-    }
 
     // Collect latest sendable (non-PSD) attachments
     const model = ctx.imageModel || ctx.settings.defaultImageModel
@@ -63,10 +54,12 @@ export function createImageTool(
           : ctx.imageDefaults.n,
       attachments: [...refAtts, ...explicitReferences]
     }
+    const imageItemId = 'msg_img_' + crypto.randomUUID()
     const { images, problem } = await toolImages(requestImage({
-      requestId: `${ctx.requestId}_img_${Date.now()}`,
+      requestId: imageRequestId(ctx.signal, callId, ctx.requestId),
+      safeRetryOnly: !!taskFor(ctx.signal),
       sessionId: ctx.sessionId,
-      itemId: `msg_img_${Date.now()}`,
+      itemId: imageItemId,
       settings: ctx.settings,
       providerId: ctx.imageProviderId,
       params: imgParams,
@@ -88,17 +81,15 @@ export function createImageTool(
         }
       }
     }))
-    for (const img of images) {
-      await readImageDimensions(img)
-      ctx.generatedImages.set(img.id, img)
-    }
-    ctx.generatedCountThisTurn += 1
+    await Promise.all(images.map((img) => readImageDimensions(img, ctx.signal)))
+    for (const img of images) ctx.generatedImages.set(img.id, img)
+    ctx.generatedCountThisTurn += finalImageCount(images)
     const nextRound = ctx.currentGoal ? ctx.currentGoal.currentRound + 1 : undefined
     if (!problem && ctx.currentGoal && nextRound) {
       ctx.currentGoal = {
         ...ctx.currentGoal,
         currentRound: nextRound,
-        status: 'awaiting_review',
+        status: ctx.controlMode === 'accelerate' ? 'active' : 'awaiting_review',
         updatedAt: Date.now()
       }
       emitText({
@@ -117,7 +108,7 @@ export function createImageTool(
       itemId: ctx.itemId,
       type: 'agent_image_generated',
       generatedResult: {
-        itemId: `msg_img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        itemId: imageItemId,
         model: imgParams.model,
         images,
         params: imgParams,

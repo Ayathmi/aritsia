@@ -4,6 +4,8 @@ import fs from 'fs'
 import path from 'path'
 import readline from 'readline'
 import type { PythonRuntimeStatus } from '@shared/types'
+import { CommandPool, pythonCommandResources } from '../core/command-pool'
+import { commandScope } from './command-scope'
 
 interface PendingCall {
   resolve: (value: unknown) => void
@@ -11,7 +13,7 @@ interface PendingCall {
   timer: NodeJS.Timeout
 }
 
-export class PythonRuntimeManager {
+class PythonWorker {
   private proc: ChildProcessWithoutNullStreams | null = null
   private pending = new Map<string, PendingCall>()
   private reqCounter = 0
@@ -236,10 +238,12 @@ export class PythonRuntimeManager {
 
         const startupTimer = setTimeout(() => {
           settleErr(new Error('Python worker startup timed out'))
+          child.kill()
         }, 30_000)
 
         const rl = readline.createInterface({ input: child.stdout })
         rl.on('line', (line) => {
+          if (this.proc !== child) return
           const trimmed = line.trim()
           if (!trimmed) return
           let msg: Record<string, unknown>
@@ -283,7 +287,7 @@ export class PythonRuntimeManager {
 
         child.on('error', (err) => {
           clearTimeout(startupTimer)
-          this.cleanupProcess(err)
+          if (this.proc === child) this.cleanupProcess(err)
           settleErr(err)
         })
 
@@ -292,7 +296,7 @@ export class PythonRuntimeManager {
           const err = new Error(
             `Python worker exited unexpectedly (code=${code})${stderrBuf ? `: ${stderrBuf.trim()}` : ''}`
           )
-          this.cleanupProcess(err)
+          if (this.proc === child) this.cleanupProcess(err)
           settleErr(err)
         })
       } catch (err) {
@@ -326,11 +330,13 @@ export class PythonRuntimeManager {
   public async call<T = unknown>(
     method: string,
     params: Record<string, unknown> = {},
-    timeoutMs = 120_000
+    timeoutMs = 120_000,
+    signal?: AbortSignal
   ): Promise<T> {
     if (!this.proc || !this.status.ready) {
       await this.start()
     }
+    signal?.throwIfAborted()
     if (!this.proc) {
       throw new Error(this.status.error || 'Python runtime is unavailable')
     }
@@ -369,8 +375,42 @@ export class PythonRuntimeManager {
       } catch {
         // ignore
       }
-      this.proc = null
+      this.cleanupProcess(new Error('Python worker stopped'))
     }
     this.status.ready = false
+  }
+}
+
+// A timeout only recycles the command's own process. Slots 2 and 3 start on
+// demand, so a normal single-command turn pays for a single Python runtime.
+export class PythonRuntimeManager {
+  private readonly workers = Array.from({ length: 3 }, () => new PythonWorker())
+  private readonly commands = new CommandPool(this.workers.length)
+
+  start(): Promise<PythonRuntimeStatus> {
+    return this.workers[0].start()
+  }
+
+  getStatus(): PythonRuntimeStatus {
+    return this.workers[0].getStatus()
+  }
+
+  call<T = unknown>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 120_000,
+    signal = commandScope.getStore()
+  ): Promise<T> {
+    const keys = pythonCommandResources(method, params, (file) =>
+      fs.existsSync(file) ? fs.realpathSync.native(file) : path.resolve(file)
+    )
+    return this.commands.run(
+      keys, (slot) => this.workers[slot].call<T>(method, params, timeoutMs, signal), signal
+    )
+  }
+
+  stop(): void {
+    this.commands.cancelWaiting(new Error('Python runtime stopped'))
+    for (const worker of this.workers) worker.stop()
   }
 }

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ImageGenerationParams, Session } from '../src/shared/types'
+import { createDefaultSettings } from '../src/core/pure-engine'
+import type { AgentTask } from '../src/shared/agent-task'
 import { useAppStore } from '../src/renderer/store/useAppStore'
 import { dispatchAndroidBack, registerBackHandler } from '../src/renderer/utils/back-navigation'
 
@@ -24,6 +26,90 @@ function makeSession(): Session {
 }
 
 describe('renderer request isolation', () => {
+  it('queues only the first late decision, resumes once, and preserves the draft and current session', async () => {
+    const settings = createDefaultSettings('storage')
+    const session = makeSession()
+    session.controlMode = 'auto_generate'
+    session.items.unshift({ id: 'user', role: 'user', content: 'Create layers', createdAt: 0, mode:'text' })
+    const task: AgentTask = {
+      id:'long', agentId:session.id, sessionId:session.id, workspaceId:'workspace',
+      mode:'auto_generate', userItemId:'user', model:session.selectedTextModel, imageModel:session.selectedImageModel,
+      limits:{}, calls:1, tokens:2, estimatedUSD:0, images:0, status:'running', createdAt:0, updatedAt:1, title:'Test',
+      operations:[{ id:'operation', name:'edit_office_document', label:'Test', startedAt:0, state:'waiting',
+        agentId:session.id, fingerprint:'abc', pending:{ args:'{}', mode:'auto_generate', ask:{
+          askId:'ask',kind:'confirmation',question:'Confirm?',options:['Yes','No'],status:'pending',createdAt:1
+        }} }]
+    }
+    session.agentTasks = [task]
+    const sendText = vi.fn().mockResolvedValue({ok:true})
+    vi.stubGlobal('window', { aritsia:{ session:{ save:vi.fn(async s => s) }, openai:{ sendText },
+      agent:{answerAsk:vi.fn().mockResolvedValue(false)} } })
+    const identity = { requestId:'active', sessionId:session.id, agentId:session.id, itemId:'text-item' }
+    useAppStore.setState({ settings, sessions:[session], activeSessionId:'other', composerPrompt:'my draft',
+      activeTextTasks:{ [session.id]:{ ...identity, liveTokensPerSecond:0 } } })
+    const { answerAskQuestion, handleTextEvent } = useAppStore.getState()
+    await answerAskQuestion('ask','Yes',false)
+    await answerAskQuestion('ask','No',false)
+    expect(useAppStore.getState().queuedDecisions).toEqual(['ask'])
+    expect(sendText).not.toHaveBeenCalled()
+    handleTextEvent({ ...identity, type:'task_update', task:{...task,status:'waiting'} })
+    handleTextEvent({ ...identity, type:'done' })
+    await vi.waitFor(() => expect(sendText).toHaveBeenCalledOnce())
+    expect(sendText.mock.calls[0][0].taskRun.decision).toMatchObject({ askId:'ask', approved:true })
+    expect(useAppStore.getState()).toMatchObject({ composerPrompt:'my draft',activeSessionId:'other',queuedDecisions:[] })
+    expect(useAppStore.getState().sessions[0].items.filter(i => i.role === 'user')).toHaveLength(1)
+  })
+  it('retains received previews and finals through retries without duplicating cumulative events', () => {
+    vi.stubGlobal('window', { aritsia: { session: { save: vi.fn() } } })
+    const id = { requestId: 'image', sessionId: 'session', itemId: 'image-item' }
+    const params: ImageGenerationParams = {
+      model: 'image-model', prompt: 'Image', n: 2, size: 'auto', quality: 'auto', background: 'auto', attachments: []
+    }
+    useAppStore.setState({ sessions: [makeSession()], activeImageTasks: { session: { ...id, params, startedAt: 0 } } })
+    const { handleImageEvent } = useAppStore.getState()
+    const first = { id: 'a', path: 'first.png' }
+    const second = { id: 'b', path: 'second.png' }
+    handleImageEvent({ ...id, type: 'partial_image', images: [first], imagePath: first.path })
+    handleImageEvent({ ...id, type: 'retry', retryAttempt: 1, retryLimit: 3, error: 'busy' })
+    handleImageEvent({ ...id, type: 'partial_image', images: [first, second], imagePath: second.path })
+    handleImageEvent({ ...id, type: 'partial_image', images: [second] })
+    const state = useAppStore.getState()
+    expect(state.activeImageTasks.session.liveImages).toEqual([first, second])
+    expect(state.sessions[0].items[1].images).toEqual([first, second])
+    expect(state.activeImageTasks.session.retry).toBeUndefined()
+  })
+
+  it('finishing a parallel image tool keeps the other tool browsable and queues only its own results', () => {
+    vi.stubGlobal('window', { aritsia: { session: { save: vi.fn() } } })
+    const id = { requestId: 'main', sessionId: 'session', itemId: 'text-item' }
+    const params: ImageGenerationParams = {
+      model: 'image-model', prompt: 'Image', n: 1, size: 'auto', quality: 'auto', background: 'auto', attachments: []
+    }
+    useAppStore.setState({
+      sessions: [makeSession()],
+      activeTextTasks: { session: { ...id, liveTokensPerSecond: 0 } },
+      timelineQueues: { session: { phase: 'outputting', pendingImages: [] } }
+    })
+    const { handleTextEvent } = useAppStore.getState()
+    const assistant = () => useAppStore.getState().sessions[0].items[0]
+    const receipt = { model: params.model, attempt: 1, stage: 'preview' as const, event: 'test', index: 1, receivedAt: 0 }
+    const preview = { id: 'a', path: 'first.png', receipt: { ...receipt, requestId: 'a' } }
+    const second = { id: 'b', path: 'second.png', receipt: { ...receipt, requestId: 'b' } }
+    const final = { id: 'c', path: 'final.png', receipt: { ...receipt, stage: 'final' as const, requestId: 'a' } }
+    handleTextEvent({ ...id, type: 'partial_image', images: [preview], imagePath: preview.path })
+    handleTextEvent({ ...id, type: 'partial_image', images: [second], imagePath: second.path })
+    handleTextEvent({ ...id, type: 'partial_image', images: [preview, final], imagePath: final.path })
+    expect(assistant().liveImages).toEqual([preview, second, final])
+    handleTextEvent({ ...id, type: 'agent_image_generated', generatedResult: {
+      itemId: 'result-a', model: params.model, params, images: [final]
+    } })
+    expect(assistant().liveImages).toEqual([second])
+    expect(useAppStore.getState().timelineQueues.session.pendingImages).toMatchObject([{ images: [final] }])
+    handleTextEvent({ ...id, type: 'done' })
+    expect(assistant().liveImages).toBeUndefined()
+    expect(useAppStore.getState().sessions[0].items.at(-1)?.images).toEqual([final])
+  })
+
   it.each(['ABORTED', 'timeout'])('keeps received files on %s even if the terminal event contains no images', (error) => {
     const save = vi.fn()
     vi.stubGlobal('window', { aritsia: { session: { save } } })
@@ -104,7 +190,7 @@ describe('renderer request isolation', () => {
       type: 'done', sessionId: 'session', itemId: 'batch-item', requestId: 'batch', images: [{ id: 'batch', path: 'batch.png' }]
     })
     expect(useAppStore.getState().activeImageTasks.session).toMatchObject({ requestId: 'current' })
-    expect(useAppStore.getState().activeImageTasks.session.partialImagePath).toBeUndefined()
+    expect(useAppStore.getState().activeImageTasks.session.liveImages).toBeUndefined()
     expect(save).not.toHaveBeenCalled()
 
     handleImageEvent({

@@ -1,4 +1,5 @@
 import { retainedImages, finalImageCount } from '../image-delivery'
+import { notifyImage } from '../task-notices'
 import type { AritsiaBridge } from '@shared/bridge-types'
 import type { GeneratedImageItem, AttachmentItem } from '@shared/types'
 import { extname, joinPath, sanitizeFsName } from '../path-utils'
@@ -19,7 +20,8 @@ export function createImageSender(
     const { signal, finish } = tasks.start(
       payload.requestId,
       settings.locale === 'zh_CN' ? 'Aritsia 正在生图' : 'Aritsia Generating Image',
-      payload.params.model
+      payload.params.model,
+      payload.sessionId
     )
     let images: GeneratedImageItem[] = []
     const startedAt = Date.now()
@@ -45,9 +47,9 @@ export function createImageSender(
         if (targetPath && (ext === '.bmp' || ext === '.gif')) {
           const convOut = joinPath(
             env.cacheDir,
-            `conv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.png`
+            `conv_${crypto.randomUUID()}.png`
           )
-          await callPython('convert_to_png', { source_path: targetPath, output_path: convOut })
+          await callPython('convert_to_png', { source_path: targetPath, output_path: convOut }, signal)
           normalizedAttachments.push({ ...att, path: convOut })
         } else {
           normalizedAttachments.push(att)
@@ -66,7 +68,7 @@ export function createImageSender(
         emit: emitImage
       })
 
-      for (const image of images) await readImageDimensions(image)
+      await Promise.all(images.map((image) => readImageDimensions(image, signal)))
 
       await recordUsage({
         kind: 'image',
@@ -100,13 +102,7 @@ export function createImageSender(
         previewImages: images.map((i) => i.path)
       })
 
-      notifyAndroid(
-        settings.locale === 'zh_CN' ? 'Aritsia 图像生成完成' : 'Aritsia Image Ready',
-        `${finalImageCount(images)} image(s) · ${payload.params.model}`,
-        true,
-        payload.sessionId,
-        null
-      )
+      notifyImage(notifyAndroid, settings.locale === 'zh_CN', payload, finalImageCount(images))
       return { ok: true, images }
     } catch (err) {
       const aborted = signal.aborted || isAbortError(err)
@@ -124,7 +120,7 @@ export function createImageSender(
           error: errMsg
         })
         await appendTraceEvent(payload.sessionId, {
-          id: `tr_img_err_${Date.now()}`,
+          id: 'tr_img_err_' + payload.requestId,
           kind: 'point',
           agentId: payload.sessionId,
           pointType: 'error',
@@ -132,13 +128,7 @@ export function createImageSender(
           label: `Image Gen Failed (${payload.params.model})`,
           detail: errMsg
         })
-        notifyAndroid(
-          settings.locale === 'zh_CN' ? 'Aritsia 生图失败' : 'Aritsia Image Failed',
-          errMsg.slice(0, 140),
-          false,
-          payload.sessionId,
-          null
-        )
+        notifyImage(notifyAndroid, settings.locale === 'zh_CN', payload, finalImageCount(images), errMsg)
       }
       emitImage({
         requestId: payload.requestId,

@@ -307,9 +307,17 @@ describe('Adobe executor → bridge → Premiere ExtendScript', () => {
         category: 'jsx_exec', action: 'adobe_invoke_plugin:premiere_pro', outcome: 'allowed'
       }), expect.anything())
 
+      ctx.settings.enableAssistedReview = true
       setValue.mockReturnValue(1)
       expect(await invoke()).toMatchObject({ ok: false, summary: expect.stringMatching(/rejected/) })
       expect(waitForUserAsk).toHaveBeenCalledTimes(3)
+      const before = setValue.mock.calls.length
+      waitForUserAsk.mockImplementationOnce(async () => {
+        Object.assign(app.project, { path: join(root, 'Other.prproj') })
+        return { answer: 'Approve once', skipped: false }
+      })
+      await expect(invoke()).rejects.toThrow('Reviewed action or file changed')
+      expect(setValue).toHaveBeenCalledTimes(before)
     } finally {
       vi.unstubAllGlobals()
       rmSync(root, { recursive: true })

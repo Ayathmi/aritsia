@@ -4,7 +4,7 @@ import { createDefaultSettings } from '../src/core/pure-engine'
 import { MessageItem } from '../src/renderer/components/Chat/MessageItem'
 import type { TimelineItem, ToolCallRecord } from '../src/shared/types'
 
-const state = { settings: createDefaultSettings('') }
+const state = { settings: createDefaultSettings(''), queuedDecisions: [] as string[] }
 vi.mock('../src/renderer/store/useAppStore', () => ({
   useAppStore: (selector: (data: typeof state) => unknown) => selector(state)
 }))

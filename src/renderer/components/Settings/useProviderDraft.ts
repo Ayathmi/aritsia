@@ -47,14 +47,12 @@ export function useProviderDraft(settings: AppSettings, locale: Locale) {
   const [expandedModelId, setExpandedModelId] = useState<string>('')
   const [fetching, setFetching] = useState(false)
   const [fetchInfo, setFetchInfo] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
-  const [checkingHealth, setCheckingHealth] = useState(false)
 
-  // A new connection invalidates outstanding health and discovery responses.
+  // A new connection invalidates outstanding discovery responses.
   const connectionVersion = useRef(0)
   useLayoutEffect(() => {
     connectionVersion.current++
     setFetching(false)
-    setCheckingHealth(false)
     setFetchInfo(null)
   }, [selectedProviderId, selectedProvider?.apiKey, selectedProvider?.useCustomBaseUrl,
     selectedProvider?.customBaseUrl, selectedProvider?.textApiType, selectedProvider?.imageApiType])
@@ -96,6 +94,9 @@ export function useProviderDraft(settings: AppSettings, locale: Locale) {
     updateSelectedProvider((cur) => ({
       ...cur,
       name: preset.name,
+      gateway: 'auto',
+      includeAccountCredits: false,
+      usageMapping: undefined,
       apiKey: preset.isLocal ? cur.apiKey || 'local' : cur.apiKey,
       useCustomBaseUrl: preset.useCustomBaseUrl,
       customBaseUrl: preset.customBaseUrl,
@@ -196,48 +197,6 @@ export function useProviderDraft(settings: AppSettings, locale: Locale) {
     }))
   }
 
-  const handleCheckProviderHealth = async (prov: ProviderConfig) => {
-    if (!window.aritsia.openai.checkProviderHealth) return
-    const version = connectionVersion.current
-    setCheckingHealth(true)
-    setFetchInfo(null)
-    try {
-      const res = await window.aritsia.openai.checkProviderHealth(
-        {
-          apiKey: prov.apiKey.trim(),
-          useCustomBaseUrl: prov.useCustomBaseUrl,
-          customBaseUrl: prov.customBaseUrl.trim(),
-          imageApiType: prov.imageApiType
-        },
-        providerBaseUrl(prov)
-      )
-      if (version !== connectionVersion.current) return
-
-      const statusCode = res.httpStatus ?? (res.ok ? 200 : 0)
-      const latency = res.latencyMs ?? 0
-      const infoText = res.ok ? 'OK' : res.message || res.status || 'ERROR'
-      const formatted =
-        locale === 'zh_CN'
-          ? `测试${res.ok ? '成功' : '失败'}！返回码为${statusCode}，延迟为${latency} ms：${infoText}`
-          : `Test ${res.ok ? 'succeeded' : 'failed'}! Return code ${statusCode}, latency ${latency} ms: ${infoText}`
-      setFetchInfo({
-        kind: res.ok ? 'ok' : 'err',
-        text: formatted
-      })
-    } catch (err) {
-      if (version !== connectionVersion.current) return
-      const errMsg = err instanceof Error ? err.message : String(err)
-      setFetchInfo({
-        kind: 'err',
-        text:
-          locale === 'zh_CN'
-            ? `测试失败！返回码为0，延迟为0 ms：${errMsg}`
-            : `Test failed! Return code 0, latency 0 ms: ${errMsg}`
-      })
-    } finally {
-      if (version === connectionVersion.current) setCheckingHealth(false)
-    }
-  }
 
   function selectProvider(id: string) {
     setSelectedProviderId(id)
@@ -268,7 +227,7 @@ export function useProviderDraft(settings: AppSettings, locale: Locale) {
       providerNameMenuOpen, setProviderNameMenuOpen, handleApplyProviderPreset, setApiKey, updateSelectedProvider,
       models: {
         newModelId, setNewModelId, newModelKind, setNewModelKind, expandedModelId, setExpandedModelId,
-        checkingHealth, fetching, fetchInfo, handleCheckProviderHealth, handleFetchProviderModels,
+        fetching, fetchInfo, handleFetchProviderModels,
         handleManualAddModel, modelProfiles, updateModelProfileById
       }
     }

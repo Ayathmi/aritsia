@@ -3,6 +3,7 @@ import { createInitialQueueState, enqueueImageResult } from '@shared/timelineQue
 import { t } from '@shared/i18n'
 import type { AppState, SetAppState } from './app-state'
 import { updateItemsForAgent } from './conversation-items'
+import { mergeLiveImages, removeFinishedImages } from './live-images'
 
 // Process model-produced media and goal updates after the router has matched the request.
 export function applyAgentResult(set: SetAppState, st: AppState, session: Session, ev: TextStreamEvent) {
@@ -95,7 +96,7 @@ export function applyAgentResult(set: SetAppState, st: AppState, session: Sessio
     const updatedSess = updateItemsForAgent({ ...session, items: nextItems }, ev.agentId, (items) =>
       items.map((it) =>
         it.id === ev.itemId
-          ? { ...it, retry: undefined, partialImagePath: undefined, partialImageIndex: undefined }
+          ? { ...it, retry: undefined, liveImages: removeFinishedImages(it.liveImages, gr.images) }
           : it
       )
     )
@@ -114,16 +115,14 @@ export function applyAgentResult(set: SetAppState, st: AppState, session: Sessio
     return
   }
 
-  if (ev.type === 'partial_image' && ev.imagePath) {
+  if (ev.type === 'partial_image' && (ev.imagePath || ev.images?.length)) {
     const updatedSession = updateItemsForAgent(session, ev.agentId, (items) =>
       items.map((it) =>
         it.id === ev.itemId
           ? {
               ...it,
               retry: undefined,
-              partialImagePath: ev.imagePath,
-              partialImageStage: ev.imageReceipt?.stage,
-              partialImageIndex: ev.partialIndex ?? (it.partialImageIndex || 0) + 1
+              liveImages: mergeLiveImages(it.liveImages, ev)
             }
           : it
       )
@@ -147,8 +146,7 @@ export function applyAgentResult(set: SetAppState, st: AppState, session: Sessio
           ? {
               ...it,
               retry: undefined,
-              partialImagePath: undefined,
-              partialImageIndex: undefined,
+              liveImages: removeFinishedImages(it.liveImages, [inlineImg]),
               images: [...(it.images || []), inlineImg]
             }
           : it

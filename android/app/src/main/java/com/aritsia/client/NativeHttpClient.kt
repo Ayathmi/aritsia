@@ -16,6 +16,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -41,6 +42,11 @@ class NativeHttpClient {
         .build()
 
     private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val directClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .build()
 
     fun abort(requestId: String) {
         if (requestId.isBlank()) return
@@ -51,7 +57,7 @@ class NativeHttpClient {
     }
 
     fun request(params: JSONObject): JSONObject {
-        val requestId = params.optString("requestId", "req_${System.currentTimeMillis()}")
+        val requestId = params.optString("requestId").ifBlank { "req_${UUID.randomUUID()}" }
         val url = params.optString("url")
         val method = params.optString("method", "GET").uppercase()
         val headersObj = params.optJSONObject("headers")
@@ -84,7 +90,9 @@ class NativeHttpClient {
         }
 
         builder.method(method, reqBody)
-        val call = client.newCall(builder.build())
+        val direct = params.optBoolean("noRedirect", false)
+        val call = (if (direct) directClient else client).newCall(builder.build())
+        if (direct) call.timeout().timeout(params.optLong("timeoutMs", 30000L), TimeUnit.MILLISECONDS)
         activeCalls[requestId] = call
 
         return try {
@@ -104,7 +112,7 @@ class NativeHttpClient {
                 .put("text", "")
                 .put("error", if (canceled) "ABORTED" else (e.message ?: e.toString()))
         } finally {
-            activeCalls.remove(requestId)
+            activeCalls.remove(requestId, call)
         }
     }
 
@@ -112,7 +120,7 @@ class NativeHttpClient {
         params: JSONObject,
         onEvent: (event: String?, data: String) -> Unit
     ): JSONObject {
-        val requestId = params.optString("requestId", "sse_${System.currentTimeMillis()}")
+        val requestId = params.optString("requestId").ifBlank { "sse_${UUID.randomUUID()}" }
         val url = params.optString("url")
         val method = params.optString("method", "POST").uppercase()
         val headersObj = params.optJSONObject("headers")
@@ -271,12 +279,12 @@ class NativeHttpClient {
                 .put("ok", false)
                 .put("errorText", if (canceled) "ABORTED" else (e.message ?: e.toString()))
         } finally {
-            activeCalls.remove(requestId)
+            activeCalls.remove(requestId, call)
         }
     }
 
     fun downloadFile(params: JSONObject): JSONObject {
-        val requestId = params.optString("requestId", "dl_${System.currentTimeMillis()}")
+        val requestId = params.optString("requestId").ifBlank { "dl_${UUID.randomUUID()}" }
         val url = params.optString("url")
         val destPath = params.optString("destPath")
 
@@ -298,7 +306,7 @@ class NativeHttpClient {
                 JSONObject().put("path", destFile.absolutePath)
             }
         } finally {
-            activeCalls.remove(requestId)
+            activeCalls.remove(requestId, call)
         }
     }
 

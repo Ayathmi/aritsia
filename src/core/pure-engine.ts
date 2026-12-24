@@ -511,24 +511,32 @@ export function getAgentDepth(
 }
 
 // --- Ask Tool Registry ---
-type AskReply = { answer: string; skipped: boolean }
+type AskReply = { answer: string; skipped: boolean; deferred?: boolean }
 const pendingAsks = new Map<string, (reply: AskReply) => void>()
 
 export function waitForUserAsk(
   ask: AskQuestionState,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timeoutMs?: number
 ): Promise<AskReply> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new DOMException('Aborted', 'AbortError'))
       return
     }
+    const timer = timeoutMs ? setTimeout(() => {
+      pendingAsks.delete(ask.askId)
+      signal?.removeEventListener('abort', onAbort)
+      resolve({ answer: '', skipped: false, deferred: true })
+    }, timeoutMs) : undefined
     const onAbort = () => {
+      clearTimeout(timer)
       pendingAsks.delete(ask.askId)
       reject(new DOMException('Aborted', 'AbortError'))
     }
     signal?.addEventListener('abort', onAbort, { once: true })
     pendingAsks.set(ask.askId, (reply) => {
+      clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
       resolve(reply)
     })

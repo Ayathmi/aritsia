@@ -20,6 +20,7 @@ const statuses = {
   error: { zh_CN: '失败', en_US: 'Failed' },
   blocked: { zh_CN: '已阻止', en_US: 'Blocked' },
   allowed: { zh_CN: '已允许', en_US: 'Allowed' },
+  referred: { zh_CN: '转交用户', en_US: 'Referred to user' },
   confirmed: { zh_CN: '已确认', en_US: 'Confirmed' }
 }
 

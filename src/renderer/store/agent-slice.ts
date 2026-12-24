@@ -60,7 +60,16 @@ export function createAgentSlice(set: SetAppState, get: GetAppState): AgentSlice
     },
 
     answerAskQuestion: async (askId, answer, skipped) => {
-      await window.aritsia.agent.answerAsk({ askId, answer, skipped })
+      const live = await window.aritsia.agent.answerAsk({ askId, answer, skipped })
+      if (live) return
+      for (const session of get().sessions) {
+        for (const task of session.agentTasks || []) {
+          const pending = task.operations.find(op => op.pending?.ask.askId === askId)?.pending
+          if (!pending) continue
+          return get().resumeTask(task.id, undefined, { askId, answer, skipped, approved: pending.ask.kind === 'confirmation' && !skipped && answer === pending.ask.options[0] })
+        }
+      }
+      get().showToast(get().settings?.locale === 'zh_CN' ? '请求已结束' : 'Request no longer active')
     },
 
     compactSessionContext: async (sessionId) => {

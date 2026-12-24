@@ -1,5 +1,5 @@
 import type { AskQuestionState } from '@shared/types'
-import { waitForUserAsk } from '../pure-engine'
+import { awaitQuestion } from '../task-run'
 import type { AgentControl } from './agent-control'
 import type { Tasks } from './tasks'
 import type { ToolArgs, ToolContext, ToolResult } from './tool-context'
@@ -51,8 +51,9 @@ export function setIterationGoal(args: ToolArgs, ctx: ToolContext, emitText: Tas
 export async function askUser(
   args: ToolArgs,
   ctx: ToolContext,
-  { emitText, notifyAndroid }: Tasks,
-  appendTraceEvent: AgentControl['appendTraceEvent']
+  { emitText }: Tasks,
+  appendTraceEvent: AgentControl['appendTraceEvent'],
+  callId: string
 ): Promise<ToolResult> {
   const question = String(args.question || '').trim()
   if (!question) throw new Error('question is required')
@@ -67,6 +68,7 @@ export async function askUser(
     status: 'pending',
     createdAt: Date.now()
   }
+  const awaitingReply = awaitQuestion(ctx, callId, askObj)
   emitText({
     requestId: ctx.requestId,
     sessionId: ctx.sessionId,
@@ -75,8 +77,8 @@ export async function askUser(
     type: 'ask_prompt',
     ask: askObj
   })
-  await appendTraceEvent(ctx.sessionId, {
-    id: `tr_ask_${Date.now()}`,
+  void appendTraceEvent(ctx.sessionId, {
+    id: 'tr_ask_' + askId,
     kind: 'point',
     agentId: ctx.agentId,
     pointType: 'ask_prompt',
@@ -84,14 +86,7 @@ export async function askUser(
     label: 'Ask User',
     detail: question
   })
-  notifyAndroid(
-    ctx.settings.locale === 'zh_CN' ? 'Aritsia 需要你的回答' : 'Aritsia has a question',
-    question.slice(0, 120),
-    false,
-    ctx.sessionId,
-    ctx.agentId === ctx.sessionId ? null : ctx.agentId
-  )
-  const reply = await waitForUserAsk(askObj, ctx.signal)
+  const reply = await awaitingReply
   const resolvedAsk: AskQuestionState = {
     ...askObj,
     status: reply.skipped ? 'skipped' : 'answered',
@@ -107,7 +102,7 @@ export async function askUser(
     ask: resolvedAsk
   })
   await appendTraceEvent(ctx.sessionId, {
-    id: `tr_askr_${Date.now()}`,
+    id: 'tr_askr_' + askId,
     kind: 'point',
     agentId: ctx.agentId,
     pointType: 'ask_reply',

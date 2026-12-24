@@ -2,6 +2,7 @@ import type { ImageEventsSlice, GetAppState, SetAppState } from './app-state'
 import type { Session, TimelineItem } from '@shared/types'
 import { createInitialQueueState, enqueueImageResult } from '@shared/timelineQueue'
 import { retryProgress } from './retry-progress'
+import { mergeLiveImages } from './live-images'
 
 export function createImageEventsSlice(set: SetAppState, get: GetAppState): ImageEventsSlice {
   return {
@@ -11,25 +12,18 @@ export function createImageEventsSlice(set: SetAppState, get: GetAppState): Imag
       const activeTask = st.activeImageTasks[ev.sessionId]
       if (!session || activeTask?.requestId !== ev.requestId || activeTask.itemId !== ev.itemId) return
 
-      if (ev.type === 'partial_image' && ev.imagePath) {
-        if (ev.images?.length) {
-          const checkpoint = { ...session, items: session.items.map((it) =>
-            it.id === ev.itemId ? { ...it, images: ev.images } : it) }
-          set((prev) => ({ sessions: prev.sessions.map((s) => s.id === session.id ? checkpoint : s) }))
-          void window.aritsia.session.save(checkpoint)
-        }
+      if (ev.type === 'partial_image' && (ev.imagePath || ev.images?.length)) {
+        const liveImages = mergeLiveImages(activeTask.liveImages, ev)
+        const checkpoint = { ...session, items: session.items.map(it =>
+          it.id === ev.itemId ? { ...it, images: liveImages } : it) }
         set((prev) => ({
+          sessions: prev.sessions.map(s => s.id === session.id ? checkpoint : s),
           activeImageTasks: {
             ...prev.activeImageTasks,
-            [ev.sessionId]: {
-              ...activeTask,
-              retry: undefined,
-              partialImagePath: ev.imagePath,
-              partialImageStage: ev.images?.at(-1)?.receipt?.stage,
-              partialImageIndex: ev.partialIndex ?? (activeTask.partialImageIndex || 0) + 1
-            }
+            [ev.sessionId]: { ...activeTask, retry: undefined, liveImages }
           }
         }))
+        void window.aritsia.session.save(checkpoint)
         return
       }
 

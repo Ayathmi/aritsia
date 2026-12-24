@@ -1,9 +1,12 @@
 import type { AppSettings, GeneratedImageItem, ImageGenEvent, ImageGenerationParams, ImageReceipt, ProviderConfig } from '@shared/types'
+import { recordAsset, taskFor } from './task-run'
 import { detectRelayVendor, requestRelay, type RelayVendor } from '@shared/model-vendors'
 import { extractRawImageCandidates, parseImageSseEvent, supportsGptImageStreaming, type RawImageCandidate } from '@shared/image-response'
 import { isAbortError, HttpRequestError } from './pure-engine'
 
 interface Request {
+  singleAttempt?: boolean
+  safeRetryOnly?: boolean
   requestId: string
   sessionId: string
   itemId: string
@@ -36,6 +39,7 @@ export function finalImageCount(images: GeneratedImageItem[]) {
 /** A single user/tool request may have multiple transport attempts. Record only files already saved. */
 export class ImageDelivery {
   private files: GeneratedImageItem[] = []
+  private accepted = false
   private attempt = 1
   private model: string
   private relayVendor?: RelayVendor
@@ -45,7 +49,18 @@ export class ImageDelivery {
   }
 
   get savedCount() { return this.files.length }
+  get canChangeRoute() { return !this.req.singleAttempt && !this.req.safeRetryOnly }
   get hasFinal() { return this.files.some((image) => image.receipt?.stage === 'final') }
+
+  // A task ID or image URL is evidence of acceptance even if the poll/download fails before saving.
+  markAccepted() { this.accepted = true }
+
+  canRetry(error: Error) {
+    if (this.req.singleAttempt) return false
+    if (!this.req.safeRetryOnly) return true
+    return !this.accepted && !this.files.length && error instanceof HttpRequestError &&
+      (error.status === 429 || error.status === 503)
+  }
 
   save(image: GeneratedImageItem, event: string, stage: ImageReceipt['stage'] = 'final', index?: number) {
     const { requestId, sessionId, itemId } = this.req
@@ -55,6 +70,7 @@ export class ImageDelivery {
         file.receipt.stage === stage).length + 1, receivedAt: Date.now()
     }
     this.files.push(image)
+    recordAsset(this.req.signal, requestId, image)
     this.req.emit({
       requestId, sessionId, itemId, type: 'partial_image', imagePath: image.path,
       partialIndex: image.receipt.index, images: [...this.files]
@@ -80,7 +96,13 @@ export class ImageDelivery {
       const earlier = this.files.filter((file) => file.receipt?.outcome === 'retry' && !images.includes(file))
       return [...images, ...earlier]
     } catch (error) {
-      if (!this.files.length) throw error
+      if (!this.files.length) {
+        if (!this.accepted && error instanceof HttpRequestError &&
+          [400, 401, 402, 403, 404, 405, 413, 415, 422, 429, 503].includes(error.status)) {
+          taskFor(this.req.signal)?.rejectRequest(this.req.requestId)
+        }
+        throw error
+      }
       const aborted = this.req.signal.aborted || isAbortError(error)
       for (const { receipt } of this.files) {
         if (receipt && !receipt.outcome) receipt.outcome = aborted ? 'aborted' : 'failed'
@@ -129,6 +151,7 @@ export class ImageDecoder {
   ) {}
 
   private async receive(candidate: RawImageCandidate, event: string, index?: number, preview = false) {
+    this.delivery.markAccepted()
     if (candidate.url && this.protocol === 'bailian') {
       if (this.seenUrls.has(candidate.url)) return
       this.seenUrls.add(candidate.url)
@@ -247,7 +270,7 @@ export async function requestImageMode<T>(
   mode: DeliveryMode, stream: boolean, delivery: ImageDelivery, request: (stream: boolean) => Promise<T>
 ) {
   try { return await request(stream) } catch (error) {
-    if (mode === 'stream' || !stream || delivery.savedCount || !(error instanceof HttpRequestError) ||
+    if (!delivery.canChangeRoute || mode === 'stream' || !stream || delivery.savedCount || !(error instanceof HttpRequestError) ||
       ![400, 404, 405, 422].includes(error.status)) throw error
     return request(false)
   }

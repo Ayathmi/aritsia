@@ -93,13 +93,13 @@ export async function inspectWorkspace(
     const psd = await callPython<PsdInspectResult>('inspect_psd', {
       psd_path: candidate,
       thumb_dir: env.cacheDir
-    })
+    }, ctx.signal)
     return { ok: true, summary: `PSD ${psd.width}×${psd.height} (${psd.layerCount} layers)`, payload: { ok: true, format: 'PSD', ...psd } }
   }
   if (isOfficeDocFile(candidate)) {
     throw new Error('Use inspect_office_doc for Office and PDF documents when Office tools are enabled.')
   }
-  const img = await callPython<ImageInspectResult>('inspect_image', { file_path: candidate })
+  const img = await callPython<ImageInspectResult>('inspect_image', { file_path: candidate }, ctx.signal)
   return { ok: true, summary: `${img.format} ${img.width}×${img.height}`, payload: { ok: true, ...img } }
 }
 
@@ -133,7 +133,7 @@ export async function officeFiles(
   return executeOfficeAgentTool(toolName, args, {
     ...imageContext,
     outputDir: joinPath(env.cacheDir, 'office_renders', `${Date.now()}_${Math.random().toString(36).slice(2)}`),
-    saveToDeviceDefault: ctx.controlMode !== 'auto_generate',
+    saveToDeviceDefault: ctx.controlMode === 'unrestricted',
     saveToDevice: async (sourcePath, suggestedName) => {
       const result = await invokeNative<{ canceled: boolean }>('dialog.saveFile', {
         sourcePath, suggestedName, mimeType: guessOfficeMimeType(sourcePath)

@@ -1,3 +1,4 @@
+import { TaskCenter } from './components/Tasks/TaskCenter'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AttachmentItem } from '@shared/types'
 import { isSupportedArtFile } from '@shared/models'
@@ -97,10 +98,12 @@ export const App: React.FC = () => {
   }, [isAndroid, settings?.themeMode])
 
   useEffect(() => {
-    void bootstrap()
+    const ready = bootstrap()
     const offText = window.aritsia.openai.onTextEvent(handleTextEvent)
     const offImg = window.aritsia.openai.onImageEvent(handleImageEvent)
-    const offTray = window.aritsia.window.onTrayNavigate((target) => {
+    const offTray = window.aritsia.window.onTrayNavigate(async (target) => {
+      // Cold-start notification taps need the saved sessions to be loaded first.
+      await ready
       if (target.kind === 'settings') {
         openSettingsView()
       } else if (target.kind === 'agent') {
@@ -204,6 +207,10 @@ export const App: React.FC = () => {
         return true
       }
       const st = useAppStore.getState()
+      if (st.taskCenter) {
+        st.showTasks(null)
+        return true
+      }
       if (st.workspaceModalOpen) {
         st.closeWorkspaceModal()
         return true
@@ -388,6 +395,7 @@ export const App: React.FC = () => {
 
       {/* Global Modals */}
       <WorkspaceModal />
+      <TaskCenter />
       {openedJsonPaths[0] && (
         <OpenedJsonDialog
           key={openedJsonPaths[0]}

@@ -60,8 +60,9 @@ import { buildOfficeWorkingCopyContext } from '../core/office-tools'
 import { buildGeneratedImageContext, getReferenceImageMimeType } from '../core/generated-image-tools'
 import { prepareMessageTurn, runTextTurn, TextRequestError, type TextFrameDisposition, type TextSseEvent } from '../core/text-turn'
 import { geminiEndpoint, geminiHeaders, geminiImageBody } from '../core/gemini'
-import { collectGeminiImages, GeminiImageResultError } from '../core/gemini-images'
+import { collectGeminiImages, geminiHttpFailure, GeminiImageResultError } from '../core/gemini-images'
 import { listRemoteModels } from '../core/model-discovery'
+import { checkConnection } from '../core/provider-check'
 import { generateComfyUi } from '../core/comfyui'
 import { generateSdWebUi, type LocalJson } from '../core/local-images'
 
@@ -145,144 +146,16 @@ async function* iterateSseEvents(
   }
 }
 
-export interface ProviderHealthCheckResult {
-  ok: boolean
-  httpStatus: number
-  status:
-    | 'ok'
-    | 'invalid_format'
-    | 'invalid_key'
-    | 'insufficient_quota'
-    | 'model_mismatch'
-    | 'network_error'
-  latencyMs: number
-  modelCount: number
-  isLocalLoopback: boolean
-  message: string
-}
+export { type ProviderHealthCheckResult } from '@shared/provider-check'
 
-function extractHttpStatusCode(msg: string, fallback = 0): number {
-  const m = /\bHTTP\s*(\d{3})\b|\bstatus[:\s]+(\d{3})\b|\b(400|401|402|403|404|408|422|429|500|502|503|504)\b/i.exec(msg)
-  if (!m) return fallback
-  const num = Number(m[1] || m[2] || m[3])
-  return Number.isFinite(num) ? num : fallback
-}
-
-/**
- * F12 & Item 12: Lightweight provider & API key health check returning exact HTTP status code,
- * latency, and diagnostic detail.
- */
-export async function checkProviderHealth(
+export function checkProviderHealth(
   config: ApiEndpointConfig & { imageApiType?: string },
   fallbackBaseUrl: string = OFFICIAL_OPENAI_BASE_URL,
   expectedModel?: string,
   audit?: NetworkRecorder
-): Promise<ProviderHealthCheckResult> {
-  const started = Date.now()
-  const baseUrl = normalizeBaseUrl(config.useCustomBaseUrl, config.customBaseUrl, fallbackBaseUrl)
-  const urlCheck = validateEndpointBaseUrl(baseUrl)
-  if (!urlCheck.ok) {
-    return {
-      ok: false,
-      httpStatus: 0,
-      status: 'invalid_format',
-      latencyMs: Date.now() - started,
-      modelCount: 0,
-      isLocalLoopback: false,
-      message: urlCheck.error || 'Invalid Base URL'
-    }
-  }
-  const key = (config.apiKey || '').trim()
-  const isLocalEngine =
-    config.imageApiType === 'comfyui' ||
-    config.imageApiType === 'sd_webui' ||
-    urlCheck.isLocalLoopback
-  if (!key && !isLocalEngine) {
-    return {
-      ok: false,
-      httpStatus: 400,
-      status: 'invalid_format',
-      latencyMs: Date.now() - started,
-      modelCount: 0,
-      isLocalLoopback: urlCheck.isLocalLoopback,
-      message: 'API Key is empty'
-    }
-  }
-  if (key && !isLocalEngine && /\s/.test(key)) {
-    return {
-      ok: false,
-      httpStatus: 400,
-      status: 'invalid_format',
-      latencyMs: Date.now() - started,
-      modelCount: 0,
-      isLocalLoopback: urlCheck.isLocalLoopback,
-      message: 'API Key contains whitespace characters'
-    }
-  }
-
-  try {
-    const fetched = await fetchOpenAIModels(config, fallbackBaseUrl, audit, { expectedModel })
-    const latencyMs = Date.now() - started
-    if (
-      expectedModel &&
-      fetched.all.length > 0 &&
-      !fetched.all.some((m) => m.toLowerCase() === expectedModel.toLowerCase())
-    ) {
-      return {
-        ok: false,
-        httpStatus: 404,
-        status: 'model_mismatch',
-        latencyMs,
-        modelCount: fetched.all.length,
-        isLocalLoopback: urlCheck.isLocalLoopback,
-        message: `Model "${expectedModel}" not found`
-      }
-    }
-    return {
-      ok: true,
-      httpStatus: 200,
-      status: 'ok',
-      latencyMs,
-      modelCount: fetched.all.length,
-      isLocalLoopback: urlCheck.isLocalLoopback,
-      message: 'OK'
-    }
-  } catch (err) {
-    const latencyMs = Date.now() - started
-    const msg = redactSensitiveText(err instanceof Error ? err.message : String(err))
-    const httpStatus = extractHttpStatusCode(msg, 0)
-    if (httpStatus === 401 || httpStatus === 403 || /\b401\b|\b403\b|invalid.*key|unauthoriz|authentication/i.test(msg)) {
-      return {
-        ok: false,
-        httpStatus: httpStatus || 401,
-        status: 'invalid_key',
-        latencyMs,
-        modelCount: 0,
-        isLocalLoopback: urlCheck.isLocalLoopback,
-        message: msg
-      }
-    }
-    if (httpStatus === 402 || httpStatus === 429 || /\b402\b|\b429\b|quota|balance|insufficient|billing|credit/i.test(msg)) {
-      return {
-        ok: false,
-        httpStatus: httpStatus || 429,
-        status: 'insufficient_quota',
-        latencyMs,
-        modelCount: 0,
-        isLocalLoopback: urlCheck.isLocalLoopback,
-        message: msg
-      }
-    }
-    return {
-      ok: false,
-      httpStatus,
-      status: 'network_error',
-      latencyMs,
-      modelCount: 0,
-      isLocalLoopback: urlCheck.isLocalLoopback,
-      message: msg
-    }
-  }
+) {
+  return checkConnection(config, fallbackBaseUrl, expectedModel, () =>
+    fetchOpenAIModels(config, fallbackBaseUrl, audit, { expectedModel }))
 }
 
 export async function fetchOpenAIModels(
@@ -351,7 +224,7 @@ async function discoverModels(
   }
 
   return listRemoteModels(baseUrl, key, fallbackBaseUrl, async (url, headers) => {
-    const res = await trace.fetch(url, { method: 'GET', headers })
+    const res = await trace.fetch(url, { method: 'GET', headers, redirect: 'manual', signal: AbortSignal.timeout(30_000) })
     if (!res.ok) throw new HttpRequestError(res.status, await parseErrorResponse(res))
     return res.json()
   })
@@ -674,7 +547,7 @@ function saveBase64Image(
   const buf = Buffer.from(parsed.base64, 'base64')
   const filePath = path.join(
     destDir,
-    `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${parsed.ext}`
+    `${prefix}_${crypto.randomUUID()}.${parsed.ext}`
   )
   fs.writeFileSync(filePath, buf)
   return filePath
@@ -682,7 +555,7 @@ function saveBase64Image(
 
 async function downloadImageToFile(
   url: string, destDir: string, signal?: AbortSignal,
-  fileName = `gen_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.png`
+  fileName = `gen_${crypto.randomUUID()}.png`
 ): Promise<string> {
   const res = await fetch(url, { signal })
   if (!res.ok) throw new HttpRequestError(res.status, `Failed to download generated image: HTTP ${res.status}`)
@@ -694,6 +567,9 @@ async function downloadImageToFile(
 }
 
 export interface GenerateImagesParams {
+  /** A second provider submission may bill twice if the first one timed out. */
+  singleAttempt?: boolean
+  safeRetryOnly?: boolean
   audit?: NetworkRecorder
   requestId: string
   sessionId: string
@@ -773,7 +649,7 @@ async function generateImages(req: GenerateImagesParams, delivery: ImageDelivery
       }),
       {
         signal: req.signal,
-        shouldRetry: () => !delivery.hasFinal,
+        shouldRetry: error => delivery.canRetry(error) && !delivery.hasFinal,
         onRetry: (attempt, _delay, error, limit) => {
           delivery.retry()
           req.emit({
@@ -802,7 +678,7 @@ async function generateImages(req: GenerateImagesParams, delivery: ImageDelivery
     const isAbort =
       primaryErr instanceof Error &&
       (primaryErr.name === 'AbortError' || /abort/i.test(primaryErr.message))
-    if (isAbort || delivery.hasFinal || primaryErr instanceof GeminiImageResultError) throw primaryErr
+    if (!delivery.canChangeRoute || isAbort || delivery.hasFinal || primaryErr instanceof GeminiImageResultError) throw primaryErr
 
     const candidates: Array<{ providerId?: string; model?: string }> = []
     if (Array.isArray(req.settings.taskRouting?.failoverImageList)) {
@@ -1049,7 +925,7 @@ async function executeGeminiImageGeneration(
   const body = JSON.stringify(geminiImageBody(params, parts))
   return collectGeminiImages(req, async (accept) => {
     const res = await req.trace.fetch(endpoint, { method: 'POST', headers, body, signal })
-    if (!res.ok) throw new HttpRequestError(res.status, await parseErrorResponse(res))
+    if (!res.ok) return geminiHttpFailure(res.status, await res.text(), accept)
     if (res.body && res.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
       for await (const frame of iterateSseEvents(res.body, signal)) if (await accept(frame)) break
       return
@@ -1200,6 +1076,7 @@ async function executeBailianImageGeneration(
 
   // If async task_id returned, poll until SUCCEEDED/FAILED
   if (taskId) {
+    req.delivery.markAccepted()
     const pollDeadline = Date.now() + 180_000
     while (Date.now() < pollDeadline) {
       await sleepAbortable(2000, signal)
@@ -1264,7 +1141,7 @@ async function executeScnetImageGeneration(
   })
 
   // Fallback for OpenAI-style SCNet proxy endpoints if structured input is rejected with 400/422
-  if (!res.ok && (res.status === 400 || res.status === 422)) {
+  if (req.delivery.canChangeRoute && !res.ok && (res.status === 400 || res.status === 422)) {
     const fallbackBody: Record<string, unknown> = {
       model: params.model,
       prompt: params.prompt,

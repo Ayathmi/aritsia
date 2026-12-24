@@ -332,8 +332,8 @@ describe('5-tier Agent control modes & workspace sandbox security', () => {
   it('orders control modes ascending from Read-Only to Unrestricted', () => {
     expect(Array.from(CONTROL_MODE_ORDER)).toEqual([
       'read_only',
-      'fill_prompt',
       'auto_generate',
+      'assisted_review',
       'accelerate',
       'unrestricted'
     ])
@@ -805,7 +805,7 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
 
   it('gates ask_user and SubAgent tools per control mode and resolves pending Ask promises', async () => {
     expect(getAllowedToolNames('read_only')).toEqual([])
-    for (const mode of ['fill_prompt', 'auto_generate', 'accelerate', 'unrestricted'] as const) {
+    for (const mode of ['fill_prompt', 'auto_generate', 'assisted_review', 'accelerate', 'unrestricted'] as const) {
       const names = getAllowedToolNames(mode)
       expect(names).toContain('ask_user')
       expect(names).toContain('spawn_subagent')
@@ -825,7 +825,8 @@ describe('modify_5: Multi-provider, Multi-shell MCP, Compaction, SubAgents, Ask 
   })
 
   it('uses the current settings, protocol and control mode labels', () => {
-    expect(t('zh_CN', 'mode_accelerate_desc')).toBe('让Aritsia生图到满意为止')
+    expect(t('zh_CN', 'mode_assisted_review_name')).toBe('帮我审批')
+    expect(t('zh_CN', 'mode_accelerate_desc')).toBe('Aritsia 自主规划、连续执行并分阶段汇报')
     expect(t('zh_CN', 'mode_read_only_desc')).toBe('Aritsia将只与您对话')
     expect(t('zh_CN', 'mode_unrestricted_desc')).toBe('Aritsia将可以操作外部数据')
     expect(t('zh_CN', 'settingsTabApi')).toBe('常规')

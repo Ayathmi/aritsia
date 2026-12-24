@@ -1,4 +1,5 @@
 import { validateEndpointBaseUrl } from './security'
+import { GATEWAYS, validUsagePath, type UsageMapping } from './provider-check'
 import type { AppSettings, ImageApiType, ModelProfile, ProviderConfig, ProviderModelEntry } from './types'
 
 const IMAGE_TYPES = new Set<string>([
@@ -54,6 +55,18 @@ function profilesFromTemplate(value: unknown): AppSettings['modelProfiles'] {
   return output
 }
 
+function safeUsageMapping(value: unknown, apiKey?: string): UsageMapping | undefined {
+  const mapping = record(value)
+  if (!mapping || typeof mapping.path !== 'string' || !validUsagePath(mapping.path)) return
+  const field = (v: unknown) => typeof v === 'string' && /^[\w.-]*$/.test(v) ? v : ''
+  const result = {
+    path: mapping.path, remaining: field(mapping.remaining), used: field(mapping.used),
+    total: field(mapping.total), unit: field(mapping.unit)
+  }
+  if (apiKey && Object.values(result).some(v => v.includes(apiKey))) return
+  return result
+}
+
 export function stripSecretsForExport(settings: AppSettings): Record<string, unknown> {
   return {
     schemaVersion: 1,
@@ -82,6 +95,9 @@ export function stripSecretsForExport(settings: AppSettings): Record<string, unk
       textApiType: provider.textApiType,
       imageApiType: provider.imageApiType,
       imageDelivery: provider.imageDelivery,
+      gateway: provider.gateway,
+      usageMapping: provider.gateway === 'custom' ? safeUsageMapping(provider.usageMapping, provider.apiKey) : undefined,
+      includeAccountCredits: provider.includeAccountCredits,
       enableTextModels: provider.enableTextModels,
       enableImageModels: provider.enableImageModels,
       models: (provider.models || []).map(({ id, enabled, kind }) => ({ id, enabled, kind }))
@@ -106,6 +122,7 @@ function providerFromTemplate(value: unknown): ProviderConfig {
     const kind = model.kind === 'image' || model.kind === 'both' ? model.kind : 'text'
     return [{ id: model.id, enabled: model.enabled !== false, kind }]
   }) : []
+  const gateway = GATEWAYS.find(value => template.gateway === value)
   return {
     id: template.id,
     name: template.name,
@@ -115,6 +132,8 @@ function providerFromTemplate(value: unknown): ProviderConfig {
     textApiType: template.textApiType === 'chat_completions' || template.textApiType === 'gemini'
       ? template.textApiType : 'responses',
     imageApiType: imageApiType as ImageApiType,
+    ...(gateway && { gateway, includeAccountCredits: template.includeAccountCredits === true }),
+    ...(gateway === 'custom' && { usageMapping: safeUsageMapping(template.usageMapping) }),
     ...(template.imageDelivery === 'stream' || template.imageDelivery === 'json' ? { imageDelivery: template.imageDelivery } : {}),
     enableTextModels: template.enableTextModels !== false,
     enableImageModels: template.enableImageModels !== false,
@@ -123,7 +142,9 @@ function providerFromTemplate(value: unknown): ProviderConfig {
 }
 
 function sameRoute(a: ProviderConfig, b: ProviderConfig): boolean {
-  return a.textApiType === b.textApiType && a.imageApiType === b.imageApiType && (a.imageDelivery || 'auto') === (b.imageDelivery || 'auto') &&
+  return (a.gateway || 'auto') === (b.gateway || 'auto') && !!a.includeAccountCredits === !!b.includeAccountCredits &&
+    (a.gateway !== 'custom' || a.usageMapping?.path === b.usageMapping?.path) &&
+    a.textApiType === b.textApiType && a.imageApiType === b.imageApiType && (a.imageDelivery || 'auto') === (b.imageDelivery || 'auto') &&
     a.useCustomBaseUrl === b.useCustomBaseUrl && (!a.useCustomBaseUrl ||
       validateEndpointBaseUrl(a.customBaseUrl).normalizedUrl === b.customBaseUrl)
 }

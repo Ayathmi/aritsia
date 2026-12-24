@@ -41,7 +41,7 @@ export function registerIpcHandlers(
   python: PythonRuntimeManager,
   mcpManager: McpClientManager,
   subAgentManager: SubAgentManager,
-  notifyUser: (title: string, body: string, onlyWhenUnfocused?: boolean) => void,
+  notifyUser: IpcServices['notifyUser'],
   auditLog?: AuditLogManager
 ): void {
   const audit = auditLog || new AuditLogManager(() => storage.getAuditLogPath())

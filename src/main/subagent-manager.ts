@@ -1,3 +1,4 @@
+import { taskFor } from '../core/task-run'
 import type {
   Session,
   SubAgentMode,
@@ -154,6 +155,11 @@ export class SubAgentManager {
     const effectiveTimeout = Math.max(30_000, timeoutMs ?? this.subAgentTimeoutMs)
     const timer = setTimeout(() => {
       if (this.runningControllers.get(agentId) === ctrl) {
+        // Outstanding approvals do not consume the worker's execution timeout.
+        if (taskFor(ctrl.signal)?.task.operations.some(op => op.agentId === agentId && op.pending && op.state === 'running')) {
+          this.registerController(agentId, ctrl, effectiveTimeout)
+          return
+        }
         try {
           ctrl.abort()
         } catch {
@@ -248,7 +254,7 @@ export class SubAgentManager {
 
     const now = Date.now()
     const sub: SubAgentSession = {
-      id: `sub_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      id: 'sub_' + crypto.randomUUID(),
       rootSessionId: params.rootSessionId,
       parentId: params.parentId,
       workspaceId: root.workspaceId,
@@ -275,7 +281,7 @@ export class SubAgentManager {
     this.storage.saveSession(updatedRoot)
 
     this.emitEvent({
-      requestId: `sub_create_${now}`,
+      requestId: 'sub_create_' + sub.id,
       sessionId: params.rootSessionId,
       agentId: sub.id,
       itemId: '',

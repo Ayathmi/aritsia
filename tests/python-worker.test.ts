@@ -78,6 +78,23 @@ describe('Bundled offline Python JSON-RPC worker', () => {
     proc?.kill()
   })
 
+  it('checks the approved source version inside the Python worker before a queued write', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aritsia-reviewed-'))
+    try {
+      const source = path.join(dir, 'approved.png')
+      fs.writeFileSync(source, samplePng)
+      const versions = await rpc('review_file_versions', { file_paths: [source] })
+      expect(versions[source]).toMatch(/^[0-9a-f]{64}$/)
+      fs.appendFileSync(source, 'modified')
+      await expect(rpc('copy_generated_image_to_workspace', {
+        workspace_root: dir, source_path: source, target_name: 'saved.png', _approved_sources: versions
+      })).rejects.toThrow('Reviewed file changed')
+      expect(fs.existsSync(path.join(dir, 'saved.png'))).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   const stubAndroidHost = (storageRoot: string) => {
     const env: NativeEnvInfo = {
       storageRoot: storageRoot.replaceAll('\\', '/'),

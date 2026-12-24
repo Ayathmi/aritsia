@@ -56,7 +56,7 @@ import { buildOfficeWorkingCopyContext } from './office-tools'
 import { buildGeneratedImageContext, getReferenceImageMimeType } from './generated-image-tools'
 import { prepareMessageTurn, runTextTurn, TextRequestError, type TextFrameDisposition, type TextProtocol, type TextSseEvent } from './text-turn'
 import { geminiEndpoint, geminiHeaders, geminiImageBody } from './gemini'
-import { collectGeminiImages } from './gemini-images'
+import { collectGeminiImages, geminiHttpFailure } from './gemini-images'
 import { listRemoteModels } from './model-discovery'
 import { generateComfyUi } from './comfyui'
 import { generateSdWebUi, isLocalImageApi, localCheckpoints } from './local-images'
@@ -92,7 +92,7 @@ async function saveBase64ImageNative(
   const parsed = parseBase64ImageData(b64, fallbackMime)
   const filePath = joinPath(
     destDir,
-    `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${parsed.ext}`
+    `${prefix}_${crypto.randomUUID()}.${parsed.ext}`
   )
   await invokeNative('fs.writeBase64', { path: filePath, base64: parsed.base64 })
   return filePath
@@ -105,7 +105,7 @@ async function downloadImageNative(
 ): Promise<string> {
   const filePath = joinPath(
     destDir,
-    `gen_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.png`
+    `gen_${crypto.randomUUID()}.png`
   )
   const res = await invokeNative<{ path: string }>('http.downloadFile', {
     requestId,
@@ -170,7 +170,9 @@ export async function fetchModelsNative(
     })
   }
   return trace.discover(() => listRemoteModels(baseUrl, key, fallbackBaseUrl, async (url, headers) => {
-    const res = await nativeHttp(trace, { requestId: crypto.randomUUID(), url, method: 'GET', headers })
+    const res = await nativeHttp(trace, {
+      requestId: crypto.randomUUID(), url, method: 'GET', headers, noRedirect: true, timeoutMs: 30_000
+    })
     if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
     return JSON.parse(res.text || '{}')
   }))
@@ -528,6 +530,8 @@ async function executeMessageStreamNative(
 // --- Multi-Provider Native Image Generation ---
 
 export interface NativeGenerateImagesParams {
+  singleAttempt?: boolean
+  safeRetryOnly?: boolean
   audit?: NetworkRecorder
   requestId: string
   sessionId: string
@@ -579,6 +583,7 @@ async function nativeImageStream(req: TracedImages, input: NativeImagePost, prot
   })
   if (failure) throw failure
   if (!response.ok && decoder) return decoder.httpFailure(response.status, response.errorText || '')
+  if (!response.ok && protocol === 'gemini') return geminiHttpFailure(response.status, response.errorText || '', onFrame)
   if (!response.ok) throw new HttpRequestError(response.status, parseHttpErrorText(response.status, response.errorText || ''))
   return response.isJsonFallback ? response.text : undefined
 }
@@ -653,7 +658,7 @@ async function generateNativeImages(request: NativeGenerateImagesParams, deliver
     }),
     {
       signal: req.signal,
-      shouldRetry: () => !delivery.hasFinal,
+      shouldRetry: error => delivery.canRetry(error) && !delivery.hasFinal,
       onRetry: (attempt, _delay, error, limit) => {
         delivery.retry()
         req.emit({
@@ -888,6 +893,7 @@ async function executeBailianImageNative(
       : ''
 
   if (taskId) {
+    req.delivery.markAccepted()
     const deadline = Date.now() + 180_000
     while (Date.now() < deadline) {
       await sleepAbortable(2000, signal)
@@ -941,7 +947,7 @@ async function executeScnetImageNative(
     body: JSON.stringify({ model: params.model, input, parameters })
   })
 
-  if (!res.ok && (res.status === 400 || res.status === 422)) {
+  if (req.delivery.canChangeRoute && !res.ok && (res.status === 400 || res.status === 422)) {
     const fb: Record<string, unknown> = { model: params.model, prompt: params.prompt, n }
     if (params.size && params.size !== 'auto') fb.size = params.size
     if (refUris.length > 0) fb.image = refUris[0]
@@ -1003,7 +1009,7 @@ async function executeGeminiImageNative(
       url: endpoint, method: 'POST', headers, body
     })
     req.signal.throwIfAborted()
-    if (!res.ok) throw new HttpRequestError(res.status, parseHttpErrorText(res.status, res.text || res.error || ''))
+    if (!res.ok) return geminiHttpFailure(res.status, res.text || res.error || '', accept)
     return res.text
   }, async (fileName, source) => {
     const filePath = joinPath(generatedDir, fileName)

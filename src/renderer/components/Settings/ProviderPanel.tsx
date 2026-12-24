@@ -10,6 +10,7 @@ import { PROVIDER_PRESETS } from './provider-data'
 import { providerOptions } from './provider-options'
 import type { ProviderDraft, SaveSettings } from './useProviderDraft'
 import { ProviderModels } from './ProviderModels'
+import { ProviderChecks } from './ProviderChecks'
 
 interface ProviderPanelProps {
   locale: Locale
@@ -239,6 +240,12 @@ export function ProviderPanel({ locale, editor, saveDraft, saving }: ProviderPan
             </div>
           </section>
 
+          <ProviderChecks
+            key={selectedProvider.id}
+            locale={locale}
+            provider={selectedProvider}
+            updateProvider={updateSelectedProvider}
+          />
           <ProviderModels
             locale={locale}
             selectedProvider={selectedProvider}

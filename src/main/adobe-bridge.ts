@@ -5,6 +5,8 @@ import { execFile, spawn } from 'child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { frameScript, hostNames, insertImageScript, type AdobeAppTarget } from './adobe-extensions'
 import { promisify } from 'util'
+import { CommandPool } from '../core/command-pool'
+import { commandScope } from './command-scope'
 
 const execFileAsync = promisify(execFile)
 
@@ -99,14 +101,26 @@ async function runAfterEffects(jsx: string, result: string, timeout: number) {
   }
 }
 
-export async function runAdobeJsx(
+// Adobe hosts share active-document state. Dispatch different hosts concurrently
+// but finish one operation before changing the same host's state again.
+const hosts = new CommandPool(4)
+
+export function runAdobeJsx(
   app: AdobeAppTarget,
   userScript: string,
   timeoutMs = 30_000
 ): Promise<{ ok: boolean; data: unknown; error?: string }> {
+  return hosts.run([app], () => executeJsx(app, userScript, timeoutMs), commandScope.getStore())
+}
+
+async function executeJsx(
+  app: AdobeAppTarget,
+  userScript: string,
+  timeoutMs: number
+): Promise<{ ok: boolean; data: unknown; error?: string }> {
   const tmpDir = path.join(os.tmpdir(), 'aritsia-adobe')
   fs.mkdirSync(tmpDir, { recursive: true })
-  const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+  const stamp = crypto.randomUUID()
   const jsxPath = path.join(tmpDir, `run_${app}_${stamp}.jsx`)
   const outPath = path.join(tmpDir, `out_${app}_${stamp}.json`)
 
@@ -269,7 +283,7 @@ export async function adobeScreenshot(
   maxDimension = 1280
 ): Promise<{ ok: boolean; imagePath?: string; width?: number; height?: number; error?: string }> {
   fs.mkdirSync(outputDir, { recursive: true })
-  const outPng = path.join(outputDir, `adobe_${app}_${Date.now()}.png`)
+  const outPng = path.join(outputDir, `adobe_${app}_${crypto.randomUUID()}.png`)
   const jsxPng = escapeForJsxString(outPng.replace(/\\/g, '/'))
 
   const script = app === 'after_effects' || app === 'premiere_pro'
@@ -399,7 +413,8 @@ result = {
 
 export async function illustratorDrawShapes(
   layerName: string | undefined,
-  shapes: Array<Record<string, unknown>>
+  shapes: Array<Record<string, unknown>>,
+  documentCheck = ''
 ) {
   const shapesJson = JSON.stringify(shapes || [])
   const safeLayer = escapeForJsxString(layerName || 'Aritsia Shapes')
@@ -460,7 +475,7 @@ for (var s = 0; s < specs.length; s++) {
 }
 result = { layerName: targetLayer.name, createdCount: created };
 `
-  return await runAdobeJsx('illustrator', script)
+  return await runAdobeJsx('illustrator', documentCheck + script)
 }
 
 export async function photoshopInspectDocument(maxDepth = 6) {
@@ -506,7 +521,7 @@ result = {
   return await runAdobeJsx('photoshop', script)
 }
 
-export async function photoshopModifyLayers(args: Record<string, unknown>) {
+export async function photoshopModifyLayers(args: Record<string, unknown>, documentCheck = '') {
   const action = String(args.action || 'set_properties')
   const payloadJson = JSON.stringify(args)
   const script = `
@@ -566,20 +581,21 @@ if ("${escapeForJsxString(action)}" === "create_layer") {
   }
 }
 `
-  return await runAdobeJsx('photoshop', script)
+  return await runAdobeJsx('photoshop', documentCheck + script)
 }
 
 export async function adobePlaceImage(
   app: AdobeAppTarget,
   imagePath: string,
   layerName?: string,
-  fitCanvas = true
+  fitCanvas = true,
+  documentCheck = ''
 ) {
   if (!fs.existsSync(imagePath)) {
     return { ok: false, data: null, error: `Image file not found: ${imagePath}` }
   }
   if (app === 'after_effects' || app === 'premiere_pro') {
-    return runAdobeJsx(app, insertImageScript(app, imagePath, layerName || path.parse(imagePath).name, fitCanvas), 45000)
+    return runAdobeJsx(app, documentCheck + insertImageScript(app, imagePath, layerName || path.parse(imagePath).name, fitCanvas), 45000)
   }
   const jsxFile = escapeForJsxString(imagePath.replace(/\\/g, '/'))
   const safeName = escapeForJsxString(layerName || path.basename(imagePath, path.extname(imagePath)))
@@ -630,5 +646,5 @@ if (${fitCanvas ? 'true' : 'false'}) {
 result = { placed: true, itemName: placed.name, docName: doc.name };
 `
 
-  return await runAdobeJsx(app, script, 45_000)
+  return await runAdobeJsx(app, documentCheck + script, 45_000)
 }

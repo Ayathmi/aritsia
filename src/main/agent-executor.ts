@@ -1,4 +1,7 @@
+import { confirmOperation } from '../core/review-gate'
+import { adobeReviewState } from './adobe-review'
 import { finalImageCount, toolImages } from '../core/image-delivery'
+import { commandScope } from './command-scope'
 import { incompleteImageResult } from '../core/generated-image-tools'
 import { adobeHost, hostNames, inspectHostScript, installedPanels, pluginScript } from './adobe-extensions'
 import crypto from 'crypto'
@@ -24,7 +27,7 @@ import type {
 import { getAllowedToolNames, isOfficeAgentTool, isOfficeWriteTool, parseToolArguments } from '@shared/agent-tools'
 import { attenuateSubAgentMode, evaluateToolAuthorization } from '@shared/capability-policy'
 import { isOfficeDocFile } from '@shared/models'
-import { analyzeJsxRisks, redactSensitiveText, wrapUntrustedContent } from '@shared/security'
+import { redactSensitiveText, wrapUntrustedContent } from '@shared/security'
 import { executeOfficeAgentTool, isOfficeContentReadTool } from '../core/office-tools'
 import { describeGeneratedImage, executeGeneratedImageTool, resolveImageEditReferences, type GeneratedImageContext } from '../core/generated-image-tools'
 import type { renderPdfOfficeScreenshots } from './pdf-screenshots'
@@ -35,7 +38,8 @@ import type { McpClientManager } from './mcp-manager'
 import type { AuditLogManager } from './audit-log'
 import { ToolAudit, rejectedToolAudit } from '../core/tool-audit'
 import type { SubAgentManager } from './subagent-manager'
-import { agentLayerMode, canAgentCommunicate, waitForUserAsk } from '../core/pure-engine'
+import { taskFor, imageRequestId, shareTask, hasLateDecision, awaitQuestion } from '../core/task-run'
+import { agentLayerMode, canAgentCommunicate } from '../core/pure-engine'
 import {
   adobePlaceImage,
   adobeScreenshot,
@@ -181,6 +185,7 @@ export interface AgentToolContext {
   controlMode: ControlMode
   textProviderId?: string
   textModel?: string
+  reviewIntent?: string
   imageProviderId?: string
   imageModel: string
   imageDefaults: ImageGenerationDefaults
@@ -199,11 +204,10 @@ export interface AgentToolContext {
   saveOfficeDocumentToDevice: (source: string, name: string) => Promise<boolean>
   mcpManager?: McpClientManager
   subAgentManager?: SubAgentManager
-  notifyUser?: (title: string, body: string) => void
   onTrace?: (ev: TraceEvent) => void
   emitText: (ev: TextStreamEvent) => void
   auditLog?: AuditLogManager
-  /** Counter of image generations executed in this user turn (guards Tier 3 to 1 round per review) */
+  /** Completed image count for this user turn. */
   generatedCountThisTurn: number
   /** S04: Counter of tool calls executed in this turn for circuit-breaker enforcement */
   toolCallsThisTurn?: number
@@ -340,7 +344,9 @@ export async function executeSafeAgentTool(
   const audit = new ToolAudit(ctx, toolCallId, toolName, rawArgs, (event) =>
     ctx.auditLog?.append(event, { redactPaths: ctx.settings.redactPathsInLogs })
   )
-  return audit.run(() => dispatchAgentTool(toolCallId, toolName, rawArgs, ctx, audit))
+  return commandScope.run(ctx.signal, () =>
+    audit.run(() => dispatchAgentTool(toolCallId, toolName, rawArgs, ctx, audit))
+  )
 }
 
 async function dispatchAgentTool(
@@ -357,7 +363,7 @@ async function dispatchAgentTool(
     allowSubAgents: Boolean(ctx.subAgentManager)
   })
   const isExternalMcp =
-    ctx.controlMode !== 'read_only' && Boolean(ctx.mcpManager?.hasTool(toolName))
+    ctx.controlMode !== 'read_only' && ctx.controlMode !== 'fill_prompt' && Boolean(ctx.mcpManager?.hasTool(toolName))
   const mcpMeta = isExternalMcp ? ctx.mcpManager?.resolveToolMeta(toolName) : null
   const wsForPolicy = ctx.storage.getWorkspace(ctx.workspaceId)
 
@@ -377,7 +383,7 @@ async function dispatchAgentTool(
     ),
     dryRunHighRiskTools: ctx.settings.dryRunHighRiskTools,
     twoPhaseWorkspaceWrites: ctx.settings.twoPhaseWorkspaceWrites,
-    budgetLimits: wsForPolicy?.budgetLimits || ctx.settings.budgetLimits,
+    budgetLimits: taskFor(ctx.signal) ? { maxToolCallsPerTask: 0, maxImagesPerTask: 0 } : wsForPolicy?.budgetLimits || ctx.settings.budgetLimits,
     toolCallsThisTurn: ctx.toolCallsThisTurn || 0,
     generatedImagesThisTurn: ctx.generatedCountThisTurn
   })
@@ -406,76 +412,54 @@ async function dispatchAgentTool(
   })
   const startedAt = Date.now()
 
-  // S05 / S09 / F15: Explicit human confirmation gate for custom JSX, tainted sensitive tools, or Dry Run mode
-  if (authDecision.requiresConfirmation && toolName !== 'ask_user') {
-    const isZh = ctx.settings.locale === 'zh_CN'
-    const jsxCheck =
-      toolName === 'adobe_run_jsx' && typeof args.script === 'string'
-        ? analyzeJsxRisks(args.script)
-        : null
-    const riskHeader = jsxCheck
-      ? isZh
-        ? `[Adobe JSX 安全确认 · 风险等级: ${jsxCheck.riskLevel.toUpperCase()}]`
-        : `[Adobe JSX Approval · Risk: ${jsxCheck.riskLevel.toUpperCase()}]`
-      : toolName === 'adobe_invoke_plugin'
-        ? isZh ? `[确认执行 Adobe 插件操作 · ${argsSummary}]` : `[Approve Adobe plugin action · ${argsSummary}]`
-      : ctx.taintedByUntrustedData
-        ? isZh
-          ? `[安全确认 · 该调用来源于外部文档/MCP上下文]`
-          : `[Security Confirmation · Triggered after untrusted external data]`
-        : toolName === 'export_office_document' && ctx.settings.twoPhaseWorkspaceWrites
-          ? isZh ? '[办公文档导出确认]' : '[Office Export Confirmation]'
-          : toolName === 'copy_generated_image_to_workspace' && ctx.settings.twoPhaseWorkspaceWrites
-            ? isZh ? '[生成图保存确认]' : '[Generated Image Save Confirmation]'
-          : isZh
-            ? `[操作预演 Dry Run · ${toolName}]`
-            : `[Dry Run Confirmation · ${toolName}]`
-
-    const detailLines = [
-      riskHeader,
-      authDecision.reason || '',
-      jsxCheck && jsxCheck.flags.length > 0 ? jsxCheck.flags.join('\n') : '',
-      rawCommand
-    ].filter(Boolean)
-
-    const confirmAskId = `ask_confirm_${ctx.sessionId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-    const approveOpt = isZh ? '允许本次执行' : 'Approve once'
-    const denyOpt = isZh ? '拒绝执行' : 'Deny'
-    const confirmAsk: AskQuestionState = {
-      kind: 'confirmation',
-      askId: confirmAskId,
-      question: detailLines.join('\n'),
-      options: [approveOpt, denyOpt],
-      status: 'pending',
-      createdAt: Date.now()
-    }
-    ctx.emitText({
-      requestId: ctx.requestId,
-      sessionId: ctx.sessionId,
-      agentId: activeAgentId,
-      itemId: ctx.itemId,
-      type: 'ask_prompt',
-      ask: confirmAsk
-    })
-    ctx.notifyUser?.(
-      isZh ? 'Aritsia 需要安全操作确认' : 'Aritsia Security Confirmation',
-      `${toolName}: ${argsSummary.slice(0, 80)}`
-    )
-    const reply = await audit.approval(confirmAsk, approveOpt, authDecision.reason || riskHeader)
-    ctx.emitText({
-      requestId: ctx.requestId,
-      sessionId: ctx.sessionId,
-      agentId: activeAgentId,
-      itemId: ctx.itemId,
-      type: 'ask_resolved',
-      ask: {
-        ...confirmAsk,
-        status: reply.skipped ? 'skipped' : 'answered',
-        answer: reply.answer,
-        answeredAt: Date.now()
+  const imageContext: GeneratedImageContext = {
+    workspaceRoot: wsForPolicy?.primaryFolder,
+    history: ctx.officeAttachmentHistory || ctx.history,
+    generatedImages: ctx.generatedImages,
+    callPython: (method, params) => ctx.python.call(method, params)
+  }
+  let documentCheck = ''
+  const finalScript = toolName === 'adobe_invoke_plugin' ? pluginScript(adobeHost(args.app), args)
+    : toolName === 'adobe_run_jsx' ? String(args.script || '').trim() : undefined
+  if ((authDecision.requiresConfirmation || hasLateDecision(ctx.signal, toolCallId)) && toolName !== 'ask_user') {
+    const adobeWrite = finalScript !== undefined ||
+      ['photoshop_modify_layers', 'illustrator_draw_shapes', 'adobe_place_image'].includes(toolName)
+    const approved = await confirmOperation({
+      ctx, callId: toolCallId, audit, rawCommand, emit: ctx.emitText, network: ctx.auditLog,
+      reason: authDecision.reason, files: imageContext, usage: (entry) => ctx.usageStore.record(entry),
+      target: {
+        name: toolName, args, script: finalScript, externalInput: ctx.taintedByUntrustedData,
+        server: mcpMeta && { name: mcpMeta.server.name, tool: mcpMeta.rawName, trust: mcpMeta.server.trustLevel } || undefined
+      },
+      resourceState: async () => {
+        const ws = ctx.storage.getWorkspace(ctx.workspaceId)
+        if (ws?.primaryFolder !== imageContext.workspaceRoot) throw new Error('Workspace changed. Request fresh approval.')
+        const server = isExternalMcp ? ctx.mcpManager?.resolveToolMeta(toolName) : null
+        if (isExternalMcp && !server) throw new Error('MCP provider changed. Request fresh approval.')
+        documentCheck = adobeWrite && (taskFor(ctx.signal) || ctx.settings.enableAssistedReview)
+          ? await adobeReviewState(toolName, args) : ''
+        let placedFile: { path: string; size: number; mtimeMs: number } | undefined
+        if (toolName === 'adobe_place_image' && typeof args.image_path === 'string') {
+          const source = path.resolve(ws?.primaryFolder || '', args.image_path.trim())
+          const roots = [...(ws?.folders || []), ctx.generatedDir, ctx.storage.getStorageRoot(), ctx.storage.getPsdLayerCacheDir(ctx.sessionId)]
+          if (!isToolPathAllowed(source, roots, ctx.controlMode, ctx.settings.unrestrictedAllowedDirs)) {
+            audit.classify('out_of_workspace_blocked', source)
+            throw new Error('Access denied: image_path is outside the active workspace sandbox.')
+          }
+          const stat = await fs.promises.stat(source)
+          placedFile = { path: source, size: stat.size, mtimeMs: stat.mtimeMs }
+        }
+        return {
+          documentCheck, placedFile, folders: ws?.folders, allowed: ws?.allowedMcpTools, server,
+          imageModel: ctx.imageModel, imageProvider: ctx.imageProviderId, defaults: ctx.imageDefaults
+        }
+      },
+      send: async ({ url, headers, body }, signal) => {
+        const response = await fetch(url, { method: 'POST', headers, body, signal, redirect: 'error' })
+        return { status: response.status, text: await response.text() }
       }
     })
-    if (!reply.approved) {
+    if (!approved) {
       const deniedMsg = `User denied execution of "${toolName}".`
       return { ok: false, summary: deniedMsg, payload: { ok: false, error: deniedMsg }, exitCode: 1 }
     }
@@ -499,12 +483,6 @@ async function dispatchAgentTool(
 
   try {
     const ws = ctx.storage.getWorkspace(ctx.workspaceId)
-    const imageContext: GeneratedImageContext = {
-      workspaceRoot: ws?.primaryFolder,
-      history: ctx.officeAttachmentHistory || ctx.history,
-      generatedImages: ctx.generatedImages,
-      callPython: (method, params) => ctx.python.call(method, params)
-    }
     const allowedRoots: string[] = [
       ...(ws?.folders || []),
       ctx.generatedDir,
@@ -718,6 +696,7 @@ async function dispatchAgentTool(
       ctx.emitText({
         requestId: ctx.requestId,
         sessionId: ctx.sessionId,
+        agentId: activeAgentId,
         itemId: ctx.itemId,
         type: 'goal_updated',
         goal: nextGoal
@@ -732,11 +711,7 @@ async function dispatchAgentTool(
         }
       }
     } else if (toolName === 'generate_image') {
-      if (ctx.controlMode === 'accelerate' && ctx.generatedCountThisTurn >= 1) {
-        const msg =
-          'An image has already been generated for this round. Present it to the user for review and wait for their feedback before starting another round.'
-        output = { ok: false, summary: msg, payload: { ok: false, error: msg } }
-      } else {
+      {
         const prompt = String(args.prompt || '').trim()
         if (!prompt) throw new Error('prompt is required')
 
@@ -764,7 +739,7 @@ async function dispatchAgentTool(
           if (targetPath && (ext === '.bmp' || ext === '.gif' || att.mimeType === 'image/bmp' || att.mimeType === 'image/gif')) {
             const convOut = path.join(
               ctx.storage.getCacheDir(),
-              `conv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.png`
+              `conv_${crypto.randomUUID()}.png`
             )
             await ctx.python.call('convert_to_png', {
               source_path: targetPath,
@@ -805,10 +780,11 @@ async function dispatchAgentTool(
         }
 
         const imgStartedAt = Date.now()
-        const imgItemId = `msg_img_agent_${imgStartedAt}_${Math.random().toString(36).slice(2, 6)}`
+        const imgItemId = 'msg_img_agent_' + crypto.randomUUID()
         const { images, problem } = await toolImages(runImageGenerationWithRetry({
           audit: ctx.auditLog,
-          requestId: `${ctx.requestId}_img_${ctx.generatedCountThisTurn}`,
+          requestId: imageRequestId(ctx.signal, toolCallId, ctx.requestId),
+          safeRetryOnly: !!taskFor(ctx.signal),
           sessionId: ctx.sessionId,
           itemId: imgItemId,
           settings: ctx.settings,
@@ -832,7 +808,7 @@ async function dispatchAgentTool(
         }))
 
         // Inspect generated dimensions
-        for (const img of images) {
+        await Promise.all(images.map(async (img) => {
           try {
             const meta = await ctx.python.call<ImageInspectResult>('inspect_image', {
               file_path: img.path
@@ -842,8 +818,8 @@ async function dispatchAgentTool(
           } catch {
             // optional metadata
           }
-          ctx.generatedImages.set(img.id, img)
-        }
+        }))
+        for (const img of images) ctx.generatedImages.set(img.id, img)
 
         ctx.usageStore.record({
           kind: 'image',
@@ -856,7 +832,7 @@ async function dispatchAgentTool(
           durationMs: Date.now() - imgStartedAt
         })
 
-        ctx.generatedCountThisTurn += 1
+        ctx.generatedCountThisTurn += finalImageCount(images)
 
         let iterationRound: number | undefined
         if (!problem && (
@@ -874,12 +850,13 @@ async function dispatchAgentTool(
           ctx.currentGoal = {
             ...prevGoal,
             currentRound: iterationRound,
-            status: 'awaiting_review',
+            status: ctx.controlMode === 'accelerate' ? 'active' : 'awaiting_review',
             updatedAt: Date.now()
           }
           ctx.emitText({
             requestId: ctx.requestId,
             sessionId: ctx.sessionId,
+            agentId: activeAgentId,
             itemId: ctx.itemId,
             type: 'goal_updated',
             goal: ctx.currentGoal
@@ -889,8 +866,9 @@ async function dispatchAgentTool(
         // Item #12: In Auto-Generate / Unrestricted mode, automatically merge into a new non-destructive PSD copy when a source PSD is linked
         let autoMergedPsdPath: string | undefined
         if (
-          (ctx.controlMode === 'auto_generate' || ctx.controlMode === 'unrestricted') &&
+          (ctx.controlMode === 'auto_generate' || ctx.controlMode === 'assisted_review' || ctx.controlMode === 'unrestricted') &&
           !problem && (ctx.settings.autoMergePsdInAutoMode ?? true) &&
+          !taskFor(ctx.signal)?.task.plan?.excluded?.includes('adobe') &&
           images.length > 0 &&
           !images[0].geminiLayer // A single background layer is not a complete PSD edit.
         ) {
@@ -905,7 +883,7 @@ async function dispatchAgentTool(
               const stem = path.basename(sourcePsd, path.extname(sourcePsd))
               const d = new Date()
               const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`
-              const targetPsdPath = path.join(psdDir, `${stem}_aritsia_${stamp}.psd`)
+              const targetPsdPath = path.join(psdDir, `${stem}_aritsia_${stamp}_${crypto.randomUUID()}.psd`)
               const mergeRes = await ctx.python.call<{ outputPath?: string }>('merge_image_into_psd', {
                 source_psd_path: sourcePsd,
                 image_path: images[0].path,
@@ -953,7 +931,7 @@ async function dispatchAgentTool(
             images: images.map(describeGeneratedImage),
             instruction:
               ctx.controlMode === 'accelerate'
-                ? `Round ${iterationRound} image has been delivered for review. Finish any requested workspace copy or Office actions, then summarize and wait for user feedback or "End Iteration".`
+                ? `Round ${iterationRound} delivered. Continue any remaining requested steps within the task budget. Report progress at milestones.`
                 : autoMergedPsdPath
                   ? `The generated image has been displayed and automatically merged into a new PSD copy: ${autoMergedPsdPath}. Summarize briefly.`
                   : 'The generated image is visible in the timeline. Use its image ID for any further actions requested by the user.'
@@ -970,7 +948,7 @@ async function dispatchAgentTool(
       }
     } else if (toolName === 'adobe_run_jsx' || toolName === 'adobe_invoke_plugin') {
       const appTarget = adobeHost(args.app)
-      const script = toolName === 'adobe_invoke_plugin' ? pluginScript(appTarget, args) : String(args.script || '').trim()
+      const script = finalScript
       if (!script) throw new Error('script is required')
 
       // S09: Auto-backup active Adobe document & record SHA-256 hash before custom JSX runs
@@ -985,7 +963,7 @@ async function dispatchAgentTool(
         'jsx_exec', backupInfo.backupPath || appTarget,
         `JSX sha256=${scriptHash} · hostVersion=${verInfo.version || 'unknown'}`, `${toolName}:${appTarget}`
       )
-      const res = await runAdobeJsx(appTarget, script)
+      const res = await runAdobeJsx(appTarget, documentCheck + script)
       output = {
         ok: res.ok,
         summary: res.ok ? `JSX ok (${appTarget})` : res.error || 'JSX failed',
@@ -1041,7 +1019,7 @@ async function dispatchAgentTool(
       const shapes = Array.isArray(args.shapes)
         ? (args.shapes as Array<Record<string, unknown>>)
         : []
-      const res = await illustratorDrawShapes(layerName, shapes)
+      const res = await illustratorDrawShapes(layerName, shapes, documentCheck)
       output = {
         ok: res.ok,
         summary: res.ok ? `Drew ${shapes.length} shape(s) in Illustrator` : res.error || 'Draw failed',
@@ -1058,7 +1036,7 @@ async function dispatchAgentTool(
         payload: { ok: res.ok, document: res.data, error: res.error }
       }
     } else if (toolName === 'photoshop_modify_layers') {
-      const res = await photoshopModifyLayers(args)
+      const res = await photoshopModifyLayers(args, documentCheck)
       output = {
         ok: res.ok,
         summary: res.ok ? `Photoshop: ${String(args.action || 'modified')}` : res.error || 'Modify failed',
@@ -1077,7 +1055,8 @@ async function dispatchAgentTool(
         appTarget,
         candidatePath,
         typeof args.layer_name === 'string' ? args.layer_name : undefined,
-        args.fit_canvas !== false
+        args.fit_canvas !== false,
+        documentCheck
       )
       output = {
         ok: res.ok,
@@ -1104,7 +1083,7 @@ async function dispatchAgentTool(
         status: 'pending',
         createdAt: Date.now()
       }
-
+      const awaitingReply = awaitQuestion(ctx, toolCallId, askState)
       ctx.emitText({
         requestId: ctx.requestId,
         sessionId: ctx.sessionId,
@@ -1124,12 +1103,7 @@ async function dispatchAgentTool(
         detail: options.join(' | ')
       })
 
-      ctx.notifyUser?.(
-        ctx.settings.locale === 'zh_CN' ? 'Aritsia 需要你的确认' : 'Aritsia has a question',
-        question.slice(0, 120)
-      )
-
-      const userReply = await waitForUserAsk(askState, ctx.signal)
+      const userReply = await awaitingReply
       const resolvedAsk: AskQuestionState = {
         ...askState,
         status: userReply.skipped ? 'skipped' : 'answered',
@@ -1194,17 +1168,18 @@ async function dispatchAgentTool(
       const childCtrl = new AbortController()
       const onParentAbort = () => childCtrl.abort()
       ctx.signal.addEventListener('abort', onParentAbort, { once: true })
+      shareTask(ctx.signal, childCtrl.signal)
       ctx.subAgentManager.registerController(sub.id, childCtrl)
 
       const now = Date.now()
       const userMsg: TimelineItem = {
-        id: `msg_sub_u_${now}`,
+        id: 'msg_sub_u_' + crypto.randomUUID(),
         role: 'user',
         mode: 'text',
         createdAt: now,
         content: prompt
       }
-      const assistantItemId = `msg_sub_a_${now + 1}`
+      const assistantItemId = 'msg_sub_a_' + crypto.randomUUID()
       const assistantPlaceholder: TimelineItem = {
         id: assistantItemId,
         role: 'assistant',
@@ -1404,17 +1379,18 @@ async function dispatchAgentTool(
         const childCtrl = new AbortController()
         const onParentAbort = () => childCtrl.abort()
         ctx.signal.addEventListener('abort', onParentAbort, { once: true })
+        shareTask(ctx.signal, childCtrl.signal)
         ctx.subAgentManager.registerController(targetId, childCtrl)
 
         const now = Date.now()
         const userMsg: TimelineItem = {
-          id: `msg_sub_u_${now}`,
+          id: 'msg_sub_u_' + crypto.randomUUID(),
           role: 'user',
           mode: 'text',
           createdAt: now,
           content: message
         }
-        const assistantItemId = `msg_sub_a_${now + 1}`
+        const assistantItemId = 'msg_sub_a_' + crypto.randomUUID()
         const assistantPlaceholder: TimelineItem = {
           id: assistantItemId,
           role: 'assistant',
@@ -1439,6 +1415,7 @@ async function dispatchAgentTool(
           requestId: `${ctx.requestId}_msgsub_${targetId}_${now}`,
           agentId: targetId,
           itemId: assistantItemId,
+          textProviderId: targetSub.selectedTextProviderId || ctx.textProviderId,
           textModel: targetSub.selectedTextModel,
           history: nextHistory,
           officeAttachmentHistory: nextHistory,

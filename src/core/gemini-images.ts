@@ -4,7 +4,7 @@ import {
   type RawImageCandidate
 } from '@shared/image-response'
 import type { GeneratedImageItem, ImageGenEvent, ImageGenerationParams } from '@shared/types'
-import { isAbortError, retryEvent, withAutoRetry } from './pure-engine'
+import { HttpRequestError, isAbortError, retryEvent, withAutoRetry } from './pure-engine'
 import type { NetworkTrace } from './network-trace'
 
 /** Once a provider has produced a result, failover would repeat a billable operation. */
@@ -39,6 +39,7 @@ async function saveGroup(req: GeminiRequest, group: RawImageCandidate[], save: S
   const svg = parts.find((part) => part.ext === 'svg')
   const images = parts.filter((part) => part.ext !== 'svg')
   if (svg && !images.length) throw new Error('Gemini returned a layered SVG without its PNG preview.')
+  if (images.length) req.delivery.markAccepted()
   const groupId = crypto.randomUUID()
   const stem = 'gen_' + groupId
   const raster = req.params.geminiLayerMode === 'raster' && !svg
@@ -67,6 +68,19 @@ async function saveGroup(req: GeminiRequest, group: RawImageCandidate[], save: S
 type Frame = { data: string; event?: string }
 type Send = (accept: (frame: Frame) => Promise<boolean>) => Promise<string | undefined>
 
+/** Some gateways return completed candidates and a non-2xx status in the same response. */
+export async function geminiHttpFailure(
+  status: number, text: string, accept: (frame: Frame) => Promise<boolean>
+): Promise<never> {
+  let json: { candidates?: unknown[]; error?: { message?: string }; message?: string }
+  try { json = JSON.parse(text) } catch {
+    throw new HttpRequestError(status, 'HTTP ' + status + (text ? ': ' + text.slice(0, 400) : ''))
+  }
+  if (json?.candidates?.length) await accept({ event: 'gemini.http_' + status, data: JSON.stringify({ candidates: json.candidates }) })
+  const message = json?.error?.message || json?.message
+  throw new HttpRequestError(status, message ? status + ': ' + String(message).slice(0, 500) : 'HTTP ' + status)
+}
+
 /** Count whole results for explicit layer requests. Never cut a native candidate between parts. */
 export async function collectGeminiImages(
   req: GeminiRequest, send: Send, save: Save
@@ -83,7 +97,7 @@ export async function collectGeminiImages(
       const groups = new Map<number, GeneratedImageItem[]>()
       const svgs = new Map<number, ReturnType<typeof imagePart>>()
       let reason: string | null = null
-      const accept = async ({ data }: Frame) => {
+      const accept = async ({ data, event }: Frame) => {
         if (data.trim() === '[DONE]') return true
         const json = JSON.parse(data)
         if (json.error) throw new Error(String(json.error.message || json.error))
@@ -99,7 +113,7 @@ export async function collectGeminiImages(
               svgs.set(key, image)
               return false
             })
-            const images = await saveGroup(req, bitmaps, save, 'gemini.streamGenerateContent')
+            const images = await saveGroup(req, bitmaps, save, event?.startsWith('gemini.http_') ? event : 'gemini.streamGenerateContent')
             stack.push(...images)
             out.push(...images)
             if (stack.length) groups.set(key, stack)
@@ -118,7 +132,7 @@ export async function collectGeminiImages(
       }
       const { result: body } = await withAutoRetry(() => send(accept), {
         signal,
-        shouldRetry: () => req.delivery.savedCount === written && !svgs.size && !reason,
+        shouldRetry: error => req.delivery.canRetry(error) && req.delivery.savedCount === written && !svgs.size && !reason,
         onRetry: (attempt, _delay, error, limit) => {
           req.delivery.retry()
           req.emit({ requestId, sessionId, itemId, ...retryEvent(attempt, limit, error, req.trace) })

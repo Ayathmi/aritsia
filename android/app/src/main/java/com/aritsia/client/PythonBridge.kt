@@ -19,18 +19,16 @@ class PythonBridge(private val appContext: Context) {
 
     companion object {
         private const val TAG = "AritsiaPython"
+        private val pythonDispatcher = Executors.newFixedThreadPool(2) { runnable ->
+            Thread(runnable, "aritsia-python-worker").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+        private val reqSeq = AtomicInteger(0)
+
+        @Volatile
+        private var workerModule: PyObject? = null
     }
 
-    private val pythonDispatcher = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "aritsia-python-worker").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
-
-    private val reqSeq = AtomicInteger(0)
-
-    @Volatile
-    private var workerModule: PyObject? = null
-
-    private fun ensureWorkerLocked(): PyObject {
+    private fun ensureWorkerLocked(): PyObject = synchronized(Companion) {
         workerModule?.let { return it }
         val t0 = System.currentTimeMillis()
         if (!Python.isStarted()) {
@@ -41,7 +39,7 @@ class PythonBridge(private val appContext: Context) {
         val mod = py.getModule("aritsia_worker")
         workerModule = mod
         Log.i(TAG, "aritsia_worker loaded in ${System.currentTimeMillis() - t0}ms")
-        return mod
+        mod
     }
 
     suspend fun call(method: String, params: JSONObject): JSONObject = withContext(pythonDispatcher) {

@@ -355,7 +355,7 @@ export const WorkspaceModal: React.FC = () => {
                     </span>
                     <MenuSelect
                       label={locale === 'zh_CN' ? '默认权限档位' : 'Default Mode'}
-                      value={defaultControlMode}
+                      value={defaultControlMode === 'fill_prompt' ? t(locale, 'mode_fill_prompt_name') : defaultControlMode}
                       onChange={(value) => setDefaultControlMode(value as ControlMode | '')}
                       options={[
                         { value: '', label: locale === 'zh_CN' ? '跟随全局' : 'Global Default' },

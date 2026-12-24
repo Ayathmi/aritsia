@@ -8,6 +8,14 @@ type AndroidHost = Pick<AritsiaBridge,
   'platform' | 'getPathForFile' | 'toFileUrl' | 'window' | 'python' | 'dialog' | 'mcp' | 'shell'>
 
 export function createHost(): AndroidHost {
+  // The WebView can finish loading before React mounts the notification listener.
+  type Navigate = Parameters<AndroidHost['window']['onTrayNavigate']>[0]
+  const navigationListeners = new Set<Navigate>()
+  let pendingNavigation: Parameters<Navigate>[0] | undefined
+  onNativeEvent<Parameters<Navigate>[0]>('native:navigate', (target) => {
+    if (!navigationListeners.size) pendingNavigation = target
+    else for (const listener of navigationListeners) listener(target)
+  })
   const openedJsonListeners = new Set<(paths: string[]) => void>()
   let pendingOpenedJson: string[] = []
   const receiveOpenedJson = async () => {
@@ -38,10 +46,15 @@ export function createHost(): AndroidHost {
       isMaximized: async () => true,
       close: async () => {},
       onMaximizedChanged: () => () => {},
-      onTrayNavigate: (cb) =>
-        onNativeEvent<
-          { kind: 'settings' } | { kind: 'agent'; sessionId: string; agentId: string | null }
-        >('native:navigate', cb),
+      onTrayNavigate: (cb) => {
+        navigationListeners.add(cb)
+        if (pendingNavigation) {
+          const target = pendingNavigation
+          pendingNavigation = undefined
+          cb(target)
+        }
+        return () => navigationListeners.delete(cb)
+      },
       onSharedFiles: (cb) => onNativeEvent<string[]>('native:sharedFiles', cb),
       onOpenJson: (cb) => {
         openedJsonListeners.add(cb)

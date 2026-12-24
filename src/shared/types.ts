@@ -5,8 +5,9 @@ export type Locale = 'zh_CN' | 'en_US'
 /**
  * 5-tier Agent Permission & Control Modes (ascending permissions top -> bottom):
  * 0: 'read_only'     - 只读
- * 1: 'fill_prompt'   - 帮我填写
- * 2: 'auto_generate' - 自动生成
+ * 1: 'auto_generate' - 自动生成
+ * 2: 'assisted_review' - 帮我审批
+ * 'fill_prompt' remains a single-turn action and a compatible legacy permission.
  * 3: 'accelerate'    - 加速模式
  * 4: 'unrestricted'  - 解除限制（允许对工作区外的外部文件调用工具）
  */
@@ -14,6 +15,7 @@ export type ControlMode =
   | 'read_only'
   | 'fill_prompt'
   | 'auto_generate'
+  | 'assisted_review'
   | 'accelerate'
   | 'unrestricted'
 
@@ -44,6 +46,7 @@ export interface ToolCallRecord {
 }
 
 export interface AskQuestionState {
+  reviewDigest?: string
   askId: string
   /** Confirmations have exactly two actions, approve and deny, in that order. */
   kind?: 'confirmation'
@@ -78,6 +81,9 @@ export interface ModelCatalog {
 }
 
 export interface ProviderConfig {
+  gateway?: import('./provider-check').Gateway
+  usageMapping?: import('./provider-check').UsageMapping
+  includeAccountCredits?: boolean
   id: string
   name: string
   apiKey: string
@@ -251,7 +257,7 @@ export interface AuditLogEntry extends RequestDetails {
   action: string
   target?: string
   summary: string
-  outcome: 'allowed' | 'blocked' | 'confirmed' | 'error'
+  outcome: 'allowed' | 'blocked' | 'confirmed' | 'referred' | 'error'
   detail?: string
   prevHash?: string
   hash?: string
@@ -504,6 +510,8 @@ export interface McpToolInfo {
   serverName: string
   name: string
   qualifiedName: string
+  /** Scheduling hint only, never a permission grant. */
+  readOnlyHint?: boolean
   description: string
   inputSchema: Record<string, unknown>
 }
@@ -516,6 +524,9 @@ export interface McpServerRuntimeState {
 }
 
 export interface AppSettings {
+  approvalTimeoutSeconds?: number
+  toolConcurrency?: number
+  taskBatchSize?: number
   locale: Locale
   onboardingCompleted: boolean
   useSameApiKey: boolean
@@ -551,6 +562,8 @@ export interface AppSettings {
   themeMode?: 'system' | 'dark' | 'light'
   resetControlModeOnRestart?: boolean
   unrestrictedAllowedDirs?: string[]
+  enableAssistedReview?: boolean
+  reviewModel?: { providerId: string; model: string }
   dryRunHighRiskTools?: boolean
   twoPhaseWorkspaceWrites?: boolean
   psdBackupRetention?: number
@@ -902,10 +915,8 @@ export interface TimelineItem {
     estimatedSavedTokens: number
     summary: string
   }
-  /** Live intermediate partial image path during GPT-Image / Responses streaming generation */
-  partialImagePath?: string
-  partialImageIndex?: number
-  partialImageStage?: ImageReceipt['stage']
+  /** In-flight previews and completed files that have not reached the timeline yet. */
+  liveImages?: GeneratedImageItem[]
   attachments?: AttachmentItem[]
   images?: GeneratedImageItem[]
   imageParams?: ImageGenerationParams
@@ -924,6 +935,7 @@ export interface TimelineItem {
 }
 
 export interface Session {
+  agentTasks?: import('./agent-task').AgentTask[]
   id: string
   workspaceId: string
   kind: SessionKind
@@ -1014,6 +1026,7 @@ export interface WorkspaceFileEntry {
 }
 
 export interface TextStreamEvent {
+  task?: import('./agent-task').AgentTask
   requestId: string
   sessionId: string
   /** If set and !== sessionId, targets a specific SubAgentSession under sessionId */
@@ -1030,6 +1043,7 @@ export interface TextStreamEvent {
     | 'tool_start'
     | 'tool_done'
     | 'ask_prompt'
+    | 'task_update'
     | 'ask_resolved'
     | 'compaction_done'
     | 'subagent_updated'
@@ -1044,6 +1058,7 @@ export interface TextStreamEvent {
   delta?: string
   imageId?: string
   imageReceipt?: ImageReceipt
+  images?: GeneratedImageItem[]
   imagePath?: string
   partialIndex?: number
   revisedPrompt?: string

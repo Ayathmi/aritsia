@@ -2,6 +2,14 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.23
+
+- Add a task center with scoped batch approvals, shared budgets, progress checkpoints, manual pause and recovery after a restart. Defer unanswered approvals and ask the model to reassess the remaining work.
+- Run independent tool calls concurrently within a single agent turn. Schedule native commands by resource and keep replies in provider order.
+- Introduce assisted review with a separate, single-use model context. Review the actual script or document operation and request user input on risk or uncertainty.
+- Add connectivity and usage checks for supported gateways, with a separate opt-in inference test.
+- Browse images as they arrive, including concurrent generations. Show progress and approval summaries in desktop and Android notifications.
+
 ## v1.0.22
 
 - Support Base64 and streaming image responses across compatible providers on desktop and Android. Add provider controls for automatic, streaming and buffered delivery.
