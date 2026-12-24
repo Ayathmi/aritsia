@@ -14,6 +14,10 @@ export function getControlModeRank(mode: ControlMode): number {
   return idx >= 0 ? idx : 0
 }
 
+export function isAssistedReviewMode(mode: ControlMode): boolean {
+  return mode === 'assisted_review' || mode === 'accelerate'
+}
+
 /**
  * S04: SubAgent permission attenuation.
  * - A child SubAgent can NEVER exceed its parent agent's ControlMode.
@@ -108,7 +112,7 @@ export function evaluateToolAuthorization(
   }
 
   // 2. Circuit breakers (S04 / F10)
-  const maxTools = budgetLimits?.maxToolCallsPerTask ?? 30
+  const maxTools = budgetLimits?.maxToolCallsPerTask ?? 0
   if (maxTools > 0 && toolCallsThisTurn >= maxTools) {
     return {
       allowed: false,
@@ -120,7 +124,7 @@ export function evaluateToolAuthorization(
   }
 
   if (toolName === 'generate_image') {
-    const maxImages = budgetLimits?.maxImagesPerTask ?? 10
+    const maxImages = budgetLimits?.maxImagesPerTask ?? 0
     if (maxImages > 0 && generatedImagesThisTurn >= maxImages) {
       return {
         allowed: false,
@@ -147,7 +151,10 @@ export function evaluateToolAuthorization(
     }
   }
 
-  const assisted = controlMode === 'assisted_review' || controlMode === 'accelerate'
+  const assisted = isAssistedReviewMode(controlMode)
+  // Unrestricted skips automatic prompts. Explicit write policies and MCP trust
+  // restrictions still apply, and external input remains visible in the risk level.
+  const promptForExternalInput = controlMode !== 'unrestricted' && taintedByUntrustedData
 
   // 3. MCP Trust Manager & Workspace Whitelist (S07 / F13)
   if (isMcpTool) {
@@ -199,12 +206,12 @@ export function evaluateToolAuthorization(
       }
     }
 
-    const needsConfirm = Boolean(assisted || taintedByUntrustedData || dryRunHighRiskTools || trust === 'restricted')
+    const needsConfirm = Boolean(assisted || promptForExternalInput || dryRunHighRiskTools || trust === 'restricted')
     return {
       allowed: true,
       requiresConfirmation: needsConfirm,
       riskLevel: taintedByUntrustedData ? 'high' : 'medium',
-      reason: taintedByUntrustedData
+      reason: promptForExternalInput
         ? 'External MCP tool requested after reading untrusted document/tool data.'
         : undefined
     }
@@ -228,13 +235,14 @@ export function evaluateToolAuthorization(
     return { allowed: true, requiresConfirmation: true, riskLevel: 'medium', reason: 'Review the planned workspace or document changes.' }
   }
 
-  // 5. Custom JSX ALWAYS requires independent review (S09)
+  // 5. Custom JSX and plugins retain their high-risk classification in every mode.
   if (toolName === 'adobe_run_jsx' || toolName === 'adobe_invoke_plugin') {
+    const requiresConfirmation = controlMode !== 'unrestricted' || dryRunHighRiskTools === true
     return {
       allowed: true,
-      requiresConfirmation: true,
+      requiresConfirmation,
       riskLevel: 'high',
-      reason: 'Custom Adobe ExtendScript JSX execution requires explicit review and approval.'
+      reason: requiresConfirmation ? 'Custom Adobe ExtendScript JSX execution requires explicit review and approval.' : undefined
     }
   }
 
@@ -251,12 +259,12 @@ export function evaluateToolAuthorization(
 
   // 6. Sensitive write tools under Prompt Injection taint or Dry Run mode (S05 / F15)
   const isSensitive = SENSITIVE_WRITE_TOOLS.has(toolName)
-  if (isSensitive && (taintedByUntrustedData || dryRunHighRiskTools)) {
+  if (isSensitive && (promptForExternalInput || dryRunHighRiskTools)) {
     return {
       allowed: true,
       requiresConfirmation: true,
       riskLevel: taintedByUntrustedData ? 'high' : 'medium',
-      reason: taintedByUntrustedData
+      reason: promptForExternalInput
         ? `Sensitive tool "${toolName}" triggered after reading untrusted external document/MCP content.`
         : `Dry Run confirmation enabled for "${toolName}".`
     }
@@ -265,6 +273,6 @@ export function evaluateToolAuthorization(
   return {
     allowed: true,
     requiresConfirmation: false,
-    riskLevel: isSensitive ? 'medium' : 'low'
+    riskLevel: !isSensitive ? 'low' : taintedByUntrustedData ? 'high' : 'medium'
   }
 }

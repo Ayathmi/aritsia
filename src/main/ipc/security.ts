@@ -2,6 +2,7 @@ import { dialog, ipcMain } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import type { AppSettings } from '@shared/types'
+import { importTaskCounts } from '@shared/safe-config'
 import type { ModeApproval } from '@shared/bridge-types'
 import { modeApprovalEvent } from '../../core/tool-audit'
 import { stripSecretsForExport } from '../secret-store'
@@ -131,6 +132,7 @@ export function registerSecurityHandlers(
     const mergedMap = new Map(existingById)
     for (const ip of importedProviders) mergedMap.set(ip.id, ip)
     const updated = storage.updateSettings({
+      ...importTaskCounts(raw, existing),
       providers: Array.from(mergedMap.values()),
       modelProfiles: {
         ...(existing.modelProfiles || {}),

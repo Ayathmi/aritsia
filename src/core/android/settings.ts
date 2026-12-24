@@ -84,6 +84,7 @@ export function createSettingsStore(getEnv: GetEnv, audit: AndroidAuditStore) {
     const next: AppSettings = {
       ...cur,
       ...patch,
+      budgetLimits: patch.budgetLimits ? { ...cur.budgetLimits, ...patch.budgetLimits } : cur.budgetLimits,
       textApi: { ...cur.textApi, ...(patch.textApi || {}) },
       imageApi: { ...cur.imageApi, ...(patch.imageApi || {}) },
       stabilizer: { ...cur.stabilizer, ...(patch.stabilizer || {}) },

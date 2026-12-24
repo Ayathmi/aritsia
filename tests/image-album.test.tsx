@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { GeneratedImageItem, Session, TimelineItem } from '../src/shared/types'
 import { createDefaultSettings } from '../src/core/pure-engine'
 import { useAppStore } from '../src/renderer/store/useAppStore'
-import { albumDestination, collectAlbum, imageAttachment } from '../src/renderer/components/Chat/image-album'
+import { albumDestination, albumKeyStep, albumSwipeStep, collectAlbum, imageAttachment } from '../src/renderer/components/Chat/image-album'
 import { GeneratedImageAlbum } from '../src/renderer/components/Chat/GeneratedImageAlbum'
 import { EmptyImageResult, GeneratedImageCard } from '../src/renderer/components/Chat/GeneratedImageCard'
 import { AlbumImageActions } from '../src/renderer/components/Chat/AlbumImageActions'
@@ -30,7 +30,7 @@ it('keeps a long image history in a single lazy thumbnail row with no prompt or 
   const history = Array.from({ length: 200 }, (_, i) => result(String(i), [image(String(i))]))
   const { entries, messages } = collectAlbum([user, assistant, ...history])
   expect(messages).toEqual([user, assistant])
-  const html = renderToStaticMarkup(<GeneratedImageAlbum entries={entries} workspaceId="w" locale="zh_CN" onOpenLightbox={vi.fn()} />)
+  const html = renderToStaticMarkup(<GeneratedImageAlbum entries={entries} workspaceId="w" locale="zh_CN" />)
   expect(html).toContain('overflow-x-auto')
   expect(html).toContain('data-no-sidebar-swipe="true"')
   expect(html.match(/loading="lazy"/g)).toHaveLength(200)
@@ -43,6 +43,22 @@ it('keeps a long image history in a single lazy thumbnail row with no prompt or 
   expect(detail).toContain('negative 73')
   expect(detail).toContain('adjusted 73')
   expect(detail).not.toContain('local/72.png')
+})
+
+it('advances only on deliberate horizontal swipes', () => {
+  expect(albumSwipeStep(-100, 16)).toBe(1)
+  expect(albumSwipeStep(100, -10)).toBe(-1)
+  expect(albumSwipeStep(24, 0)).toBe(0)
+  expect(albumSwipeStep(-79, -180)).toBe(0)
+  expect(albumSwipeStep(100, 80)).toBe(0)
+})
+
+it('leaves text selection, modified arrow shortcuts and vertical scrolling to the focused control', () => {
+  const key = { key: 'ArrowLeft', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }
+  expect(albumKeyStep(key)).toBe(-1)
+  expect(albumKeyStep({ ...key, key: 'ArrowRight' })).toBe(1)
+  expect(albumKeyStep({ ...key, key: 'ArrowDown' })).toBe(0)
+  for (const flag of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey']) expect(albumKeyStep({ ...key, [flag]: true })).toBe(0)
 })
 
 it('deduplicates concurrent previews, tool previews, queued and finalized files with the right prompt', () => {

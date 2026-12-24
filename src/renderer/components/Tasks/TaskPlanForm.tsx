@@ -1,64 +1,87 @@
 import React, { useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { outputFolder, type AgentTask, type TaskGroup, type TaskPlan } from '@shared/agent-task'
+import { taskLimits } from '@shared/task-limits'
 import type { ProviderUsage } from '@shared/provider-check'
 import { resolveModelProfile } from '@shared/models'
 import { useAppStore } from '../../store/useAppStore'
 import { selectedImageConfig } from '../../store/request-context'
 
-export function TaskPlanForm({ task, zh, close }: { task?: AgentTask; zh: boolean; close: () => void }) {
-  const st = useAppStore()
-  const settings = st.settings!
-  const session = st.sessions.find(s => s.id === (task?.sessionId ?? st.activeSessionId))
-  const ws = st.workspaces.find(w => w.id === (session?.workspaceId ?? st.activeWorkspaceId))
-  const limits = ws?.budgetLimits || settings.budgetLimits
-  const sub = session?.subAgents?.find(s => s.id === (task?.agentId ?? st.activeAgentBySession[session!.id]))
-  const selected = selectedImageConfig(settings, session || st.draftModels, sub)
-  const model = task?.imageModel || selected.imageModel
-  const provider = settings.providers.find(p => p.id === (task?.imageProviderId || selected.imageProviderId))
+type PlanProps = { zh: boolean } & (
+  | { task?: never; close: () => void; saving?: never; save?: never }
+  | { task: AgentTask; close?: never; saving: boolean; save: (plan: TaskPlan) => Promise<boolean> }
+)
+
+// A single step can overshoot its ceiling. Leave that saved value valid when editing another field.
+function minimumCount(used = 0, saved = used) {
+  return Math.max(1, Math.min(used, saved))
+}
+
+export function TaskPlanForm({ task, zh, close, saving, save }: PlanProps) {
+  const { settings, ws, model, provider, title, showToast, sendTextMessage } = useAppStore(useShallow(st => {
+    const settings = st.settings!
+    const session = st.sessions.find(s => s.id === (task?.sessionId ?? st.activeSessionId))
+    const ws = st.workspaces.find(w => w.id === (task?.workspaceId ?? session?.workspaceId ?? st.activeWorkspaceId))
+    const sub = session?.subAgents?.find(s => s.id === (task?.agentId ?? st.activeAgentBySession[session!.id]))
+    const selected = selectedImageConfig(settings, session || st.draftModels, sub)
+    return {
+      settings, ws, model: task?.imageModel || selected.imageModel,
+      provider: settings.providers.find(p => p.id === (task?.imageProviderId || selected.imageProviderId)),
+      title: task?.title ?? (st.composerPrompt || st.composerAttachments[0]?.name),
+      showToast: st.showToast, sendTextMessage: st.sendTextMessage
+    }
+  }))
+  const limits = taskLimits(settings.budgetLimits, ws?.budgetLimits)
   const pricing = resolveModelProfile(model, settings.modelProfiles).pricing
   const original = task?.plan
+  const running = task?.status === 'running'
   const groups: [TaskGroup, string][] = [['image', zh ? '图像生成与复制' : 'Generate and copy images']]
   if (settings.enableOfficeTools) groups.push(['office', 'Office'])
   if (window.aritsia.platform !== 'android') {
     if (settings.enableAdobeTools) groups.push(['adobe', 'Adobe'])
     groups.push(['mcp', 'MCP'])
   }
+  const defaultPrice = pricing?.currency !== 'CNY' ? pricing?.perImage : undefined
   const [images, setImages] = useState(original?.targetImages?.toString() ?? '')
-  const [calls, setCalls] = useState(original?.maxCalls || limits?.maxToolCallsPerTask || 30)
-  const [price, setPrice] = useState(String(original?.perImageUSD ?? (pricing?.currency !== 'CNY' ? pricing?.perImage : undefined) ?? ''))
-  const [max, setMax] = useState(String(original?.maxUSD || limits?.maxCostPerSession || ''))
+  const [price, setPrice] = useState(String((task ? original?.perImageUSD : defaultPrice) ?? ''))
+  const [max, setMax] = useState(String((task ? original?.maxUSD : limits.maxCostPerSession) || ''))
   const [usage, setUsage] = useState<ProviderUsage>()
   const [loading, setLoading] = useState(false)
-  const [unknown, setUnknown] = useState<string[]>([])
-  const uncertain = task?.operations.filter(op => op.state === 'unknown') || []
-  const estimate = price && images ? Number(price) * Math.max(0, Number(images) - (task?.images || 0)) : null
+  const [dirty, setDirty] = useState(false)
+  const effectivePrice = price ? Number(price) : defaultPrice
+  const effectiveMax = Number(max) || limits.maxCostPerSession
+  const estimate = effectivePrice != null && images ? effectivePrice * Math.max(0, Number(images) - (task?.images || 0)) : null
   const remaining = usage?.metrics.find(m => m.remaining != null && m.unit === 'USD')?.remaining
-  const over = max && estimate != null && (task?.estimatedUSD || 0) + estimate > Number(max)
+  const over = effectiveMax && estimate != null && (task?.estimatedUSD || 0) + estimate > effectiveMax
   const lang = (cn: string, en: string) => zh ? cn : en
-  const submit = (e: React.FormEvent<HTMLFormElement>) => {
+  const submit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     const form = new FormData(e.currentTarget)
-    const excluded = groups.filter(([key]) => !form.has(key)).map(([key]) => key)
-    if (excluded.includes('image') && Number(images)) {
-      st.showToast(lang('指定目标图数时请启用图像生成', 'Enable image generation to specify an image target'))
+    const plan: TaskPlan = {
+      ...original,
+      targetImages: Number(images) || undefined, maxCalls: Number(form.get('calls')) || undefined,
+      maxTokens: Number(form.get('tokens')) || undefined, perImageUSD: price ? Number(price) : undefined,
+      maxUSD: Number(max) || undefined, batchSize: Number(form.get('batch')) || undefined
+    }
+    if (!running) {
+      const hidden = original?.excluded?.filter(key => !groups.some(([group]) => group === key)) ?? []
+      plan.excluded = [...hidden, ...groups.filter(([key]) => !form.has(key)).map(([key]) => key)]
+      plan.outputFolder = outputFolder(String(form.get('folder') || ''))
+      plan.allowImageCopies = form.has('copies')
+      if (!task || settings.enableOfficeTools) plan.allowNewDocuments = form.has('docs')
+    }
+    if (plan.excluded?.includes('image') && plan.targetImages) {
+      showToast(lang('指定目标图数时请启用图像生成', 'Enable image generation to specify an image target'))
       return
     }
-    const plan: TaskPlan = {
-      excluded, outputFolder: outputFolder(String(form.get('folder') || '')),
-      targetImages: Number(images) || undefined, maxCalls: calls, maxTokens: Number(form.get('tokens')) || undefined, perImageUSD: price ? Number(price) : undefined,
-      maxUSD: Number(max) || undefined, allowImageCopies: form.has('copies'), allowNewDocuments: form.has('docs'),
-      batchSize: Number(form.get('batch'))
+    if (task) {
+      if (await save(plan)) setDirty(false)
+      return
     }
-    if (task) void st.resumeTask(task.id, plan, undefined, unknown)
-    else void st.sendTextMessage(undefined, undefined, { taskPlan: plan })
+    void sendTextMessage(undefined, undefined, { taskPlan: plan })
     close()
   }
-  return <form className="space-y-5 text-sm" onSubmit={submit}>
-    <div className="space-y-1">
-      <p className="line-clamp-3 text-lg font-medium">{task?.title || st.composerPrompt || st.composerAttachments[0]?.name}</p>
-      <p className="text-xs text-ag-secondary">{[ws?.name, provider?.name, model].filter(Boolean).join(' · ')}</p>
-      <p className="text-xs text-ag-secondary">{lang('工作区', 'Workspace')} · {ws?.primaryFolder}</p>
-    </div>
+  const scope = <>
     <fieldset className="flex flex-wrap gap-x-5 gap-y-1 border-t border-ag-border pt-2">
       <legend className="pr-3 font-medium">{lang('可用工具范围', 'Enabled tools')}</legend>
       {groups.map(([key, title]) => <label key={key} className="flex min-h-9 cursor-pointer items-center gap-2">
@@ -74,64 +97,90 @@ export function TaskPlanForm({ task, zh, close }: { task?: AgentTask; zh: boolea
           catch { e.target.setCustomValidity(lang('请仅使用文字、数字、空格、下划线或短横线', 'Use a single valid folder name')) }
         }} />
     </label>
-    <div className="grid grid-cols-2 items-end gap-4 sm:grid-cols-3 [&_input]:mt-1 [&_input]:w-full [&_label]:min-w-0">
-      <label>{lang('目标总图数', 'Image target')}
-        <input className="md-field" type="number" min={Math.max(1, task?.images || 0)} max={5000} placeholder={lang('不指定', 'Optional')}
-          value={images} onChange={e => {
-            setImages(e.target.value)
-            if (Number(e.target.value) > 0) setCalls(Math.min(10000, Math.max(calls, Number(e.target.value) * 3)))
-          }} /></label>
-      <label>{lang('工具总次数上限', 'Tool call limit')}
-        <input required className="md-field" type="number" min={(task?.calls || 0) + 1} max={10000} value={calls || ''}
-          onChange={e => setCalls(Number(e.target.value))} /></label>
-      <label>{lang('每张估价 · USD', 'USD per image')}
-        <input className="md-field" type="number" step="any" min={0} value={price} placeholder={lang('未知', 'Unknown')} onChange={e => setPrice(e.target.value)} /></label>
-      <label>{lang('估算费用上限 · USD', 'Estimated cost cap · USD')}
-        <input className="md-field" type="number" step="any" min={0.000001} value={max} placeholder={lang('不指定', 'Optional')} onChange={e => setMax(e.target.value)} /></label>
-      <label>{lang('每批工具调用数', 'Calls per batch')}
-        <input className="md-field" type="number" name="batch" required min={1} max={50} defaultValue={original?.batchSize || settings.taskBatchSize || 12} /></label>
-      <label>{lang('Token 总数上限', 'Token limit')}
-        <input className="md-field" type="number" min={(task?.tokens || 0) + 1} name="tokens" defaultValue={original?.maxTokens || limits?.maxTokensPerTask || ''}
-          placeholder={lang('不指定', 'Optional')} /></label>
-    </div>
-    <div className="space-y-1 text-xs leading-relaxed text-ag-secondary">
-      <button className="md-button md-tonal" type="button" disabled={!provider || loading}
-        onClick={async () => {
-          if (!provider) return
-          setLoading(true)
-          try { setUsage(await window.aritsia.openai.getProviderUsage(provider)) }
-          catch (err) { st.showToast(String(err)) }
-          finally { setLoading(false) }
-        }}>{loading ? '…' : lang('检查可用额度', 'Check balance')}</button>
-      {estimate != null && <p>{lang('剩余图像估价', 'Remaining image estimate')} · ${estimate.toFixed(4)}</p>}
-      {usage && (usage.metrics.length ? usage.metrics.map((m, i) => <p key={i}>
-        {m.label} · {lang('剩余', 'Remaining')} {m.unlimited ? '∞' : m.remaining ?? '—'} {m.unit}
-      </p>) : <p>{usage.message || lang('未提供额度','No balance available')}</p>)}
-      {!!over && <p className="text-ag-danger">{lang('估价超出当前预算，运行时将在额度不足时暂停。', 'Estimate exceeds budget. Work pauses at the limit.')}</p>}
-      {remaining != null && estimate != null && remaining < estimate &&
-        <p className="text-ag-danger">{lang('供应商可用额度可能不足。','Provider balance may be insufficient.')}</p>}
-      <p>{lang('估价仅计入已配置的价格，实际扣费以供应商为准。授权只适用于本次任务及其子代理。', 'Only configured prices count. The provider determines charges. Authorization covers this task and its children only.')}</p>
-    </div>
-    {Number(images) > 0 && <p className="text-xs leading-relaxed text-ag-secondary">
-      {lang('批准后，Aritsia 可在上述工作区使用指定模型自动生图至目标总数，无须逐次批准。', 'Approval allows image generation in this workspace with the selected provider and model up to the target, without individual prompts.')}
-    </p>}
+  </>
+  const grants = <>
     <label className="flex min-h-9 cursor-pointer items-center gap-2"><input type="checkbox" name="copies" defaultChecked={original?.allowImageCopies} />
       {lang('预批准复制生成图到工作区（保留已有文件）', 'Allow new image copies in this workspace')}</label>
     {settings.enableOfficeTools && <label className="flex min-h-9 cursor-pointer items-center gap-2"><input type="checkbox" name="docs" defaultChecked={original?.allowNewDocuments} />
       {lang('预批准创建工作区办公文档副本', 'Allow new Office working copies')}</label>}
-    {uncertain.length > 0 && <section className="space-y-2 border-t border-ag-border pt-3">
-      <p>{lang('以下操作的执行或扣费状态未知。请先核对工作区和供应商用量。', 'Check files and charges for these unconfirmed operations first.')}</p>
-      {uncertain.map(o => <label key={o.id} className="flex items-start gap-2 text-xs">
-        <input type="checkbox" checked={unknown.includes(o.id)}
-          onChange={() => setUnknown(prev => prev.includes(o.id) ? prev.filter(id => id !== o.id) : [...prev, o.id])}/>
-        <span>{o.label} · {o.requestId}<br/>
-          {lang('确认缺失部分未执行，允许补做', 'Missing outputs verified unexecuted. Allow retry of missing work.')}
+  </>
+  return <form className="text-sm" onSubmit={submit} onChange={task ? () => setDirty(true) : undefined}>
+    <fieldset className="min-w-0 space-y-5" disabled={saving}>
+      {task ? <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-base font-medium">{lang('任务额度', 'Task limits')}</h3>
+        <span role="status" className="text-xs text-ag-secondary">
+          {dirty ? lang('未保存', 'Unsaved') : task.pendingLimits && lang('下一步生效', 'Applies next step')}
         </span>
-      </label>)}
-    </section>}
-    <div className="flex flex-wrap justify-end gap-2 border-t border-ag-border pt-4">
-      <button type="button" className="md-button" onClick={close}>{lang('取消','Cancel')}</button>
-      <button type="submit" className="md-button md-filled">{task ? lang('确认并续作','Confirm and resume') : lang('批准并开始','Approve and start')}</button>
-    </div>
+      </div> : <>
+        <div className="space-y-1">
+          <p className="line-clamp-3 text-lg font-medium">{title}</p>
+          <p className="text-xs text-ag-secondary">{[ws?.name, provider?.name, model].filter(Boolean).join(' · ')}</p>
+          <p className="text-xs text-ag-secondary">{lang('工作区', 'Workspace')} · {ws?.primaryFolder}</p>
+        </div>
+        {scope}
+      </>}
+      <div className="grid grid-cols-2 items-end gap-4 sm:grid-cols-3 [&_input]:mt-1 [&_input]:w-full [&_label]:min-w-0">
+        <label>{lang('目标总图数', 'Image target')}
+          <input className="md-field" type="number" name="images" min={minimumCount(task?.images, original?.targetImages)}
+            placeholder={lang('不指定', 'Optional')}
+            value={images} onChange={e => setImages(e.target.value)} /></label>
+        <label>{lang('工具总次数上限', 'Tool call limit')}
+          <input className="md-field" type="number" name="calls" min={minimumCount(task?.calls, original?.maxCalls)}
+            defaultValue={original?.maxCalls || ''}
+            placeholder={limits.maxToolCallsPerTask ? String(limits.maxToolCallsPerTask) : lang('不限', 'No limit')} /></label>
+        <label>{lang('每张估价 · USD', 'USD per image')}
+          <input className="md-field" type="number" name="price" step="any" min={0} value={price}
+            placeholder={task && defaultPrice != null ? String(defaultPrice) : lang('未知', 'Unknown')} onChange={e => setPrice(e.target.value)} /></label>
+        <label>{lang('估算费用上限 · USD', 'Estimated cost cap · USD')}
+          <input className="md-field" type="number" name="maxUSD" step="any" min={0.000001} value={max}
+            placeholder={task && limits.maxCostPerSession ? String(limits.maxCostPerSession) : lang('不指定', 'Optional')} onChange={e => setMax(e.target.value)} /></label>
+        <label>{lang('每批工具调用数', 'Calls per batch')}
+          <input className="md-field" type="number" name="batch" required={!task} min={1} max={50}
+            defaultValue={task ? original?.batchSize ?? '' : settings.taskBatchSize || 12} placeholder={String(settings.taskBatchSize || 12)} /></label>
+        <label>{lang('Token 总数上限', 'Token limit')}
+          <input className="md-field" type="number" name="tokens" min={minimumCount(task?.tokens, original?.maxTokens)}
+            defaultValue={(task ? original?.maxTokens : limits.maxTokensPerTask) || ''}
+            placeholder={task && limits.maxTokensPerTask ? String(limits.maxTokensPerTask) : lang('不指定', 'Optional')} /></label>
+      </div>
+      {task && !running && <details className="space-y-3">
+        <summary className="cursor-pointer font-medium">{lang('任务授权', 'Task authorization')}</summary>
+        {scope}
+        {grants}
+      </details>}
+      <div className="space-y-1 text-xs leading-relaxed text-ag-secondary">
+        {task && Number(images) > 0 && <p>{lang('保存即授权自动生图至目标总数。', 'Saving authorizes automatic image generation up to the target.')}</p>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button className="md-button md-tonal" type="button" disabled={!provider || loading}
+            onClick={async () => {
+              if (!provider) return
+              setLoading(true)
+              try { setUsage(await window.aritsia.openai.getProviderUsage(provider)) }
+              catch (err) { showToast(String(err)) }
+              finally { setLoading(false) }
+            }}>{loading ? '…' : lang('检查可用额度', 'Check balance')}</button>
+          {task && <button type="submit" className="md-button md-filled" disabled={!dirty}>
+            {saving ? lang('保存中…', 'Saving…') : lang('保存', 'Save')}
+          </button>}
+        </div>
+        {estimate != null && <p>{lang('剩余图像估价', 'Remaining image estimate')} · ${estimate.toFixed(4)}</p>}
+        {usage && (usage.metrics.length ? usage.metrics.map((m, i) => <p key={i}>
+          {m.label} · {lang('剩余', 'Remaining')} {m.unlimited ? '∞' : m.remaining ?? '—'} {m.unit}
+        </p>) : <p>{usage.message || lang('未提供额度','No balance available')}</p>)}
+        {!!over && <p className="text-ag-danger">{lang('估价超出当前预算，运行时将在额度不足时暂停。', 'Estimate exceeds budget. Work pauses at the limit.')}</p>}
+        {remaining != null && estimate != null && remaining < estimate &&
+          <p className="text-ag-danger">{lang('供应商可用额度可能不足。','Provider balance may be insufficient.')}</p>}
+        {!task && <p>{lang('估价仅计入已配置的价格，实际扣费以供应商为准。授权只适用于本次任务及其子代理。', 'Only configured prices count. The provider determines charges. Authorization covers this task and its children only.')}</p>}
+      </div>
+      {!task && <>
+        {Number(images) > 0 && <p className="text-xs leading-relaxed text-ag-secondary">
+          {lang('批准后，Aritsia 可在上述工作区使用指定模型自动生图至目标总数，无须逐次批准。', 'Approval allows image generation in this workspace with the selected provider and model up to the target, without individual prompts.')}
+        </p>}
+        {grants}
+        <div className="flex flex-wrap justify-end gap-2 border-t border-ag-border pt-4">
+          <button type="button" className="md-button" onClick={close}>{lang('取消','Cancel')}</button>
+          <button type="submit" className="md-button md-filled">{lang('批准并开始','Approve and start')}</button>
+        </div>
+      </>}
+    </fieldset>
   </form>
 }

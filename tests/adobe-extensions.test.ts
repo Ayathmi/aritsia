@@ -29,7 +29,7 @@ describe('Adobe tool permissions', () => {
     for (const invalid of [undefined, 'cinema_4d', 'toString']) expect(() => adobeHost(invalid)).toThrow('Unknown Adobe host')
   })
 
-  it.each(CONTROL_MODE_ORDER)('enforces visibility and independent plugin approval in %s', (controlMode) => {
+  it.each(CONTROL_MODE_ORDER)('enforces visibility and mode-specific plugin approval in %s', (controlMode) => {
     const allowedBuiltInTools = getAllowedToolNames(controlMode, { enableAdobeTools: true })
     const disabled = getAllowedToolNames(controlMode, { enableAdobeTools: false })
     const mayWrite = controlMode !== 'read_only' && controlMode !== 'fill_prompt'
@@ -42,7 +42,7 @@ describe('Adobe tool permissions', () => {
       if (toolName === 'adobe_inspect_host') {
         expect(decision).toMatchObject({ allowed: controlMode !== 'read_only', requiresConfirmation: false })
       } else {
-        expect(decision).toMatchObject({ allowed: mayWrite, requiresConfirmation: mayWrite })
+        expect(decision).toMatchObject({ allowed: mayWrite, requiresConfirmation: mayWrite && controlMode !== 'unrestricted' })
         if (mayWrite) expect(decision.riskLevel).toBe('high')
       }
     }
@@ -294,7 +294,7 @@ describe('Adobe executor → bridge → Premiere ExtendScript', () => {
       ctx.settings.enableAdobeTools = true
       waitForUserAsk.mockResolvedValueOnce({ answer: 'Deny' })
       expect((await invoke()).ok).toBe(false)
-      expect(executePremiereScript).not.toHaveBeenCalled()
+      expect(setValue).not.toHaveBeenCalled()
 
       waitForUserAsk.mockResolvedValue({ answer: 'Approve once' })
       const result = await invoke()
@@ -318,6 +318,16 @@ describe('Adobe executor → bridge → Premiere ExtendScript', () => {
       })
       await expect(invoke()).rejects.toThrow('Reviewed action or file changed')
       expect(setValue).toHaveBeenCalledTimes(before)
+
+      ctx.controlMode = 'unrestricted'
+      ctx.taintedByUntrustedData = true
+      Object.assign(app.project, { path: source })
+      setValue.mockReturnValue(0)
+      const unrestricted = await invoke()
+      expect(unrestricted).toMatchObject({ ok: true, payload: { data: { changed: 1 } } })
+      expect(waitForUserAsk).toHaveBeenCalledTimes(4)
+      expect(setValue).toHaveBeenCalledTimes(before + 1)
+      expect(readFileSync(String(unrestricted.payload.backupPath), 'utf8')).toBe('original')
     } finally {
       vi.unstubAllGlobals()
       rmSync(root, { recursive: true })

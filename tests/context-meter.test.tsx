@@ -27,13 +27,17 @@ const workspace = { id: 'w' } as Workspace
 describe('Context meter', () => {
   it('uses the latest model invocation rather than cumulative tool-round charges', () => {
     const sample = invocationUsage([message], 'different', false)!
-    expect(sample).toEqual({ tokens: 1000, breakdown, estimated: false, reduced: true, model: 'chat' })
+    expect(sample).toEqual({ tokens: 1000, breakdown, estimated: false, model: 'chat' })
     const html = renderToStaticMarkup(
       <ContextDetails locale="zh_CN" reading={sample} limit={10000} defaultLimit={false} projecting={false} />
     )
-    for (const text of ['模型对话', '工具调用', '其他', '分类估算', '75%', '20%', '5%', '10%', '9,000', '已精简请求体']) {
+    for (const text of ['模型对话', '工具调用', '其他', '分类估算', '75%', '20%', '5%', '10%', '9,000']) {
       expect(html).toContain(text)
     }
+    expect(html).not.toMatch(/已精简请求体|请求体已精简/)
+    expect(renderToStaticMarkup(
+      <ContextDetails locale="en_US" reading={sample} limit={10000} defaultLimit={false} projecting={false} />
+    )).not.toContain('Request trimmed')
     expect(html).not.toContain('41,000')
   })
 
@@ -47,13 +51,41 @@ describe('Context meter', () => {
     expect(html).not.toContain('10%')
   })
 
-  it('keeps a live reading independent of the draft and switches to projection when idle', () => {
+  it('keeps the measured window in the toolbar after the request ends, even while editing a draft', () => {
     const meter = (activeItemId?: string) => renderToStaticMarkup(
       <ContextMeter workspace={workspace} session={session} subAgent={null} activeItemId={activeItemId} />
     )
     expect(meter(message.id)).toContain('当前调用 10%')
-    expect(meter()).toContain('下次请求 …')
+    expect(meter()).toContain('最近调用 10%')
+    expect(meter()).not.toContain('下次请求')
     expect(meter()).not.toContain('41,000')
+  })
+
+  it('distinguishes the selected route and the checkpoint used by the last invocation', () => {
+    const render = (items: TimelineItem[], provider = 'primary', model = 'chat') => renderToStaticMarkup(
+      <ContextMeter workspace={workspace} subAgent={null}
+        session={{ ...session, selectedTextProviderId: provider, selectedTextModel: model, items }} />
+    )
+    const checkpoint: TimelineItem = {
+      id: 'cmp', role: 'system', mode: 'text', content: 'summary', createdAt: 3,
+      compactionSummary: { summary: 'summary', compactedCount: 8, beforeItemId: message.id, estimatedSavedTokens: 100 }
+    }
+    const measured = { ...message, usage: { ...message.usage!, contextModel: 'chat', contextProviderId: 'primary' } }
+    expect(render([measured])).toContain('最近调用 10%')
+    expect(render([measured], 'backup')).toContain('下次请求')
+    expect(render([measured], 'primary', 'other')).toContain('下次请求')
+    expect(render([checkpoint, measured])).toContain('下次请求')
+    const after = { ...measured, usage: { ...measured.usage, contextCheckpointId: checkpoint.id, contextTokens: 500 } }
+    expect(render([checkpoint, after])).toContain('最近调用 5%')
+    expect(render([after, { ...waiting, error: 'busy', isStreaming: false }])).toContain('下次请求')
+    expect(render([measured, { ...waiting, error: 'busy', isStreaming: false }])).toContain('最近调用 10%')
+  })
+
+  it('reports a smaller subsequent request and uses the actual model on failover', () => {
+    const smaller = { ...message, id: 'two', usage: {
+      ...message.usage!, contextTokens: 435, contextModel: 'other', totalTokens: 90000
+    } }
+    expect(invocationUsage([message, smaller], 'chat', false)).toMatchObject({ model: 'other', tokens: 435 })
   })
 
   it('does not infer a context size from older billing-only records', () => {

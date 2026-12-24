@@ -1,8 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import { encodingForModel, loadTokenCounter } from '../src/core/tokenizer'
-import { computeStepUsageMetrics, estimateRequestTokens } from '../src/core/token-usage'
+import { computeStepUsageMetrics, estimateRequestTokens, InvocationCounters } from '../src/core/token-usage'
 
 describe('offline token counts', () => {
+  it('reconciles cache hits using totals without double-counting cached prompts', () => {
+    const usage = { completion_tokens: 21, total_tokens: 2021, prompt_tokens_details: { cached_tokens: 1800 } }
+    for (const prompt_tokens of [2000, 200]) {
+      expect(new InvocationCounters().read({ ...usage, prompt_tokens })).toMatchObject({ input: 2000, output: 21 })
+    }
+    expect(new InvocationCounters().read({
+      prompt_tokens: 200, prompt_cache_hit_tokens: 1800, prompt_cache_miss_tokens: 200, completion_tokens: 21
+    })).toMatchObject({ input: 2000, output: 21 })
+  })
+
+  it('combines cumulative counters within a response only and accepts genuinely smaller new requests', () => {
+    const first = new InvocationCounters()
+    first.read({ prompt_tokens: 1500, completion_tokens: 80 })
+    expect(first.read({ prompt_tokens: 16, completion_tokens: 2 })).toMatchObject({ input: 1500, output: 80 })
+    expect(first.read({ total_tokens: 0, prompt_tokens: 0, completion_tokens: 0 })).toMatchObject({ input: 1500, output: 80 })
+    expect(new InvocationCounters().read({ total_tokens: 490, output_tokens: 10 })).toMatchObject({ input: 480, output: 10 })
+  })
+
   it('keeps provider counts, including zero, separate from estimated usage in other rounds', () => {
     const estimate = { input: () => 120, visible: () => 200, reasoning: () => 80 }
     const first = computeStepUsageMetrics(undefined, {}, estimate, 1000)

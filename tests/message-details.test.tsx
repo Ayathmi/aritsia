@@ -26,7 +26,7 @@ function renderMessage(fields: Partial<TimelineItem>) {
   return renderToStaticMarkup(<>
     <MessageItem item={item} compactFooter onContextMenuText={vi.fn()} onOpenImageLightbox={vi.fn()} />
     {!!entries.length && <GeneratedImageAlbum entries={entries} workspaceId="w"
-      locale={state.settings.locale} onOpenLightbox={vi.fn()} />}
+      locale={state.settings.locale} />}
   </>)
 }
 

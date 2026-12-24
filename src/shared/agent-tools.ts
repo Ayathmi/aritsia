@@ -864,7 +864,7 @@ Workflow for image generation and review turns:
         activeGoal && activeGoal.status !== 'ended'
           ? `\nActive Iteration Goal: "${activeGoal.title}" (Round ${activeGoal.currentRound}; Criteria: ${activeGoal.criteria.join('; ')}).`
           : ''
-      return `Control Mode: Unrestricted. Use the tools made available for this conversation. Image and workspace inspection tools may use external file paths when allowed. Office tools operate on an attachment identifier or workspace-relative reference, and require a working copy ID for edits.${goalContext}`
+      return `Control Mode: Unrestricted. Execute requested operations directly with the available tools. Independent model review is off. Do not call ask_user for routine approval. Respect explicit host restrictions and pending or denied decisions. Image and workspace inspection tools may use external file paths when allowed. Office tools operate on an attachment identifier or workspace-relative reference, and require a working copy ID for edits.${goalContext}`
     }
   }
 }

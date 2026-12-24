@@ -4,7 +4,7 @@ import { t } from '@shared/i18n'
 import type { TimelineItem } from '@shared/types'
 import { createInitialQueueState, insertCompactionCheckpoint, onTextPhaseTransition } from '@shared/timelineQueue'
 import { mutateAssistantItem } from './assistant-blocks'
-import { updateItemsForAgent } from './conversation-items'
+import { latestUsage, updateItemsForAgent } from './conversation-items'
 import { applyAgentResult } from './agent-results'
 import { applyAgentNotification } from './agent-events'
 import { finishRootText, finishSubAgent } from './text-completion'
@@ -39,6 +39,16 @@ export function createTextEventsSlice(set: SetAppState, get: GetAppState, saves:
         ))
       ) {
         return
+      }
+
+      if (ev.usage) {
+        const owner = isSubEvent ? session.subAgents?.find(sub => sub.id === ev.agentId) : session
+        const local = owner?.items.find(item => item.id === ev.itemId)?.usage
+        const usage = latestUsage(local, ev.usage)
+        if (usage !== ev.usage) {
+          if (ev.type === 'usage') return
+          ev = { ...ev, usage }
+        }
       }
 
       if (ev.type === 'task_update' && ev.task) {

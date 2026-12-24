@@ -13,7 +13,7 @@ function card(images: GeneratedImageItem[], platform = 'win32', error?: string) 
   const { entries } = collectAlbum([item])
   return renderToStaticMarkup(
     <>
-      <GeneratedImageAlbum entries={entries} workspaceId="demo" locale="zh_CN" onOpenLightbox={vi.fn()} />
+      <GeneratedImageAlbum entries={entries} workspaceId="demo" locale="zh_CN" />
       <GeneratedImageCard entry={entries[0]} workspaceId="demo" imageEvents={{}} close={vi.fn()} onOpenLightbox={vi.fn()} />
     </>
   )

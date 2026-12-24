@@ -43,6 +43,8 @@ export interface TaskOperation {
   endedAt?: number
   requestId?: string
   requested?: number
+  /** Frozen at dispatch, including an explicitly unknown price. */
+  unitPriceUSD?: number | null
   assetId?: string
   inputs?: string[]
   estimatedUSD?: number
@@ -77,6 +79,8 @@ export interface AgentTask {
   plan?: TaskPlan
   operations: TaskOperation[]
   limits: BudgetLimits
+  /** Snapshots expose the last saved plan alongside limits still in effect for the current step. */
+  pendingLimits?: BudgetLimits
   images: number
   calls: number
   tokens: number
@@ -112,7 +116,8 @@ export function recoverTask(task: AgentTask, now: number): AgentTask {
     const delivered = op.requested && deliveredUnits(op.assets) >= op.requested
     return { ...op, state: delivered ? 'done' : op.state === 'queued' ? 'failed' : 'unknown', endedAt: now }
   })
-  return { ...task, operations, status: operations.some(op => op.state === 'waiting') ? 'waiting' : 'paused',
+  return { ...task, operations, limits: task.pendingLimits ?? task.limits, pendingLimits: undefined,
+    status: operations.some(op => op.state === 'waiting') ? 'waiting' : 'paused',
     updatedAt: now, reason: 'interrupted' }
 }
 

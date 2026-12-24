@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { Locale } from '@shared/types'
+import { taskCount } from '@shared/task-limits'
 import { useAppStore } from '../../store/useAppStore'
 import { ToggleSwitch } from '../ui/ToggleSwitch'
 import { MenuSelect } from '../ui/MenuSelect'
@@ -106,6 +107,32 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
                 onChange={(next) => {
                   const n = Math.round(next ?? initial)
                   if (n !== value) void updateSettings({ [key]: n })
+                }}
+              />
+            </div>
+          )
+        })}
+        {([
+          ['maxToolCallsPerTask', '每个任务的工具调用上限', 'Tool calls per task'],
+          ['maxImagesPerTask', '每个任务的生图张数上限', 'Images per task']
+        ] as const).map(([key, cn, en]) => {
+          const label = zh ? cn : en
+          const value = taskCount(settings.budgetLimits?.[key])
+          return (
+            <div key={key} className="flex items-center justify-between gap-3">
+              <span className="min-w-0 text-sm text-ag-secondary">{label}</span>
+              <NumberInput
+                ariaLabel={label}
+                size="sm"
+                className="w-[112px] shrink-0"
+                min={0}
+                value={value}
+                placeholder={zh ? '不限' : 'No limit'}
+                allowEmpty
+                commitOnBlur
+                onChange={next => {
+                  const limit = Math.round(next ?? 0)
+                  if (limit !== (value ?? 0)) void updateSettings({ budgetLimits: { [key]: limit } })
                 }}
               />
             </div>

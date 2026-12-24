@@ -33,7 +33,7 @@ interface DetailsProps {
 
 export function ContextDetails({ locale, reading, limit, defaultLimit, projecting }: DetailsProps) {
   const zh = locale === 'zh_CN'
-  const { tokens, breakdown, estimated, reduced } = reading
+  const { tokens, breakdown, estimated } = reading
   const format = (n: number) => n.toLocaleString(zh ? 'zh-CN' : 'en-US')
   const source = projecting ? zh ? '预计输入' : 'Projected input'
     : estimated ? zh ? '估算输入与输出' : 'Estimated input + output'
@@ -62,7 +62,7 @@ export function ContextDetails({ locale, reading, limit, defaultLimit, projectin
             {tokens > limit ? zh ? '超出' : 'Over by' : zh ? '剩余' : 'Free'} {format(Math.abs(limit - tokens))}
           </span>
           {defaultLimit && <span>{zh ? '默认窗口' : 'Default window'}</span>}
-          {reduced && <span className="text-ag-accent">{zh ? '已精简请求体' : 'Request trimmed'}</span>}
+          {reading.checkpointId && <span className="text-ag-accent">{zh ? '已压缩历史' : 'History compacted'}</span>}
         </div>
         {breakdown && (
           <table className="w-full border-t border-ag-border text-sm">
@@ -101,10 +101,11 @@ interface ContextMeterProps {
 
 export function ContextMeter({ workspace, session, subAgent, activeItemId }: ContextMeterProps) {
   const { locale, modelProfiles, compactionThresholdPercent } = useAppStore(s => s.settings)!
-  const { current, previous, projecting, running } = useContextUsage(workspace, session, subAgent, activeItemId)
   const anchor = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
-  const [showPrevious, setShowPrevious] = useState(false)
+  const [showNext, setShowNext] = useState<boolean>()
+  const { current, latest: measured, projected, projecting, running } =
+    useContextUsage(workspace, session, subAgent, activeItemId, open)
   const zh = locale === 'zh_CN'
   const limit = getModelContextLimit(current.model, modelProfiles)
   const occupancy = (current.tokens ?? 0) * 100 / limit
@@ -114,7 +115,8 @@ export function ContextMeter({ workspace, session, subAgent, activeItemId }: Con
   const value = contextLabel(current, limit)
   const next = zh ? '下次请求' : 'Next request'
   const latest = running ? zh ? '当前调用' : 'Current call' : zh ? '最近调用' : 'Last call'
-  const reading = previous && showPrevious ? previous : current
+  const reading = measured && projected ? ((showNext ?? projecting) ? projected : measured) : current
+  const preview = reading === projected
   return (
     <>
       <button
@@ -125,7 +127,7 @@ export function ContextMeter({ workspace, session, subAgent, activeItemId }: Con
         aria-label={`${label} · ${projecting ? next : latest} ${value}`}
         title={`${label} · ${projecting ? next : latest} ${current.tokens?.toLocaleString() ?? value} / ${limit.toLocaleString()}`}
         className="ag-toolbar-action tabular-nums"
-        onClick={() => { setShowPrevious(false); setOpen(!open) }}
+        onClick={() => { setShowNext(undefined); setOpen(!open) }}
       >
         <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden>
           <circle cx="10" cy="10" r="8" className="text-ag-muted opacity-30" />
@@ -139,13 +141,13 @@ export function ContextMeter({ workspace, session, subAgent, activeItemId }: Con
         <AnchoredPopover anchorRef={anchor} label={zh ? '上下文分析' : 'Context analysis'}
           align="end" width={356} maxHeight={440} onClose={() => setOpen(false)}
           className="space-y-3 overflow-y-auto p-4">
-          {previous ? (
+          {measured && projected ? (
             <div className="md-segmented w-full" role="group" aria-label={label}>
-              <button type="button" className="flex-1" aria-pressed={!showPrevious} onClick={() => setShowPrevious(false)}>
-                {next}
-              </button>
-              <button type="button" className="flex-1" aria-pressed={showPrevious} onClick={() => setShowPrevious(true)}>
+              <button type="button" className="flex-1" aria-pressed={!preview} onClick={() => setShowNext(false)}>
                 {latest}
+              </button>
+              <button type="button" className="flex-1" aria-pressed={preview} onClick={() => setShowNext(true)}>
+                {next}
               </button>
             </div>
           ) : <div className="font-medium">{projecting ? next : latest}</div>}
@@ -154,7 +156,7 @@ export function ContextMeter({ workspace, session, subAgent, activeItemId }: Con
             reading={reading}
             limit={getModelContextLimit(reading.model, modelProfiles)}
             defaultLimit={!modelProfiles?.[reading.model]?.contextLength && !lookupKnownTextModelContextLength(reading.model)}
-            projecting={projecting && reading === current}
+            projecting={preview}
           />
         </AnchoredPopover>
       )}

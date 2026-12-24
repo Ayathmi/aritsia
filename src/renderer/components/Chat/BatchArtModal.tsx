@@ -77,7 +77,6 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
   const [versionTag, setVersionTag] = useState('v1')
   const [archiveTemplate, setArchiveTemplate] = useState('{project}/{role}/{size}/{version}')
   const [running, setRunning] = useState(false)
-  const [preview, setPreview] = useState<string>()
   const [stopping, setStopping] = useState(false)
   const [archiveResultRoot, setArchiveResultRoot] = useState<string | null>(null)
   const activeRun = useRef<BatchRun | null>(null)
@@ -95,7 +94,6 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
   }
 
   useAndroidBackHandler(open, handleClose)
-  useAndroidBackHandler(open && !!preview, () => setPreview(undefined))
 
   if (!open) return null
 
@@ -246,12 +244,6 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
       className="max-w-[820px]"
       onClose={handleClose}
     >
-      {preview && (
-        <ChatDialog icon={Layers} className="max-w-[1200px]" title={locale === 'zh_CN' ? '查看图像' : 'View image'}
-          onClose={() => setPreview(undefined)}>
-          <img className="min-h-0 object-contain bg-checkerboard" src={window.aritsia.toFileUrl(preview)} alt="" />
-        </ChatDialog>
-      )}
       <div className="min-h-24 flex-1 overflow-y-auto px-4 sm:px-6 pb-4 space-y-4">
         <div className="space-y-1.5">
           <label htmlFor="batch-prompt-template" className="text-[13px] text-ag-secondary leading-relaxed block">
@@ -286,7 +278,7 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
         </div>
 
         {entries.length > 0 && (
-          <GeneratedImageAlbum entries={entries} workspaceId={workspaceId} locale={locale} onOpenLightbox={setPreview} />
+          <GeneratedImageAlbum entries={entries} workspaceId={workspaceId} locale={locale} />
         )}
         <div className="divide-y divide-ag-border max-h-[240px] overflow-y-auto">
           {items.map((it) => (

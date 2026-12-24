@@ -246,7 +246,10 @@ class NativeHttpClient {
                                 // The finish message is terminal; only wait briefly for optional usage and [DONE].
                                 body.source().timeout().deadline(2, TimeUnit.SECONDS)
                             }
-                            return chatFinished && chunk.optJSONObject("usage") != null
+                            // The finish frame can carry placeholder counts. Allow the final usage-only frame through.
+                            val usage = chunk.optJSONObject("usage")
+                            return chatFinished && choice == null && usage != null &&
+                                usage.optLong("prompt_tokens") > 0 && usage.optLong("completion_tokens") > 0
                         }
                         return false
                     }

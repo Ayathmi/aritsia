@@ -9,6 +9,16 @@ export interface AlbumEntry {
   group?: number
 }
 
+export function albumSwipeStep(dx: number, dy: number) {
+  if (Math.abs(dx) < 48 || Math.abs(dx) <= Math.abs(dy) * 1.5) return 0
+  return dx < 0 ? 1 : -1
+}
+
+export function albumKeyStep(event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return 0
+  return event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
+}
+
 export interface AlbumDestination {
   attachToMain?: () => void
   generateInMain?: () => void

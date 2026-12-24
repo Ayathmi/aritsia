@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { FolderPlus, Trash2, X, ChevronDown, ChevronRight, Sliders } from 'lucide-react'
 import type { ControlMode } from '@shared/types'
+import { taskCount } from '@shared/task-limits'
 import { controlModeOptions } from '../ui/controlModeOptions'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
@@ -20,6 +21,7 @@ export const WorkspaceModal: React.FC = () => {
   const deleteWorkspace = useAppStore((s) => s.deleteWorkspace)
   const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
   const storageRoot = useAppStore((s) => s.settings?.storageRoot ?? '')
+  const imageLimit = useAppStore((s) => taskCount(s.settings?.budgetLimits?.maxImagesPerTask))
   const isAndroid = window.aritsia.platform === 'android'
 
   const [folders, setFolders] = useState<string[]>([])
@@ -131,15 +133,22 @@ export const WorkspaceModal: React.FC = () => {
       }
     }
     const finalName = name.trim() || folderBaseName(effectivePrimary)
+    const budgetLimits = { ...editing?.budgetLimits }
+    if (maxImagesPerTask.trim()) {
+      const images = taskCount(Number(maxImagesPerTask))
+      if (!images) {
+        setError(locale === 'zh_CN' ? '生图张数上限须为正整数，留空则沿用全局设置。' : 'Enter a positive image limit or leave it empty to inherit the global setting.')
+        return
+      }
+      budgetLimits.maxImagesPerTask = images
+    } else delete budgetLimits.maxImagesPerTask
     const presetPatch = {
       systemPrompt: systemPrompt.trim() || undefined,
       artStyleGuide: artStyleGuide.trim() || undefined,
       glossary: glossary.trim() || undefined,
       defaultControlMode: (defaultControlMode || undefined) as ControlMode | undefined,
       defaultImageSize: defaultImageSize.trim() || undefined,
-      budgetLimits: maxImagesPerTask.trim()
-        ? { maxImagesPerTask: Math.max(1, Number(maxImagesPerTask) || 4) }
-        : undefined
+      budgetLimits: Object.keys(budgetLimits).length ? budgetLimits : undefined
     }
     if (editing) {
       await updateWorkspace(editing.id, {
@@ -377,15 +386,14 @@ export const WorkspaceModal: React.FC = () => {
                   </div>
                   <div>
                     <label className="block text-[13px] text-ag-secondary mb-1.5">
-                      {locale === 'zh_CN' ? '单次生图上限' : 'Max Imgs/Turn'}
+                      {locale === 'zh_CN' ? '每个任务的生图张数上限' : 'Images per task'}
                     </label>
                     <input
                       type="number"
                       min={1}
-                      max={20}
                       value={maxImagesPerTask}
                       onChange={(e) => setMaxImagesPerTask(e.target.value)}
-                      placeholder="4"
+                      placeholder={imageLimit ? String(imageLimit) : locale === 'zh_CN' ? '不限' : 'No limit'}
                       className="md-field w-full"
                     />
                   </div>

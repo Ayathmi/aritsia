@@ -1,5 +1,6 @@
 import { reviewIntent } from '../../core/assisted-review'
 import { outputFolder } from '@shared/agent-task'
+import { taskLimits } from '@shared/task-limits'
 import path from 'node:path'
 import { TaskRun, replayContext, taskEndpointScope } from '../../core/task-run'
 import { workspaceInstructions } from '@shared/agent-instructions'
@@ -89,11 +90,12 @@ export function registerTextHandlers(services: TextServices): void {
       })
 
       let task: TaskRun | undefined
+      const limits = taskLimits(settings.budgetLimits, ws?.budgetLimits)
       try {
         if (controlMode !== 'read_only' && controlMode !== 'fill_prompt') {
           const folder = outputFolder((payload.taskPlan ?? payload.taskRun?.task.plan)?.outputFolder)
           if (folder) generatedDir = path.join(generatedDir, folder)
-          task = new TaskRun(payload, settings, ws?.budgetLimits || settings.budgetLimits, controller.signal, emit,
+          task = new TaskRun(payload, settings, limits, controller.signal, emit,
             ws?.primaryFolder, await taskEndpointScope(payload, settings))
         }
         const effectiveHistory = await compactTextHistory(
@@ -155,7 +157,7 @@ export function registerTextHandlers(services: TextServices): void {
             reasoningEffort: payload.reasoningEffort,
             controlMode,
             allowSubAgents: true,
-            maxToolCalls: (ws?.budgetLimits || settings.budgetLimits)?.maxToolCallsPerTask,
+            maxToolCalls: limits.maxToolCallsPerTask,
             systemPromptOverride: workspaceInstructions(ws),
             activeGoal: payload.activeGoal ?? null,
             mcpTools,

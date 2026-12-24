@@ -5,6 +5,7 @@ import type { GeneratedImageContext } from '../generated-image-tools'
 import { confirmOperation } from '../review-gate'
 import { taskFor, hasLateDecision } from '../task-run'
 import { evaluateToolAuthorization } from '@shared/capability-policy'
+import { taskLimits } from '@shared/task-limits'
 import { isOfficeAgentTool } from '@shared/agent-tools'
 import type { ToolAudit } from '../tool-audit'
 import type { Tasks } from './tasks'
@@ -38,7 +39,7 @@ export async function authorizeTool(
     ),
     dryRunHighRiskTools: ctx.settings.dryRunHighRiskTools,
     twoPhaseWorkspaceWrites: ctx.settings.twoPhaseWorkspaceWrites,
-    budgetLimits: taskFor(ctx.signal) ? { maxToolCallsPerTask: 0, maxImagesPerTask: 0 } : ws?.budgetLimits || ctx.settings.budgetLimits,
+    budgetLimits: taskFor(ctx.signal) ? undefined : taskLimits(ctx.settings.budgetLimits, ws?.budgetLimits),
     toolCallsThisTurn: ctx.protectedToolCallsThisTurn || 0,
     generatedImagesThisTurn: ctx.generatedCountThisTurn
   })

@@ -1,10 +1,11 @@
+import { saveTaskPlan } from '../task-control'
 import { taskFor } from '../task-run'
 import type { AritsiaBridge } from '@shared/bridge-types'
 import type { ImageGenEvent, TextStreamEvent } from '@shared/types'
 import { invokeNative } from '../native-protocol'
 import { noticeText, type NotifyTask, type TurnNotices } from '../task-notices'
 
-type TaskApi = Pick<AritsiaBridge['openai'], 'abort' | 'pauseTask' | 'onTextEvent' | 'onImageEvent'>
+type TaskApi = Pick<AritsiaBridge['openai'], 'abort' | 'pauseTask' | 'saveTaskPlan' | 'onTextEvent' | 'onImageEvent'>
 
 export function createTasks(notificationsEnabled: () => boolean) {
   const activeAbortControllers = new Map<string, AbortController>()
@@ -92,6 +93,8 @@ export function createTasks(notificationsEnabled: () => boolean) {
       const ctrl = activeAbortControllers.get(requestId)
       return !!ctrl && !!taskFor(ctrl.signal)?.pause()
     },
+    saveTaskPlan: async (requestId, taskId, plan) =>
+      saveTaskPlan(activeAbortControllers.get(requestId)?.signal, taskId, plan),
     abort: async (requestId: string) => {
       const ctrl = activeAbortControllers.get(requestId)
       if (ctrl) {

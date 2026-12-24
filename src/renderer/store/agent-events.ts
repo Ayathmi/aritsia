@@ -1,5 +1,6 @@
 import type { TextStreamEvent } from '@shared/types'
 import type { SetAppState } from './app-state'
+import { latestUsage } from './conversation-items'
 
 // Host trace and subagent lifecycle notifications may precede a renderer-owned text task.
 export function applyAgentNotification(set: SetAppState, ev: TextStreamEvent) {
@@ -25,15 +26,23 @@ export function applyAgentNotification(set: SetAppState, ev: TextStreamEvent) {
         const nextSubs = exists
           ? subs.map((x) => {
               if (x.id !== incoming.id) return x
-              // Preserve live streamed blocks on running item if incoming doesn't carry newer blocks
+              // Lifecycle snapshots can be captured before a usage event reaches the renderer.
+              const localItems = new Map(x.items.map(item => [item.id, item]))
               const mergedItems = incoming.items.map((incItem) => {
-                const localItem = x.items.find((li) => li.id === incItem.id)
-                if (localItem?.blocks && localItem.blocks.length > 0 && !incItem.blocks) {
-                  return { ...incItem, blocks: localItem.blocks, toolCalls: localItem.toolCalls || incItem.toolCalls }
+                const localItem = localItems.get(incItem.id)
+                if (!localItem) return incItem
+                const usage = latestUsage(localItem.usage, incItem.usage)
+                if (localItem.blocks?.length && !incItem.blocks?.length) {
+                  return { ...incItem, usage, blocks: localItem.blocks, toolCalls: localItem.toolCalls || incItem.toolCalls }
                 }
-                return incItem
+                return usage === incItem.usage ? incItem : { ...incItem, usage }
               })
-              return { ...incoming, items: mergedItems }
+              let contextUsedTokens = incoming.contextUsedTokens
+              for (let i = mergedItems.length - 1; i >= 0; i--) {
+                const tokens = mergedItems[i].usage?.contextTokens
+                if (tokens) { contextUsedTokens = tokens; break }
+              }
+              return { ...incoming, contextUsedTokens, items: mergedItems }
             })
           : [...subs, incoming]
         return { ...s, subAgents: nextSubs }

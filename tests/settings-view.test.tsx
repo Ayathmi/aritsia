@@ -33,13 +33,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it.each(['zh_CN', 'en_US'] as const)('uses three compact steppers and keeps the review controls in %s', locale => {
+it.each(['zh_CN', 'en_US'] as const)('uses compact steppers with two optional task ceilings and keeps the review controls in %s', locale => {
   vi.stubGlobal('window', { aritsia: { platform: 'android' } })
   state.settings.locale = locale
   const html = renderToStaticMarkup(<GeneralAgentSettings locale={locale} enableOfficeTools />)
   const tasks = html.split('</section>')[0]
-  expect(tasks.match(/ag-number md-compact/g)).toHaveLength(3)
-  expect(tasks.match(/type="number"/g)).toHaveLength(3)
+  expect(tasks.match(/ag-number md-compact/g)).toHaveLength(5)
+  expect(tasks.match(/type="number"/g)).toHaveLength(5)
+  expect(tasks.match(/placeholder="(不限|No limit)"/g)).toHaveLength(2)
   expect(html).toContain(locale === 'zh_CN' ? '独立模型审批' : 'Independent model review')
   expect(html).toContain(locale === 'zh_CN' ? '跟随当前文本模型' : 'Use current text model')
   expect(html).not.toMatch(/将任务目标、参数和脚本单独发送|send the task goal, arguments and scripts/)

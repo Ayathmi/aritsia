@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ContextBreakdown, Session, SubAgentSession, TimelineItem, Workspace } from '@shared/types'
 import { analyzeNextContext } from '../../../core/context-tokens'
+import { latestCheckpointIndex } from '../../../core/pure-engine'
 import { contextTotal } from '../../../core/token-usage'
 import { useAppStore } from '../../store/useAppStore'
 
 export interface ContextReading {
   model: string
+  providerId?: string
+  checkpointId?: string
   tokens?: number
   breakdown?: ContextBreakdown
   estimated: boolean
-  reduced?: boolean
   unavailable?: boolean
 }
 
@@ -23,42 +25,53 @@ export function invocationUsage(
     // A host-created subagent streams without a renderer-owned task id.
     if (running && (activeItemId ? item.id !== activeItemId : !item.isStreaming)) continue
     const usage = item.usage
-    if (usage?.contextTokens == null) return undefined
+    if (!usage?.contextTokens) {
+      // A failed or cancelled attempt without a response has no new measurement.
+      if (!running && !usage?.totalTokens) continue
+      return undefined
+    }
     return {
-      model: item.model || model,
+      model: usage.contextModel || item.model || model,
+      providerId: usage.contextProviderId,
+      checkpointId: usage.contextCheckpointId,
       tokens: usage.contextTokens,
       breakdown: usage.contextBreakdown,
-      estimated: usage.contextEstimated ?? usage.estimated ?? true,
-      reduced: usage.contextReduced
+      estimated: usage.contextEstimated ?? usage.estimated ?? true
     }
   }
 }
 
 export function useContextUsage(
-  workspace: Workspace, session: Session, subAgent: SubAgentSession | null, activeItemId?: string
+  workspace: Workspace, session: Session, subAgent: SubAgentSession | null, activeItemId?: string, open = false
 ) {
   const settings = useAppStore(s => s.settings)!
   const owner = subAgent ?? session
   const running = Boolean(activeItemId) || subAgent?.status === 'running'
-  const projecting = !running && subAgent?.mode !== 'instant'
-  const prompt = useAppStore(s => projecting && s.composerMode === 'text' ? s.composerPrompt.trim() : '')
-  const attachments = useAppStore(s => projecting && s.composerMode === 'text' ? s.composerAttachments : undefined)
   const model = subAgent?.selectedTextModel || session.selectedTextModel || settings.defaultTextModel
   const providerId = subAgent?.selectedTextProviderId || session.selectedTextProviderId || settings.defaultTextProviderId
   const reasoningEffort = subAgent?.selectedReasoningEffort ?? session.selectedReasoningEffort ?? settings.reasoningEffort
   const mode = session.controlMode || settings.controlMode || 'read_only'
   const goal = !subAgent && (mode === 'accelerate' || mode === 'unrestricted') ? session.iterationGoal : null
   const latest = invocationUsage(owner.items, model, running, activeItemId)
+  const canProject = !running && subAgent?.mode !== 'instant'
+  const checkpointId = canProject ? owner.items[latestCheckpointIndex(owner.items)]?.id : undefined
+  // A draft is a different request. Keep the measured window in the toolbar until
+  // the user changes the route or compacts the active history.
+  const projecting = canProject && (!latest || latest.model !== model ||
+    (latest.providerId != null && latest.providerId !== providerId) || latest.checkpointId !== checkpointId)
+  const previewNeeded = canProject && (projecting || open)
+  const prompt = useAppStore(s => previewNeeded && s.composerMode === 'text' ? s.composerPrompt.trim() : '')
+  const attachments = useAppStore(s => previewNeeded && s.composerMode === 'text' ? s.composerAttachments : undefined)
 
   // Identity includes the exact timeline, draft and route. Never show a late estimate for a different input.
   const request = useMemo(() => {
-    if (!projecting) return
+    if (!previewNeeded) return
     const draft: TimelineItem = {
       role: 'user', mode: 'text', id: 'draft', createdAt: 0, content: prompt, attachments
     }
     const items = prompt || attachments?.length ? [...owner.items, draft] : owner.items
     return { key: Symbol(), items, workspace, settings, model, providerId, reasoningEffort, mode, goal }
-  }, [projecting, owner.items, workspace, settings, model, providerId, reasoningEffort, mode, goal, prompt, attachments])
+  }, [previewNeeded, owner.items, workspace, settings, model, providerId, reasoningEffort, mode, goal, prompt, attachments])
   const [preview, setPreview] = useState<{ key: symbol; reading: ContextReading }>()
 
   useEffect(() => {
@@ -87,9 +100,10 @@ export function useContextUsage(
     return () => { cancelled = true; clearTimeout(timer) }
   }, [request])
 
-  const projected = request && preview?.key === request.key ? preview.reading : undefined
+  const projected = canProject ? (request && preview?.key === request.key ? preview.reading :
+    { model, estimated: true }) : undefined
   const current: ContextReading = (projecting ? projected : latest) ?? {
     model, estimated: projecting, unavailable: !projecting && !running
   }
-  return { current, previous: projecting ? latest : undefined, projecting, running }
+  return { current, latest, projected, projecting, running }
 }

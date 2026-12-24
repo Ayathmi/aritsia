@@ -1,5 +1,15 @@
-import type { Session, TimelineItem } from '@shared/types'
+import type { Session, TimelineItem, TokenUsageInfo } from '@shared/types'
 import type { GetAppState, SetAppState } from './app-state'
+
+// Compare only observations of the same reply and provider. A newer call can use
+// fewer tokens, so ordering by the size of the context would hide real compaction.
+export function latestUsage(local?: TokenUsageInfo, incoming?: TokenUsageInfo) {
+  if (!incoming) return local
+  if (local?.contextSequence && incoming.contextSequence &&
+      local.contextModel === incoming.contextModel && local.contextProviderId === incoming.contextProviderId &&
+      incoming.contextSequence < local.contextSequence) return local
+  return incoming
+}
 
 export function updateItemsForAgent(
   session: Session,

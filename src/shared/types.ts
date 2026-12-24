@@ -569,6 +569,8 @@ export interface AppSettings {
   psdBackupRetention?: number
   maxCacheMb?: number
   maxConcurrentTasks?: number
+  /** Distinguishes intentionally saved limits from the legacy desktop defaults. */
+  budgetLimitsVersion?: 1
   budgetLimits?: BudgetLimits
   compactionStrategy?: CompactionStrategy
   taskRouting?: TaskRoutingConfig
@@ -831,6 +833,12 @@ export interface ContextBreakdown {
 export interface TokenUsageInfo {
   /** Latest model invocation. Totals below include all tool continuations. */
   contextTokens?: number
+  /** Identify the actual route and active history, including model failover and manual compaction. */
+  contextModel?: string
+  contextProviderId?: string
+  contextCheckpointId?: string
+  /** Ordered within one assistant reply. Token totals can legitimately fall after a history trim. */
+  contextSequence?: number
   /** Estimated shares of the most recent invocation, normalized to contextTokens. */
   contextBreakdown?: ContextBreakdown
   contextReduced?: boolean

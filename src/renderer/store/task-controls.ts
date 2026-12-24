@@ -1,4 +1,5 @@
 import { replaceTask, type AgentTask, type TaskDecision } from '@shared/agent-task'
+import { planLimits, taskLimits, validTaskQuotas } from '@shared/task-limits'
 import type { Session, TimelineItem } from '@shared/types'
 import type { GetAppState, SetAppState, TextRequestSlice } from './app-state'
 
@@ -37,12 +38,43 @@ export function createTaskControls(set: SetAppState, get: GetAppState):
         set(prev => ({ queuedDecisions: prev.queuedDecisions.filter(id => id !== item.decision.askId) }))
         if (!task || task.status !== 'waiting' ||
           !task.operations.some(op => op.pending?.ask.askId === item.decision.askId)) continue
-        void get().resumeTask(item.task, undefined, item.decision)
+        void get().resumeTask(item.task, item.decision)
         break
       }
       if (!queue?.length) waiting.delete(agentId)
     },
-    resumeTask: async (id, changes, decision, acknowledgeUnknown) => {
+    saveTaskPlan: async (id, plan) => {
+      const { session, task } = find(id)
+      const st = get()
+      const zh = st.settings?.locale === 'zh_CN'
+      const failed = () => {
+        st.showToast(zh ? '任务配置保存失败，请重试' : 'Could not save task settings. Try again.')
+        return false
+      }
+      if (!task || !session || ['completed', 'stopped'].includes(task.status) || !validTaskQuotas(plan)) return failed()
+      if (task.status === 'running') {
+        // The root request publishes the saved plan and subsequent progress in order.
+        const active = busy(task)
+        if (!active) return failed()
+        try {
+          return await window.aritsia.openai.saveTaskPlan(active.requestId, task.id, plan) || failed()
+        } catch { return failed() }
+      }
+      const workspace = st.workspaces.find(w => w.id === task.workspaceId)
+      const base = taskLimits(st.settings?.budgetLimits, workspace?.budgetLimits)
+      const saved = { ...task, plan, limits: planLimits(base, plan), pendingLimits: undefined, updatedAt: Date.now() }
+      const next = replaceTask(session, saved)
+      update(next)
+      try {
+        await window.aritsia.session.save(next)
+        return true
+      } catch {
+        const current = find(id)
+        if (current.session && current.task === saved) update(replaceTask(current.session, task))
+        return failed()
+      }
+    },
+    resumeTask: async (id, decision, acknowledgeUnknown) => {
       const { session, task } = find(id)
       if (!task || !session || task.status === 'stopped' || task.status === 'completed') return
       const st = get()
@@ -61,7 +93,7 @@ export function createTaskControls(set: SetAppState, get: GetAppState):
         return
       }
       if (decision) update(closeQuestion(session, decision.askId, decision))
-      await get().sendTextMessage('', [], { resume: { task, decision, acknowledgeUnknown }, taskPlan: changes })
+      await get().sendTextMessage('', [], { resume: { task, decision, acknowledgeUnknown }, taskPlan: task.plan })
     },
     stopTask: async id => {
       const { task, session } = find(id)

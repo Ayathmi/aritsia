@@ -1,11 +1,13 @@
+import { useState } from 'react'
 import {
   ArrowUpRight, ChevronRight, CircleAlert, CircleCheck, CircleHelp, CirclePause, CircleStop,
   Clock3, Cpu, Folder, Image as ImageIcon, LoaderCircle, Pause, Play, ShieldQuestion, Square
 } from 'lucide-react'
-import type { AgentTask, TaskOperation } from '@shared/agent-task'
+import type { AgentTask, TaskOperation, TaskPlan } from '@shared/agent-task'
 import { taskReason } from '@shared/task-reasons'
 import { useAppStore } from '../../store/useAppStore'
 import { AskQuestionCard } from '../Chat/MessageItem'
+import { TaskPlanForm } from './TaskPlanForm'
 
 const statuses = {
   running: { zh: '执行中', en: 'Running', icon: LoaderCircle, color: 'text-ag-accent' },
@@ -39,15 +41,18 @@ export function TaskStatus({ status, zh, selected }: {
 }
 
 function TaskProgress({ task, zh }: { task: AgentTask; zh: boolean }) {
-  const target = task.plan?.targetImages
+  const { maxToolCallsPerTask, maxTokensPerTask, maxCostPerSession, maxImagesPerTask } = task.limits
+  const target = task.pendingLimits ? maxImagesPerTask : task.plan?.targetImages
+  const count = (used: number, limit?: number) =>
+    limit ? used.toLocaleString() + ' / ' + limit.toLocaleString() : used.toLocaleString()
   const cost = task.unpriced && !task.estimatedUSD
     ? zh ? '价格未知' : 'Unpriced'
     : '$' + task.estimatedUSD.toFixed(4) + (task.unpriced ? '+' : '')
   const metrics = [
-    [zh ? '图像' : 'Images', target ? `${task.images} / ${target}` : task.images],
-    [zh ? '工具调用' : 'Tool calls', task.calls],
-    ['Tokens', task.tokens.toLocaleString()],
-    [zh ? '估算费用' : 'Estimated cost', cost]
+    [zh ? '图像' : 'Images', count(task.images, target ?? maxImagesPerTask)],
+    [zh ? '工具调用' : 'Tool calls', count(task.calls, maxToolCallsPerTask)],
+    ['Tokens', count(task.tokens, maxTokensPerTask)],
+    [zh ? '估算费用' : 'Estimated cost', maxCostPerSession ? cost + ' / $' + maxCostPerSession : cost]
   ]
   return (
     <section className="space-y-4 border-y border-ag-border py-5">
@@ -105,10 +110,25 @@ function TaskActivity({ operations, zh }: { operations: TaskOperation[]; zh: boo
   )
 }
 
-export function TaskDetail({ task, zh, onReview }: { task: AgentTask; zh: boolean; onReview: () => void }) {
+export function TaskDetail({ task, zh }: { task: AgentTask; zh: boolean }) {
   const workspace = useAppStore(s => s.workspaces.find(w => w.id === task.workspaceId))
   const requestId = useAppStore(s => s.activeTextTasks[task.agentId]?.requestId)
   const stopTask = useAppStore(s => s.stopTask)
+  const resumeTask = useAppStore(s => s.resumeTask)
+  const saveTaskPlan = useAppStore(s => s.saveTaskPlan)
+  const [saving, setSaving] = useState(false)
+  const [acknowledgeUnknown, setAcknowledgeUnknown] = useState<string[]>([])
+  const canResume = !isHistory(task) && task.status !== 'running' && !requestId
+  const uncertain = canResume ? task.operations.filter(op => op.state === 'unknown') : []
+  const save = async (plan: TaskPlan) => {
+    setSaving(true)
+    try { return await saveTaskPlan(task.id, plan) }
+    finally { setSaving(false) }
+  }
+  const resume = () => {
+    void resumeTask(task.id, undefined, acknowledgeUnknown)
+    setAcknowledgeUnknown([])
+  }
   const open = () => {
     const st = useAppStore.getState()
     st.selectSession(task.sessionId)
@@ -139,6 +159,17 @@ export function TaskDetail({ task, zh, onReview }: { task: AgentTask; zh: boolea
           {task.operations.map(op => op.pending && (
             <AskQuestionCard key={op.pending.ask.askId} ask={op.pending.ask} locale={locale} />
           ))}
+          {!isHistory(task) && <TaskPlanForm task={task} zh={zh} saving={saving} save={save} />}
+          {uncertain.length > 0 && <section className="space-y-2 border-t border-ag-border pt-3">
+            <p>{zh ? '以下操作的执行或扣费状态未知。请先核对工作区和供应商用量。' : 'Check files and charges for these unconfirmed operations first.'}</p>
+            {uncertain.map(op => <label key={op.id} className="flex items-start gap-2 text-xs">
+              <input type="checkbox" checked={acknowledgeUnknown.includes(op.id)}
+                onChange={() => setAcknowledgeUnknown(prev => prev.includes(op.id) ? prev.filter(id => id !== op.id) : [...prev, op.id])} />
+              <span>{op.label} · {op.requestId}<br/>
+                {zh ? '确认缺失部分未执行，允许补做' : 'Missing outputs verified unexecuted. Allow retry of missing work.'}
+              </span>
+            </label>)}
+          </section>}
           <TaskActivity operations={task.operations} zh={zh} />
         </div>
       </div>
@@ -159,9 +190,9 @@ export function TaskDetail({ task, zh, onReview }: { task: AgentTask; zh: boolea
             <button type="button" className="md-button" onClick={() => void stopTask(task.id)}>
               <Square size={15} aria-hidden className="max-[419px]:hidden" />{zh ? '停止' : 'Stop'}
             </button>
-            {!requestId && (
-              <button type="button" className="md-button md-filled" onClick={onReview}>
-                <Play size={16} aria-hidden />{zh ? '调整额度并续作' : 'Review and resume'}
+            {canResume && (
+              <button type="button" className="md-button md-filled" disabled={saving} onClick={resume}>
+                <Play size={16} aria-hidden />{zh ? '继续' : 'Continue'}
               </button>
             )}
           </>}

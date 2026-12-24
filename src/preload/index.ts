@@ -217,6 +217,7 @@ export const aritsiaApi: AritsiaBridge = {
     generateImage: (payload) => ipcRenderer.invoke('openai:generateImage', payload),
 
     pauseTask: (requestId) => ipcRenderer.invoke('openai:pauseTask', requestId),
+    saveTaskPlan: (requestId, taskId, plan) => ipcRenderer.invoke('openai:saveTaskPlan', requestId, taskId, plan),
     abort: (requestId: string): Promise<boolean> => ipcRenderer.invoke('openai:abort', requestId),
 
     onTextEvent: (cb: (ev: TextStreamEvent) => void): (() => void) => {

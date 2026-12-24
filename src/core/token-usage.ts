@@ -124,6 +124,53 @@ export interface RoundUsage {
   reasoning?: number
 }
 
+function tokenCount(value: unknown) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return
+  const count = Number(value)
+  return Number.isSafeInteger(count) && count >= 0 ? count : undefined
+}
+
+// A relay may send incremental, duplicate, empty or out-of-order usage frames.
+// These counters are cumulative within one HTTP response only.
+export class InvocationCounters {
+  private prompt = 0
+  private toolPrompt = 0
+  private cached = 0
+  private completion = 0
+  private total = 0
+  private reasoning?: number
+
+  read(data: Data, gemini = false): RoundUsage {
+    const details = (data.output_tokens_details ?? data.completion_tokens_details) as Data | undefined
+    const prompt = tokenCount(gemini ? data.promptTokenCount : data.input_tokens ?? data.prompt_tokens)
+    const completion = tokenCount(gemini ? data.candidatesTokenCount : data.output_tokens ?? data.completion_tokens)
+    const reasoning = tokenCount(gemini ? data.thoughtsTokenCount : details?.reasoning_tokens ?? data.reasoning_tokens)
+    const total = tokenCount(gemini ? data.totalTokenCount : data.total_tokens)
+    this.prompt = Math.max(this.prompt, prompt ?? 0)
+    if (gemini) {
+      this.toolPrompt = Math.max(this.toolPrompt, tokenCount(data.toolUsePromptTokenCount) ?? 0)
+    } else {
+      const inputDetails = (data.input_tokens_details ?? data.prompt_tokens_details) as Data | undefined
+      const hit = tokenCount(data.prompt_cache_hit_tokens)
+      const miss = tokenCount(data.prompt_cache_miss_tokens)
+      if (hit != null && miss != null) this.prompt = Math.max(this.prompt, hit + miss)
+      this.cached = Math.max(this.cached, hit ?? 0, tokenCount(inputDetails?.cached_tokens) ?? 0)
+    }
+    this.completion = Math.max(this.completion, completion ?? 0)
+    this.total = Math.max(this.total, total ?? 0)
+    if (reasoning != null) this.reasoning = Math.max(this.reasoning ?? 0, reasoning)
+
+    // Gemini counts thoughts separately. Only derive missing fields from a consistent total.
+    let input = this.prompt + this.toolPrompt
+    let output = this.completion + (gemini && this.completion ? this.reasoning ?? 0 : 0)
+    // Only add cached tokens if the provider's total confirms that prompt excludes them.
+    if (output && this.total === input + output + this.cached) input += this.cached
+    if (!input && output && this.total > output) input = this.total - output
+    if (input && (gemini || !output) && this.total > input) output = Math.max(output, this.total - input)
+    return { input: input || undefined, output: output || undefined, reasoning: this.reasoning }
+  }
+}
+
 /** Repeated stream frames carry cumulative counters. Add the resolved figures only once per round. */
 export function computeStepUsageMetrics(
   previous: TokenUsageInfo | undefined,

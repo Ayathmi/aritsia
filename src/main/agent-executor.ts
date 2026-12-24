@@ -54,6 +54,7 @@ import {
 import { runImageGenerationWithRetry, runTextStreamWithRetry } from './openai-service'
 import { compactTextHistory } from './ipc/auto-compaction'
 import { insertCompactionCheckpoint } from '@shared/timelineQueue'
+import { taskLimits } from '@shared/task-limits'
 
 /**
  * Strictly validates that a candidate file path resides within one of the allowed workspace/session roots.
@@ -385,7 +386,7 @@ async function dispatchAgentTool(
     ),
     dryRunHighRiskTools: ctx.settings.dryRunHighRiskTools,
     twoPhaseWorkspaceWrites: ctx.settings.twoPhaseWorkspaceWrites,
-    budgetLimits: taskFor(ctx.signal) ? { maxToolCallsPerTask: 0, maxImagesPerTask: 0 } : wsForPolicy?.budgetLimits || ctx.settings.budgetLimits,
+    budgetLimits: taskFor(ctx.signal) ? undefined : taskLimits(ctx.settings.budgetLimits, wsForPolicy?.budgetLimits),
     toolCallsThisTurn: ctx.toolCallsThisTurn || 0,
     generatedImagesThisTurn: ctx.generatedCountThisTurn
   })
@@ -438,8 +439,8 @@ async function dispatchAgentTool(
         if (ws?.primaryFolder !== imageContext.workspaceRoot) throw new Error('Workspace changed. Request fresh approval.')
         const server = isExternalMcp ? ctx.mcpManager?.resolveToolMeta(toolName) : null
         if (isExternalMcp && !server) throw new Error('MCP provider changed. Request fresh approval.')
-        documentCheck = adobeWrite && (taskFor(ctx.signal) || ctx.settings.enableAssistedReview)
-          ? await adobeReviewState(toolName, args) : ''
+        // Bind an actual approval to the local document, independently of the model review setting.
+        documentCheck = adobeWrite ? await adobeReviewState(toolName, args) : ''
         let placedFile: { path: string; size: number; mtimeMs: number } | undefined
         if (toolName === 'adobe_place_image' && typeof args.image_path === 'string') {
           const source = path.resolve(ws?.primaryFolder || '', args.image_path.trim())

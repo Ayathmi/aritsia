@@ -10,6 +10,7 @@ import type {
   WorkspaceFileEntry
 } from '@shared/types'
 import { isSupportedArtFile } from '@shared/models'
+import { desktopBudgetFromDisk } from '@shared/task-limits'
 import { sanitizeFsName } from '../core/path-utils'
 import { normalizeProvidersOnSettings } from '../core/pure-engine'
 import { recoverInterruptedSession } from '@shared/session-recovery'
@@ -80,10 +81,7 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
     psdBackupRetention: 5,
     maxCacheMb: 1024,
     maxConcurrentTasks: 3,
-    budgetLimits: {
-      maxToolCallsPerTask: 30,
-      maxImagesPerTask: 10
-    },
+    budgetLimitsVersion: 1,
     compactionStrategy: {
       keepRecentTurns: 6,
       preserveImages: true,
@@ -290,10 +288,7 @@ export class StorageManager {
           ...defaults.compactionStrategy!,
           ...(parsed.compactionStrategy || {})
         },
-        budgetLimits: {
-          ...(defaults.budgetLimits || {}),
-          ...(parsed.budgetLimits || {})
-        },
+        budgetLimits: desktopBudgetFromDisk(parsed),
         modelProfiles: { ...(parsed.modelProfiles || {}) },
         providers: Array.isArray(parsed.providers) ? parsed.providers : [],
         mcpServers: Array.isArray(parsed.mcpServers) ? parsed.mcpServers : [],
@@ -331,6 +326,7 @@ export class StorageManager {
     const next: AppSettings = {
       ...this.settings,
       ...patch,
+      budgetLimits: patch.budgetLimits ? { ...this.settings.budgetLimits, ...patch.budgetLimits } : this.settings.budgetLimits,
       textApi: { ...this.settings.textApi, ...(patch.textApi || {}) },
       imageApi: { ...this.settings.imageApi, ...(patch.imageApi || {}) },
       stabilizer: { ...this.settings.stabilizer, ...(patch.stabilizer || {}) },

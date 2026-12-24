@@ -141,14 +141,15 @@ export function buildOfficeAttachmentContextText(attachments?: AttachmentItem[])
 }
 
 // --- Context Compaction Helpers ---
-export function getActiveContextSlice(items: TimelineItem[]): TimelineItem[] {
-  let lastCompactionIdx = -1
+export function latestCheckpointIndex(items: TimelineItem[]) {
   for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i].compactionSummary) {
-      lastCompactionIdx = i
-      break
-    }
+    if (items[i].compactionSummary) return i
   }
+  return -1
+}
+
+export function getActiveContextSlice(items: TimelineItem[]): TimelineItem[] {
+  const lastCompactionIdx = latestCheckpointIndex(items)
   return lastCompactionIdx >= 0 ? items.slice(lastCompactionIdx) : items
 }
 
@@ -295,6 +296,7 @@ export function createDefaultSettings(storageRoot: string): AppSettings {
     minimizeToTray: false,
     enableSystemNotifications: true,
     expandMessageDetails: false,
+    budgetLimitsVersion: 1,
     mcpServers: [],
     cachedTextModels: [],
     cachedImageModels: [],

@@ -2,6 +2,14 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.26
+
+- Edit and save quotas in Task Center. Running tasks apply the latest save after the current step. Continue resumes a paused task with its saved settings.
+- Remove implicit tool and image count limits. Set optional limits per task, workspace or application.
+- Keep the latest measured context usage separate from draft estimates and ignore stale updates. Remove the request trimming notice from context details.
+- Skip independent model review in Unrestricted mode.
+- Swipe between album images on Android or use the left and right arrow keys on desktop.
+
 ## v1.0.25
 
 - Compare the projected input for the next request with the latest model call. See estimated token counts for conversation, tools and other context.

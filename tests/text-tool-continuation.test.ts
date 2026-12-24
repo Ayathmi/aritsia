@@ -120,6 +120,43 @@ const combinations = hosts.flatMap((host) => protocols.map((protocol) => ({ host
 
 afterEach(() => vi.unstubAllGlobals())
 
+it.each(hosts)('waits for valid chat usage after a zero-filled finish frame on %s', async host => {
+  const system = createHarness(host, 'chat_completions', () => ({ frames: [
+    { choices: [{ delta: { content: 'OK' } }], usage: { prompt_tokens: 1400, completion_tokens: 2 } },
+    { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 0, completion_tokens: 0 } },
+    { choices: [], usage: { prompt_tokens: 0, completion_tokens: 11, total_tokens: 1411 } },
+    '[DONE]'
+  ] }))
+  expect((await system.run()).usage).toMatchObject({
+    inputTokens: 1400, outputTokens: 11, contextTokens: 1411, totalTokens: 1411, contextEstimated: false
+  })
+})
+
+it.each(hosts)('keeps separate Gemini input, tool and thinking counts across partial frames on %s', async host => {
+  const system = createHarness(host, 'gemini', () => ({ frames: [
+    { candidates: [{ content: { parts: [{ text: 'answer' }] } }], usageMetadata: {
+      promptTokenCount: 1250, toolUsePromptTokenCount: 325, thoughtsTokenCount: 40, candidatesTokenCount: 8
+    } },
+    { candidates: [{ finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 1250, candidatesTokenCount: 20 } },
+    { usageMetadata: { promptTokenCount: 0, candidatesTokenCount: 0, thoughtsTokenCount: 0 } }
+  ] }))
+  const { usage } = await system.run()
+  expect(usage).toMatchObject({ inputTokens: 1575, outputTokens: 60, reasoningTokens: 40, contextTokens: 1635 })
+  expect(contextTotal(usage.contextBreakdown!)).toBe(1635)
+})
+
+it.each(hosts)('estimates missing counts instead of displaying zero for a real response on %s', async host => {
+  const system = createHarness(host, 'responses', () => ({ json: {
+    status: 'completed', usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'reply' }] }]
+  } }))
+  const { usage } = await system.run()
+  expect(usage.inputTokens).toBeGreaterThan(0)
+  expect(usage.outputTokens).toBeGreaterThan(0)
+  expect(usage.contextEstimated).toBe(true)
+  expect(contextTotal(usage.contextBreakdown!)).toBe(usage.totalTokens)
+})
+
 it.each(hosts)('keeps a sanitized request record per failed and recovered text exchange on %s', async (host) => {
   const system = createHarness(host, 'chat_completions', (_, index) => index === 0
     ? { status: 503, json: { error: { message: 'busy test-key', code: 'capacity' } } }

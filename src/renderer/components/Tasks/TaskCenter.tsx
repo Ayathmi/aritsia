@@ -75,18 +75,16 @@ export const TaskCenter = memo(function TaskCenter({ compact }: { compact: boole
   const history = tasks.filter(isHistory)
   const first = active[0] ?? history[0]
   const [selectedId, setSelectedId] = useState(first?.id)
-  const [page, setPage] = useState<'list' | 'detail' | 'review'>('list')
+  const [page, setPage] = useState<'list' | 'detail'>('list')
   // Live updates reorder tasks and can move the selected task into history.
   const selected = tasks.find(task => task.id === selectedId)
   const current = selected ?? first
   const showDetail = !compact || (page !== 'list' && !!selected)
-  const reviewing = page === 'review' && !!selected && !isHistory(selected)
 
   const back = useCallback(() => {
-    if (reviewing) setPage('detail')
-    else if (!newPlan && compact && showDetail) setPage('list')
+    if (!newPlan && compact && showDetail) setPage('list')
     else setMainView(previous)
-  }, [reviewing, newPlan, compact, showDetail, previous, setMainView])
+  }, [newPlan, compact, showDetail, previous, setMainView])
   useAndroidBackHandler(true, back)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -97,7 +95,7 @@ export const TaskCenter = memo(function TaskCenter({ compact }: { compact: boole
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [back])
 
-  if (newPlan || reviewing) {
+  if (newPlan) {
     return (
       <main className="ag-workspace flex min-h-0 flex-1 flex-col bg-ag-bg [overflow-wrap:anywhere]">
         <div className="mx-auto w-full max-w-3xl sm:px-4">
@@ -105,7 +103,7 @@ export const TaskCenter = memo(function TaskCenter({ compact }: { compact: boole
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <div className="mx-auto w-full max-w-3xl px-5 pb-8 pt-3 sm:px-8">
-            <TaskPlanForm task={newPlan ? undefined : selected} zh={zh} close={back} />
+            <TaskPlanForm zh={zh} close={back} />
           </div>
         </div>
       </main>
@@ -147,15 +145,7 @@ export const TaskCenter = memo(function TaskCenter({ compact }: { compact: boole
       {showDetail && (
         <div className="ag-workspace flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-ag-bg">
           {compact && <PageHeader title={zh ? '任务详情' : 'Task details'} zh={zh} back={back} />}
-          <TaskDetail
-            key={current.id}
-            task={current}
-            zh={zh}
-            onReview={() => {
-              setSelectedId(current.id)
-              setPage('review')
-            }}
-          />
+          <TaskDetail key={current.id} task={current} zh={zh} />
         </div>
       )}
     </main>

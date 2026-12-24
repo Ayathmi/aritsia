@@ -1,5 +1,6 @@
 import { validateEndpointBaseUrl } from './security'
 import { GATEWAYS, validUsagePath, type UsageMapping } from './provider-check'
+import { taskCount } from './task-limits'
 import type { AppSettings, ImageApiType, ModelProfile, ProviderConfig, ProviderModelEntry } from './types'
 
 const IMAGE_TYPES = new Set<string>([
@@ -85,6 +86,11 @@ export function stripSecretsForExport(settings: AppSettings): Record<string, unk
     autoCompactionEnabled: settings.autoCompactionEnabled,
     compactionThresholdPercent: settings.compactionThresholdPercent,
     compactionStrategy: settings.compactionStrategy,
+    budgetLimitsVersion: 1,
+    budgetLimits: {
+      maxToolCallsPerTask: taskCount(settings.budgetLimits?.maxToolCallsPerTask),
+      maxImagesPerTask: taskCount(settings.budgetLimits?.maxImagesPerTask)
+    },
     modelProfiles: profilesFromTemplate(settings.modelProfiles),
     providers: (settings.providers || []).map((provider) => ({
       id: provider.id,
@@ -103,6 +109,22 @@ export function stripSecretsForExport(settings: AppSettings): Record<string, unk
       models: (provider.models || []).map(({ id, enabled, kind }) => ({ id, enabled, kind }))
     }))
   }
+}
+
+/** An imported template may fill an unset ceiling, never remove or raise a local one. */
+export function importTaskCounts(config: Record<string, unknown>, existing: AppSettings): Pick<AppSettings, 'budgetLimits'> {
+  const raw = record(config.budgetLimits)
+  if (config.budgetLimitsVersion !== 1 || !raw) return {}
+  const limits = { ...existing.budgetLimits }
+  let changed = false
+  for (const key of ['maxToolCallsPerTask', 'maxImagesPerTask'] as const) {
+    const count = taskCount(raw[key])
+    if (count && !taskCount(limits[key])) {
+      limits[key] = count
+      changed = true
+    }
+  }
+  return changed ? { budgetLimits: limits } : {}
 }
 
 function providerFromTemplate(value: unknown): ProviderConfig {
@@ -150,7 +172,7 @@ function sameRoute(a: ProviderConfig, b: ProviderConfig): boolean {
 }
 
 export function importSafeConfigTemplate(raw: unknown, existing: AppSettings): {
-  patch: Pick<AppSettings, 'providers' | 'modelProfiles'>
+  patch: Pick<AppSettings, 'providers' | 'modelProfiles' | 'budgetLimits'>
   importedProviders: number
 } {
   const config = record(raw)
@@ -173,5 +195,5 @@ export function importSafeConfigTemplate(raw: unknown, existing: AppSettings): {
     }
   }
   const modelProfiles = { ...existing.modelProfiles, ...profilesFromTemplate(config.modelProfiles) }
-  return { patch: { providers: [...byId.values()], modelProfiles }, importedProviders: imported.length }
+  return { patch: { providers: [...byId.values()], modelProfiles, ...importTaskCounts(config, existing) }, importedProviders: imported.length }
 }

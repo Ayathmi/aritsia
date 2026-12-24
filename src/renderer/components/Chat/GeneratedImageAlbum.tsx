@@ -6,7 +6,7 @@ import { AnchoredPopover } from '../ui/AnchoredPopover'
 import { ChatDialog } from './ChatDialog'
 import { GeneratedImageCard, ImageProblem, type AlbumTools } from './GeneratedImageCard'
 import { AlbumImageActions } from './AlbumImageActions'
-import { layerLabel, type AlbumEntry } from './image-album'
+import { albumKeyStep, albumSwipeStep, layerLabel, type AlbumEntry } from './image-album'
 
 interface Props {
   ref?: Ref<AlbumHandle>
@@ -14,7 +14,6 @@ interface Props {
   locale: Locale
   entries: AlbumEntry[]
   tools?: AlbumTools
-  onOpenLightbox: (path: string) => void
 }
 
 export interface AlbumHandle {
@@ -27,16 +26,23 @@ interface ImageMenu {
   path: string
 }
 
-function useImageMenu() {
+function useImageGestures() {
   const [menu, setMenu] = useState<ImageMenu>()
   const press = useRef<{ timer: number; x: number; y: number }>(undefined)
+  const swipe = useRef<{ id: number; x: number; y: number }>(undefined)
   const held = useRef(false)
-  const cancel = useCallback(() => {
+  const cancelPress = useCallback(() => {
     if (press.current) window.clearTimeout(press.current.timer)
     press.current = undefined
   }, [])
+  const cancel = useCallback(() => {
+    cancelPress()
+    swipe.current = undefined
+  }, [cancelPress])
   useEffect(() => cancel, [cancel])
-  const events = useCallback((path: string): React.HTMLAttributes<HTMLButtonElement> => ({
+  const events = useCallback((path: string, step?: (delta: number) => void): React.HTMLAttributes<HTMLButtonElement> => ({
+    // Only the detail image claims horizontal movement. The strip scrolls natively.
+    style: step && { touchAction: 'pan-y pinch-zoom' },
     onContextMenu: event => {
       event.preventDefault()
       event.stopPropagation()
@@ -47,19 +53,33 @@ function useImageMenu() {
     },
     onPointerDown: event => {
       cancel()
-      held.current = false
+      held.current = !event.isPrimary
       if (!event.isPrimary || event.pointerType !== 'touch') return
       const { clientX: x, clientY: y } = event
+      if (step) swipe.current = { id: event.pointerId, x, y }
       press.current = { x, y, timer: window.setTimeout(() => {
+        swipe.current = undefined
         held.current = true
         setMenu({ x, y, path })
       }, 500) }
     },
     onPointerMove: event => {
       const start = press.current
-      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) cancel()
+      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) {
+        cancelPress()
+        if (swipe.current) held.current = true
+      }
     },
-    onPointerUp: cancel,
+    onPointerUp: event => {
+      const start = swipe.current
+      cancel()
+      if (!start || start.id !== event.pointerId) return
+      const delta = albumSwipeStep(event.clientX - start.x, event.clientY - start.y)
+      if (delta) {
+        held.current = true
+        step?.(delta)
+      }
+    },
     onPointerCancel: cancel,
     onPointerLeave: cancel,
     onClickCapture: event => {
@@ -68,7 +88,7 @@ function useImageMenu() {
       event.stopPropagation()
       held.current = false
     }
-  }), [cancel])
+  }), [cancel, cancelPress])
   return { menu, dismiss: () => setMenu(undefined), events }
 }
 
@@ -82,7 +102,7 @@ const Thumbnail = memo(function Thumbnail({ path, label, index, zh, preview, war
   preview: boolean
   warning: boolean
   layered: boolean
-  events: ReturnType<typeof useImageMenu>['events']
+  events: ReturnType<typeof useImageGestures>['events']
   select: (path: string) => void
 }) {
   return (
@@ -101,7 +121,7 @@ const Thumbnail = memo(function Thumbnail({ path, label, index, zh, preview, war
   )
 })
 
-export function GeneratedImageAlbum({ ref, entries, workspaceId, locale, tools, onOpenLightbox }: Props) {
+export function GeneratedImageAlbum({ ref, entries, workspaceId, locale, tools }: Props) {
   const zh = locale === 'zh_CN'
   const title = zh ? '生成相册' : 'Generated images'
   const trackId = useId()
@@ -109,14 +129,23 @@ export function GeneratedImageAlbum({ ref, entries, workspaceId, locale, tools, 
   const track = useRef<HTMLDivElement>(null)
   const point = useRef<HTMLSpanElement>(null)
   const [expanded, setExpanded] = useState(true)
+  const [zoomed, setZoomed] = useState(false)
   const [selectedPath, select] = useState<string>()
   const selectedIndex = entries.findIndex(e => e.image.path === selectedPath)
   const selected = entries[selectedIndex]
-  const { menu, dismiss, events } = useImageMenu()
+  const { menu, dismiss, events } = useImageGestures()
   const menuEntry = menu && entries.find(e => e.image.path === menu.path)
   const latest = entries.at(-1)?.item
-  const close = () => select(undefined)
-  useAndroidBackHandler(!!selected, close)
+  const close = () => { setZoomed(false); select(undefined) }
+  const back = () => zoomed ? setZoomed(false) : close()
+  useAndroidBackHandler(!!selected, back)
+  const counter = useRef<HTMLSpanElement>(null)
+  // The last focused control may be replaced on a slide change or menu dismissal.
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body && !menu) {
+      counter.current?.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true })
+    }
+  }, [selectedPath, menu])
 
   // Follow new results only while already at the end. A user browsing earlier
   // images keeps the same file in view even when concurrent requests reorder.
@@ -185,7 +214,22 @@ export function GeneratedImageAlbum({ ref, entries, workspaceId, locale, tools, 
   }
   const previous = zh ? '上一张' : 'Previous image'
   const next = zh ? '下一张' : 'Next image'
-  const change = (index: number) => select(entries[index].image.path)
+  const step = (delta: number) => {
+    const entry = entries[selectedIndex + delta]
+    if (entry) select(entry.image.path)
+  }
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (menu || entries.length < 2 || (event.target as HTMLElement).closest(
+      'input, textarea, select, [contenteditable=true], [role=slider], [role=menu]'
+    )) return
+    const delta = albumKeyStep(event)
+    if (!delta) return
+    event.preventDefault()
+    event.stopPropagation()
+    step(delta)
+  }
+  const imageEvents = selected && events(selected.image.path,
+    entries.length > 1 && window.aritsia.platform === 'android' ? step : undefined)
   return (
     <section ref={root} className="min-w-0" data-no-sidebar-swipe="true" aria-label={title}>
       <div className="flex items-center gap-2">
@@ -226,16 +270,25 @@ export function GeneratedImageAlbum({ ref, entries, workspaceId, locale, tools, 
       )}
 
       {selected && (
-        <ChatDialog icon={Images} title={zh ? '图像详情' : 'Image details'} className="max-w-[920px]" onClose={close}
+        <ChatDialog key={zoomed ? 'view' : 'detail'} icon={Images} title={zh ? '图像详情' : 'Image details'}
+          className={zoomed ? 'overflow-hidden' : 'max-w-[920px]'} immersive={zoomed} onClose={back} onKeyDown={onKeyDown}
           toolbar={entries.length > 1 && <>
-            <button type="button" className="md-icon-button" aria-label={previous} disabled={!selectedIndex}
-              onClick={() => change(selectedIndex - 1)}><ChevronLeft size={18} /></button>
-            <span className="self-center text-xs text-ag-secondary tabular-nums">{selectedIndex + 1} / {entries.length}</span>
-            <button type="button" className="md-icon-button" aria-label={next} disabled={selectedIndex === entries.length - 1}
-              onClick={() => change(selectedIndex + 1)}><ChevronRight size={18} /></button>
+            <button type="button" className="md-icon-button" aria-label={previous} aria-keyshortcuts="ArrowLeft" disabled={!selectedIndex}
+              onClick={() => step(-1)}><ChevronLeft size={18} /></button>
+            <span ref={counter} aria-live="polite" className="self-center text-xs text-ag-secondary tabular-nums">{selectedIndex + 1} / {entries.length}</span>
+            <button type="button" className="md-icon-button" aria-label={next} aria-keyshortcuts="ArrowRight" disabled={selectedIndex === entries.length - 1}
+              onClick={() => step(1)}><ChevronRight size={18} /></button>
           </>}>
-          <GeneratedImageCard key={selected.image.path} workspaceId={workspaceId} entry={selected}
-            onOpenLightbox={onOpenLightbox} tools={tools} close={close} imageEvents={events(selected.image.path)} />
+          {zoomed ? (
+            <button type="button" className="app-no-drag flex size-full min-h-0 cursor-zoom-out select-none items-center justify-center"
+              aria-label={zh ? '缩小图像' : 'Zoom out'} onClick={back} {...imageEvents}>
+              <img src={window.aritsia.toFileUrl(selected.image.path)} alt={zh ? '生成图' : 'Generated image'}
+                draggable={false} className="max-h-full max-w-full rounded-xl bg-checkerboard object-contain shadow-2xl" />
+            </button>
+          ) : (
+            <GeneratedImageCard key={selected.image.path} workspaceId={workspaceId} entry={selected}
+              onOpenLightbox={() => setZoomed(true)} tools={tools} close={close} imageEvents={imageEvents} />
+          )}
         </ChatDialog>
       )}
 

@@ -25,7 +25,109 @@ function makeSession(): Session {
   }
 }
 
+function setupTask(status: AgentTask['status']) {
+  const settings = createDefaultSettings('storage')
+  const session = makeSession()
+  session.controlMode = 'auto_generate'
+  session.items.unshift({ id: 'user', role: 'user', content: 'Create layers', createdAt: 0, mode: 'text' })
+  const task: AgentTask = {
+    id: 'original', agentId: session.id, sessionId: session.id, workspaceId: session.workspaceId,
+    mode: 'auto_generate', userItemId: 'user', model: session.selectedTextModel, imageModel: session.selectedImageModel,
+    plan: { maxCalls: 4 }, limits: { maxToolCallsPerTask: 4 }, calls: 4, tokens: 25, estimatedUSD: 0.5, images: 1,
+    status, createdAt: 0, updatedAt: 1, title: 'Test', operations: []
+  }
+  session.agentTasks = [task]
+  const sendText = vi.fn().mockResolvedValue({ ok: true })
+  const saveTaskPlan = vi.fn().mockResolvedValue(true)
+  const save = vi.fn(async (s: Session) => s)
+  vi.stubGlobal('window', { aritsia: { session: { save }, openai: { sendText, saveTaskPlan } } })
+  const identity = { requestId: 'resumed', sessionId: session.id, itemId: 'text-item' }
+  useAppStore.setState({ settings, sessions: [session], activeSessionId: 'other', composerPrompt: 'draft',
+    activeTextTasks: status === 'running' ? { [session.id]: { ...identity, liveTokensPerSecond: 0 } } : {},
+    showToast: vi.fn() })
+  return { task, save, sendText, saveTaskPlan, identity, st: useAppStore.getState() }
+}
+
+describe('task quota controls', () => {
+  it.each(['paused', 'waiting', 'failed'] as const)('saves a %s task without sending, then resumes the saved plan', async status => {
+    const { task, save, sendText, saveTaskPlan, st } = setupTask(status)
+    const plan = { maxCalls: 11, outputFolder: 'art', targetImages: 9 }
+    expect(await st.saveTaskPlan(task.id, plan)).toBe(true)
+    expect(saveTaskPlan).not.toHaveBeenCalled()
+    expect(sendText).not.toHaveBeenCalled()
+    expect(save.mock.calls[0][0].agentTasks).toMatchObject([{ status, calls: 4, plan,
+      limits: { maxToolCallsPerTask: 11, maxImagesPerTask: 9 } }])
+    await st.resumeTask(task.id, undefined, ['checked'])
+    expect(sendText).toHaveBeenCalledOnce()
+    expect(sendText.mock.calls[0][0]).toMatchObject({ taskPlan: plan, taskRun: {
+      task: { id: task.id, plan, calls: 4, tokens: 25, images: 1 }, acknowledgeUnknown: ['checked']
+    } })
+    expect(useAppStore.getState()).toMatchObject({ composerPrompt: 'draft', activeSessionId: 'other' })
+  })
+
+  it('updates the active request and persists its published snapshot without overwriting progress', async () => {
+    const { task, save, sendText, saveTaskPlan, identity, st } = setupTask('running')
+    const plan = { maxCalls: 20 }
+    const saving = st.saveTaskPlan(task.id, plan)
+    expect(saveTaskPlan).toHaveBeenCalledWith('resumed', 'original', plan)
+    expect(save).not.toHaveBeenCalled()
+    const next = { ...task, calls: 5, plan, pendingLimits: { maxToolCallsPerTask: 20 } }
+    st.handleTextEvent({ ...identity, type: 'task_update', task: next })
+    expect(await saving).toBe(true)
+    expect(save.mock.calls[0][0].agentTasks).toEqual([next])
+    expect(useAppStore.getState().sessions[0].agentTasks).toEqual([next])
+    expect(sendText).not.toHaveBeenCalled()
+  })
+
+  it('does not resume unsaved quotas after a write failure or let history be edited', async () => {
+    const { task, save, st } = setupTask('paused')
+    save.mockRejectedValueOnce(new Error('write failed'))
+    expect(await st.saveTaskPlan(task.id, { maxCalls: 30 })).toBe(false)
+    expect(useAppStore.getState().sessions[0].agentTasks).toEqual([task])
+    const history = setupTask('completed')
+    expect(await history.st.saveTaskPlan(task.id, { maxCalls: 80 })).toBe(false)
+    expect(history.save).not.toHaveBeenCalled()
+  })
+})
+
 describe('renderer request isolation', () => {
+  it('orders usage by sample, accepting real decreases and ignoring delayed updates and stale terminal counters', () => {
+    vi.stubGlobal('window', { aritsia: { session: { save: vi.fn() } } })
+    const id = { requestId: 'running', sessionId: 'session', itemId: 'text-item' }
+    const usage = (contextSequence: number, contextTokens: number) => ({
+      contextSequence, contextTokens, inputTokens: contextTokens - 10, outputTokens: 10, reasoningTokens: 0, totalTokens: contextTokens
+    })
+    useAppStore.setState({ sessions: [makeSession()], activeTextTasks: { session: { ...id, liveTokensPerSecond: 0 } } })
+    const { handleTextEvent } = useAppStore.getState()
+    const read = () => useAppStore.getState().sessions[0]
+    handleTextEvent({ ...id, type: 'usage', usage: usage(1, 32000) })
+    handleTextEvent({ ...id, type: 'usage', usage: usage(3, 12000) })
+    handleTextEvent({ ...id, type: 'usage', usage: usage(2, 4000) })
+    expect(read().contextUsedTokens).toBe(12000)
+    handleTextEvent({ ...id, type: 'done', usage: usage(1, 32000) })
+    expect(read().items[0]).toMatchObject({ isStreaming: false, usage: usage(3, 12000) })
+    expect(read().contextUsedTokens).toBe(12000)
+  })
+
+  it('retains live context across child snapshots taken before the latest counters', () => {
+    const session = makeSession()
+    const sub = {
+      id: 'child', parentId: session.id, rootSessionId: session.id, workspaceId: session.workspaceId,
+      title: 'Child', role: 'artist', mode: 'continuable' as const, status: 'running' as const, activationCount: 1,
+      selectedTextModel: 'text-model', selectedImageModel: 'image-model', contextUsedTokens: 0, createdAt: 0, updatedAt: 0,
+      items: [{ ...session.items[0], id: 'child-item' }]
+    }
+    const id = { requestId: 'nested', sessionId: session.id, agentId: sub.id, itemId: 'child-item' }
+    const usage = { contextTokens: 3000, contextSequence: 5, inputTokens: 2900, outputTokens: 100, totalTokens: 3000, reasoningTokens: 0 }
+    useAppStore.setState({ sessions: [{ ...session, subAgents: [sub] }] })
+    const { handleTextEvent } = useAppStore.getState()
+    handleTextEvent({ ...id, type: 'usage', usage })
+    handleTextEvent({ ...id, type: 'subagent_updated', subAgent: sub })
+    const result = useAppStore.getState().sessions[0]
+    expect(result.subAgents![0]).toMatchObject({ contextUsedTokens: 3000, items: [{ usage }] })
+    expect(result.contextUsedTokens).toBe(0)
+  })
+
   it('queues only the first late decision, resumes once, and preserves the draft and current session', async () => {
     const settings = createDefaultSettings('storage')
     const session = makeSession()

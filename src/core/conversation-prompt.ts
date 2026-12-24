@@ -115,7 +115,10 @@ export async function prepareConversation(
     enableOfficeTools: settings.enableOfficeTools === true,
     allowSubAgents: options.allowSubAgents ?? true, mcpTools: options.mcpTools
   })
-  const common = { protocol, contextLimit: getModelContextLimit(model, settings.modelProfiles), offloaded }
+  const common = {
+    protocol, contextLimit: getModelContextLimit(model, settings.modelProfiles), offloaded,
+    contextCheckpointId: active[0]?.compactionSummary ? active[0].id : undefined
+  }
   if (protocol === 'gemini') {
     return { ...common, url: geminiEndpoint(baseUrl, model, true),
       ...prepareGeminiTurn(messages, tools, profile, effort, currentUserIndex) }

@@ -1,4 +1,5 @@
 import { taskFor } from './task-run'
+import { taskCount } from '@shared/task-limits'
 import { scheduleTools } from './tool-scheduler'
 import { taskAllows, taskInstructions, taskSummary } from '@shared/agent-task'
 import { InlineImages } from './inline-images'
@@ -9,7 +10,7 @@ import { geminiChunk } from './gemini'
 import { getModelContextLimit } from '@shared/models'
 import { boundToolOutput, fitRequest, isContextOverflow, wireBytes } from './request-budget'
 import { loadTokenCounter } from './tokenizer'
-import { computeStepUsageMetrics, contextTotal, measureStep, type RoundUsage } from './token-usage'
+import { computeStepUsageMetrics, contextTotal, InvocationCounters, measureStep, type RoundUsage } from './token-usage'
 import { HttpRequestError, isAbortError, retryEvent, withAutoRetry } from './pure-engine'
 import type { ToolRejectionHandler } from './tool-audit'
 
@@ -18,9 +19,7 @@ export type TextProtocol = TextApiType
 export type TextSseEvent = { event?: string; data: string }
 export type TextFrameDisposition = 'reading' | 'finished' | 'stop'
 
-const DEFAULT_TOOL_CALL_LIMIT = 30
-const HARD_TOOL_CALL_LIMIT = 128
-const FINAL_ANSWER_INSTRUCTION = 'The tool call limit for this turn was reached. Give the user a final answer using the results already available. Identify anything still incomplete. Do not call another tool.'
+const FINAL_ANSWER_INSTRUCTION = 'Give the user a final answer using the results already available. Identify anything still incomplete. Do not call another tool.'
 
 export class TextRequestError extends HttpRequestError {}
 
@@ -40,12 +39,6 @@ function asData(input: unknown): Data {
 
 function string(input: unknown): string {
   return typeof input === 'string' ? input : ''
-}
-
-function tokenCount(value: unknown): number | undefined {
-  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return
-  const count = Number(value)
-  return Number.isSafeInteger(count) && count >= 0 ? count : undefined
 }
 
 interface FunctionCall { id: string; name: string; arguments: string; geminiId?: string }
@@ -78,6 +71,8 @@ export interface TextTurnOptions {
   initialInput: Data[]
   currentUserIndex?: number
   contextLimit?: number
+  contextCheckpointId?: string
+  providerId?: string
   offloaded?: boolean
   tools: unknown[]
   requestFields: Data
@@ -124,11 +119,6 @@ function errorMessage(data: Data, fallback: string): string {
   return redactSensitiveText(string(data.message) || fallback)
 }
 
-function toolLimit(configured?: number): number {
-  if (configured === undefined || !Number.isFinite(configured)) return DEFAULT_TOOL_CALL_LIMIT
-  return configured > 0 ? Math.min(HARD_TOOL_CALL_LIMIT, Math.max(1, Math.floor(configured))) : HARD_TOOL_CALL_LIMIT
-}
-
 export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOutcome> {
   const count = await loadTokenCounter(options.model)
   const input = [...options.initialInput]
@@ -141,7 +131,8 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
   const inlineImages: GeneratedImageItem[] = []
   const toolResults = new Map<string, { call: FunctionCall; output: string }>()
   const task = taskFor(options.signal)
-  const limit = task ? task.remaining : toolLimit(options.maxToolCalls)
+  // TaskRun checks the shared, live budget when each tool acquires its slot.
+  const limit = task ? Infinity : taskCount(options.maxToolCalls) ?? Infinity
   const availableTools = options.tools.flatMap((tool): unknown[] => {
     const declaration = asData(tool)
     const fns = declaration.functionDeclarations
@@ -157,6 +148,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
   let geminiCall = 0
   const note = (text: string) => gemini ? { role: 'user', parts: [{ text }] } : { role: 'user', content: text }
   let callsUsed = 0
+  let repeatedCalls = false
   let responseId: string | undefined
   let previousResponseId: string | undefined
   let pendingResults: Data[] = []
@@ -169,6 +161,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
   let reasoning = ''
   let activeOutputDurationMs = 0
   let finishedUsage: TokenUsageInfo | undefined
+  let contextSequence = 0
 
   const emit = (event: Omit<TextStreamEvent, 'requestId' | 'sessionId' | 'agentId' | 'itemId'>) => {
     options.emit({
@@ -186,6 +179,10 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       result.contextBreakdown = measureStep(round.input, result.inputTokens - (finishedUsage?.inputTokens ?? 0),
         visible, calls, result.reasoningTokens - (finishedUsage?.reasoningTokens ?? 0),
         result.outputTokens - (finishedUsage?.outputTokens ?? 0))
+      result.contextModel = options.model
+      result.contextProviderId = options.providerId
+      result.contextCheckpointId = options.contextCheckpointId
+      result.contextSequence = ++contextSequence
       if (reduced) result.contextReduced = true
     }
     emit({ type: 'usage', usage: result, tokensPerSecond: result.tokensPerSecond })
@@ -194,6 +191,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
 
   let inline: InlineImages
   const newRound = (): RoundOutcome => {
+    const counters = new InvocationCounters()
     const responseItems = new Map<number, Data>()
     const pendingCalls = new Map<string, { index: number; item: Data }>()
     const chatCalls = new Map<number, FunctionCall>()
@@ -255,19 +253,6 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       }
     }
 
-    const applyUsage = (value: unknown) => {
-      const server = asData(value)
-      const counts = asData(server.output_tokens_details ?? server.completion_tokens_details)
-      const input = tokenCount(server.input_tokens ?? server.prompt_tokens) ?? round.usage.input
-      const total = tokenCount(server.total_tokens)
-      round.usage = {
-        input,
-        output: tokenCount(server.output_tokens ?? server.completion_tokens)
-          ?? (total != null && input != null && total >= input ? total - input : round.usage.output),
-        reasoning: tokenCount(counts.reasoning_tokens ?? server.reasoning_tokens) ?? round.usage.reasoning
-      }
-    }
-
     const responseOutput = (nodes: Data[]) => {
       nodes.forEach((item, i) => {
         if (inline.final(item, i, 'response.output')) hasProgress = round.visible = true
@@ -283,7 +268,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
     const completeResponse = (response: Data) => {
       round.responseId = string(response.id) || round.responseId
       round.responseStored = response.store !== false
-      applyUsage(response.usage)
+      if (response.usage) round.usage = counters.read(asData(response.usage))
       const responseStatus = string(response.status)
       if (responseStatus && responseStatus !== 'completed') {
         const reason = string(asData(response.incomplete_details).reason)
@@ -356,18 +341,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
         return
       }
       round.responseId = string(chunk.responseId) || round.responseId
-      const counts = asData(chunk.usageMetadata)
-      const prompt = tokenCount(counts.promptTokenCount)
-      const thoughts = tokenCount(counts.thoughtsTokenCount)
-      const candidates = tokenCount(counts.candidatesTokenCount)
-      const total = tokenCount(counts.totalTokenCount)
-      if (prompt != null) round.usage.input = prompt + (tokenCount(counts.toolUsePromptTokenCount) ?? 0)
-      if (thoughts != null) round.usage.reasoning = thoughts
-      if (total != null && round.usage.input != null && total >= round.usage.input) {
-        round.usage.output = total - round.usage.input
-      } else if (candidates != null) {
-        round.usage.output = candidates + (round.usage.reasoning ?? 0)
-      }
+      if (chunk.usageMetadata) round.usage = counters.read(asData(chunk.usageMetadata), true)
       for (const part of parts) {
         // Keep the provider's exact part boundaries, including signature-only parts.
         round.output.push(part)
@@ -389,7 +363,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
         problem = new StreamProtocolError(errorMessage(asData(chunk.error), 'Chat Completions stream failed.'))
         return
       }
-      applyUsage(chunk.usage)
+      if (chunk.usage) round.usage = counters.read(asData(chunk.usage))
       const choice = asData(Array.isArray(chunk.choices) ? chunk.choices[0] : undefined)
       finishReason = string(choice.finish_reason) || finishReason
       if (finishReason) round.finished = true
@@ -436,7 +410,9 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
           return round.finished ? 'finished' : 'reading'
         }
         consumeChat(data)
-        if (problem || (round.finished && data.usage && typeof data.usage === 'object')) return 'stop'
+        // A finish_reason may carry zero placeholders before a final usage-only frame.
+        if (problem || (round.finished && (!Array.isArray(data.choices) || !data.choices.length) &&
+          round.usage.input && round.usage.output && Number(asData(data.usage).completion_tokens) > 0)) return 'stop'
         return round.finished ? 'finished' : 'reading'
       },
       consumeJson: (json) => {
@@ -499,7 +475,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       return existing.output
     }
     let payload: Data
-    if ((callsUsed < limit || task?.replaying) && options.executeTool) {
+    if (callsUsed < limit && options.executeTool) {
       if (!task?.replaying) callsUsed += 1
       try {
         const value = JSON.parse(call.arguments || '{}')
@@ -541,17 +517,31 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
   try {
     const resume = await task?.resume(options.signal, toolOutput)
     if (resume) input.push(note(resume))
+    let sentPlan = task?.task.plan
     for (let index = 0; ; index++) {
       checkAbort(options.signal)
       if (task?.paused && finishedUsage) break
-      const finalAnswer = callsUsed >= limit || index >= limit || !!task?.exhausted
+      if (task && sentPlan !== task.task.plan) {
+        sentPlan = task.task.plan
+        const { images, calls, tokens, estimatedUSD, limits } = task.task
+        const change = note('Updated task quotas. Use these totals for the remaining work: ' +
+          JSON.stringify({ targetImages: sentPlan?.targetImages ?? null, limits, images, calls, tokens, estimatedUSD }))
+        input.push(change)
+        if (responses) pendingResults.push(change)
+      }
+      const stopReason = repeatedCalls ? 'All requested tool call IDs have already been completed.'
+        : callsUsed >= limit ? 'The configured tool call budget was reached.'
+        : task?.exhausted ? 'Further tool execution is paused. Check the task and tool results.' : ''
+      const finalAnswer = !!stopReason
+      const finalMessage = stopReason + ' ' + FINAL_ANSWER_INSTRUCTION
+      let removedTools = 0
       await withAutoRetry(async (attempt) => {
         let safeFallback = 0
         let rejected: { error: unknown; bytes: number } | undefined
         while (true) {
           const priorId = responses && usePreviousResponseId ? previousResponseId : undefined
           const finalInstruction: Data | undefined = finalAnswer ? {
-            role: responses ? 'developer' : 'system', content: FINAL_ANSWER_INSTRUCTION
+            role: responses ? 'developer' : 'system', content: finalMessage
           } : undefined
           const outbound = finalInstruction ? [...input, finalInstruction] : input
           let body: Data = gemini ? {
@@ -559,7 +549,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
             contents: input,
             ...(finalAnswer && {
               systemInstruction: {
-                parts: [...(options.requestFields.systemInstruction as { parts: Data[] }).parts, { text: FINAL_ANSWER_INSTRUCTION }]
+                parts: [...(options.requestFields.systemInstruction as { parts: Data[] }).parts, { text: finalMessage }]
               }
             })
           } : {
@@ -573,6 +563,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
           const fitted = fitRequest(body, options.model, count, contextLimit, options.initialInput.length, groupStart,
             { rejectedBytes: rejected?.bytes, byteLimit, currentUserIndex: options.currentUserIndex })
           if (rejected && fitted.bytes >= rejected.bytes) throw rejected.error
+          removedTools = fitted.removedTools
           // A rejected SSE response may have already closed the parser and image collector.
           inline = new InlineImages(options, attempt + 1)
           const round = activeRound = newRound()
@@ -584,7 +575,9 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
             body.input = finalInstruction ? [...pendingResults, finalInstruction] : pendingResults
             body.previous_response_id = priorId
           }
-          reportUsage(round)
+          // A pending continuation has no new measured usage. Don't replace the
+          // previous completed invocation with the next call's preflight estimate.
+          if (!finishedUsage) reportUsage(round)
           checkAbort(options.signal)
           const trace = options.network?.trace
           if (options.network) await trace?.begin({ url: options.network.url, body, attempt: attempt + 1 })
@@ -639,8 +632,11 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       responseId = round.responseId || responseId
       const imageStart = inlineImages.length
       if (responses) await inline!.publish(inlineImages, false)
+      task?.completeStep()
       if (!round.calls.length) {
-        if (!finalAnswer && task?.continueAfterBatch(options.signal)) {
+        // A quota increase may have arrived while the model was summarizing a budget stop.
+        if (task && (finalAnswer ? !repeatedCalls && !task.exhausted && sentPlan !== task.task.plan
+          : task.continueAfterBatch(options.signal))) {
           input.splice(options.initialInput.length, input.length, note(taskInstructions + '\n' + taskSummary(task.task)))
           batchStart = callsUsed
           groupStart = options.initialInput.length
@@ -665,6 +661,10 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
         batchStart = callsUsed
         round.responseStored = false
         reduced = true
+      } else if (!task && removedTools > 0) {
+        // Direct requests have no task checkpoints. Once a shorter request succeeds,
+        // retire exactly the completed call/result groups it already omitted.
+        input.splice(groupStart - removedTools, removedTools)
       }
       groupStart = input.length
       if (responses) {
@@ -690,6 +690,9 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
         })
       }
       pendingResults = []
+      // A provider repeating only cached IDs cannot make progress. Return those
+      // results once, then ask for a conclusion without executing anything twice.
+      repeatedCalls = round.calls.every(call => toolResults.has(call.id))
       const outputs = await scheduleTools(round.calls, task?.width ?? 3, options.signal, toolOutput, concurrentReads)
       for (const [i, call] of round.calls.entries()) {
         const output = outputs[i]

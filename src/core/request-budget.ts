@@ -114,14 +114,15 @@ export function fitRequest(body: Data, model: string, count: Counter, contextLim
   const perTool = Math.max(512, Math.min(recovery ? 4096 : 65536,
     Math.floor(Math.min(tokenLimit * 2, maxBytes - baseBytes) / Math.max(1, resultCount))))
   const tail = group.map(m => reduceTool(m, perTool))
-  const build = (past: Data[], tools: Data[]) => {
+  const build = (past: Data[], tools: Data[], removedTools = priorTools.length - taskState.length) => {
     const input = [...prefix, ...past, ...latest, ...tools, ...tail]
     const request = { ...body, [key]: input }
     const breakdown = measureRequest(request, model, count)
     const bytes = wireBytes(request)
-    return { request, breakdown, bytes, reduced: bytes < originalBytes, over: bytes > maxBytes || contextTotal(breakdown) > tokenLimit }
+    return { request, breakdown, bytes, removedTools, reduced: bytes < originalBytes,
+      over: bytes > maxBytes || contextTotal(breakdown) > tokenLimit }
   }
-  const full = build(history, [...progress, ...priorTools])
+  const full = build(history, [...progress, ...priorTools], 0)
   if (!full.over && !recovery) return full
   // Only complete previous groups can be removed. The provider must see the calls
   // that produced every result, including all parallel siblings and Gemini signatures.

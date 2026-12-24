@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Session, TextStreamEvent, AskQuestionState } from '../src/shared/types'
 import { createDefaultSettings, resolveUserAsk } from '../src/core/pure-engine'
-import { outputFolder } from '../src/shared/agent-task'
+import { outputFolder, recoverTask } from '../src/shared/agent-task'
 import { TaskRun, taskEndpointScope, awaitQuestion, imageRequestId, recordAsset, shareTask, replayContext, taskGrant } from '../src/core/task-run'
-import { runTextTurn, type TextTurnOptions } from '../src/core/text-turn'
+import { runTextTurn, TextRequestError, type TextTurnOptions } from '../src/core/text-turn'
 import { ToolAudit } from '../src/core/tool-audit'
 import { recoverInterruptedSession } from '../src/shared/session-recovery'
 import { scheduleTools } from '../src/core/tool-scheduler'
@@ -40,6 +40,155 @@ function save(signal: AbortSignal, id: string, count = 1) {
   }
   return { payload: { ok: true } }
 }
+
+describe('saving live task quotas', () => {
+  it('persists only the latest save and raises the shared tool limit after the current step', async () => {
+    const { run, turn, events } = setup({ taskPlan: { maxCalls: 1, batchSize: 8, outputFolder: 'art', excluded: ['adobe'] } })
+    const executeTool = vi.fn(async (id: string) => {
+      if (id === 'first') {
+        run.savePlan({ maxCalls: 3 })
+        run.savePlan({ maxCalls: 4, batchSize: 2, outputFolder: 'other', excluded: [], allowImageCopies: true })
+      }
+      return { payload: { ok: true } }
+    })
+    let round = 0
+    const requests: string[][] = []
+    await runTextTurn({ ...turn, executeTool, request: async body => {
+      requests.push((body.messages as { content: string }[]).map(message => message.content))
+      return ++round === 3 ? chat() : chat([{ id: round === 1 ? 'first' : 'second', name: 'list_workspace_files' }])
+    } })
+    expect(executeTool).toHaveBeenCalledTimes(2)
+    const pending = events.find(e => e.task?.pendingLimits?.maxToolCallsPerTask === 4)!.task!
+    expect(pending).toMatchObject({ calls: 1, limits: { maxToolCallsPerTask: 1 },
+      plan: { maxCalls: 4, outputFolder: 'art', excluded: ['adobe'] } })
+    expect(pending.plan?.allowImageCopies).toBeUndefined()
+    expect(recoverTask(pending, 100)).toMatchObject({ status: 'paused', limits: { maxToolCallsPerTask: 4 } })
+    expect(requests[1].at(-1)).toContain('"maxToolCallsPerTask":4')
+    expect(requests[1].at(-1)).toContain('Updated task quotas')
+    expect(run.remaining).toBe(2)
+    expect(run.batch).toBe(2)
+    expect(events.at(-1)?.task?.pendingLimits).toBeUndefined()
+    run.finish()
+    expect(run.task.status).toBe('completed')
+    expect(run.savePlan({ maxCalls: 9 })).toBe(false)
+  })
+
+  it('passes a changed plan through a stored Responses continuation without replaying calls', async () => {
+    const { run, turn } = setup({ taskPlan: { maxCalls: 1 } })
+    const request = vi.fn().mockResolvedValueOnce(JSON.stringify({
+      id: 'resp', output: [{ type: 'function_call', call_id: 'op', name: 'list_workspace_files', arguments: '{}' }]
+    })).mockResolvedValueOnce(JSON.stringify({
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }]
+    }))
+    const executeTool = vi.fn(async () => {
+      run.savePlan({ maxCalls: 10 })
+      return { payload: { ok: true } }
+    })
+    await runTextTurn({ ...turn, protocol: 'responses', preferPreviousResponseId: true, executeTool, request })
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(request.mock.calls[1][0]).toMatchObject({ previous_response_id: 'resp', input: [
+      { type: 'function_call_output', call_id: 'op' }, { role: 'user', content: expect.stringContaining('"maxToolCallsPerTask":10') }
+    ] })
+  })
+
+  it('continues after a budget increase received during the last summary, without repeating the first tool', async () => {
+    const { run, turn } = setup({ taskPlan: { maxCalls: 1 } })
+    const request = vi.fn()
+      .mockResolvedValueOnce(chat([{ id: 'first', name: 'list_workspace_files' }]))
+      .mockImplementationOnce(async () => {
+        run.savePlan({ maxCalls: 4 })
+        return chat()
+      })
+      .mockResolvedValueOnce(chat([{ id: 'next', name: 'list_generated_images' }]))
+      .mockResolvedValueOnce(chat())
+    const executeTool = vi.fn(async (_id: string) => ({ payload: { ok: true } }))
+    await runTextTurn({ ...turn, request, executeTool })
+    expect(request.mock.calls[1][0].tools).toBeUndefined()
+    expect(request.mock.calls[2][0].tools).toBeDefined()
+    expect(executeTool.mock.calls.map(([id]) => id)).toEqual(['first', 'next'])
+    expect(run.remaining).toBe(2)
+  })
+
+  it('uses the new budget before dispatching subsequent tools and retains manual pauses', async () => {
+    const { run, turn } = setup()
+    const executeTool = vi.fn(async () => {
+      run.savePlan({ maxCalls: 1 })
+      return { payload: { ok: true } }
+    })
+    const request = vi.fn().mockResolvedValueOnce(chat([{ id: 'a', name: 'export_office_document' },
+      { id: 'b', name: 'export_office_document' }])).mockResolvedValueOnce(chat())
+    await runTextTurn({ ...turn, request, executeTool })
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(request.mock.calls[1][0].tools).toBeUndefined()
+    expect(run.task.reason).toBe('tool_budget')
+    run.savePlan({ maxCalls: 5 })
+    run.completeStep()
+    expect(run.exhausted).toBe(false)
+    run.pause()
+    run.savePlan({ maxCalls: 10 })
+    run.finish()
+    expect(run.task).toMatchObject({ reason: 'manual_pause', status: 'paused', limits: { maxToolCallsPerTask: 10 } })
+  })
+
+  it('applies a save made during inference before executing the returned tools', async () => {
+    const { run, turn } = setup({ taskPlan: { maxCalls: 5 } })
+    const executeTool = vi.fn(async () => ({ payload: { ok: true } }))
+    const request = vi.fn().mockImplementationOnce(async () => {
+      run.savePlan({ maxCalls: 1 })
+      expect(run.remaining).toBe(5)
+      return chat(['a', 'b'].map(id => ({ id, name: 'list_workspace_files' })))
+    }).mockResolvedValueOnce(chat())
+    await runTextTurn({ ...turn, request, executeTool })
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(run.remaining).toBe(0)
+  })
+
+  it('keeps the original grant and price for parallel work, including its unbilled reservation', async () => {
+    const { run, turn } = setup({ taskPlan: { targetImages: 5, perImageUSD: 0.5 } })
+    const child = new AbortController()
+    shareTask(turn.signal, child.signal)
+    let release!: () => void, started!: () => void
+    const ready = new Promise<void>(r => { started = r })
+    const blocked = new Promise<void>(r => { release = r })
+    let originalGrant = false
+    const slow = run.perform(child.signal, 'child', call('old'), async () => {
+      started()
+      await blocked
+      originalGrant = taskGrant(child.signal, 'old', 'generate_image')
+      return save(child.signal, 'old')
+    })
+    await ready
+    await run.perform(turn.signal, 's', call('change', 'list_workspace_files'), async () => {
+      run.savePlan({ perImageUSD: 0.1, maxUSD: 0.6 })
+      return { payload: { ok: true } }
+    })
+    const tooMany = await run.perform(turn.signal, 's', call('over', 'generate_image', { n: 2 }),
+      async () => save(turn.signal, 'over', 2))
+    const current = await run.perform(turn.signal, 's', call('new'), async () => {
+      const granted = taskGrant(turn.signal, 'new', 'generate_image')
+      return { payload: { ...save(turn.signal, 'new').payload, granted } }
+    })
+    release()
+    await slow
+    expect(tooMany).toMatchObject({ reason: 'cost_budget', executed: false })
+    expect(current).toMatchObject({ ok: true, granted: false })
+    expect(originalGrant).toBe(true)
+    expect(run.task.images).toBe(2)
+    expect(run.task.estimatedUSD).toBeCloseTo(0.6)
+  })
+
+  it('restores inherited limits when clearing overrides and refuses invalid quota saves', () => {
+    const run = new TaskRun({ ...payload, taskPlan: { maxCalls: 20, maxTokens: 3000, targetImages: 10 } },
+      createDefaultSettings('/local'), { maxToolCallsPerTask: 7, maxTokensPerTask: 400 }, new AbortController().signal, vi.fn())
+    expect(run.savePlan({})).toBe(true)
+    expect(run.savePlan({ maxCalls: -1 })).toBe(false)
+    expect(run.savePlan({ perImageUSD: NaN })).toBe(false)
+    expect(run.savePlan({ batchSize: 51 })).toBe(false)
+    run.completeStep()
+    expect(run.task.limits).toMatchObject({ maxToolCallsPerTask: 7, maxTokensPerTask: 400 })
+    expect(run.task.limits.maxImagesPerTask).toBeUndefined()
+  })
+})
 
 describe('concurrent calls within a single provider turn', () => {
   it.each(['s', 'child'])('runs independent calls together and restores tool order on %s', async agentId => {
@@ -84,6 +233,79 @@ describe('concurrent calls within a single provider turn', () => {
 })
 
 describe('durable operation ledger', () => {
+  it('keeps an unplanned task and its child running beyond the former tool and image defaults', async () => {
+    const { run, turn } = setup()
+    const child = new AbortController()
+    shareTask(turn.signal, child.signal)
+    for (const [agentId, signal] of [['s', turn.signal], ['child', child.signal]] as const) {
+      let step = 0
+      await runTextTurn({ ...turn, agentId, signal,
+        request: async body => {
+          expect(body.tools).toBeDefined()
+          expect((body.messages as unknown[]).length).toBeLessThan(32)
+          const id = agentId + step++
+          return step <= (agentId === 's' ? 15 : 130) ?
+            chat([{ id, name: 'generate_image', args: { prompt: id } }]) : chat()
+        },
+        executeTool: async id => save(signal, id) })
+    }
+    run.finish()
+    expect(run.task).toMatchObject({ status: 'completed', images: 145, calls: 145 })
+    expect(run.remaining).toBe(Infinity)
+  }, 20000)
+
+  it.each([undefined, 0, 145])('does not silently cap a direct tool loop at 30 or 128 calls (configured %s)', async maxToolCalls => {
+    const { turn } = setup()
+    const executeTool = vi.fn(async () => ({ payload: { ok: true } }))
+    let step = 0
+    await runTextTurn({ ...turn, signal: new AbortController().signal, maxToolCalls, executeTool,
+      request: async body => {
+        expect(body.tools).toBeDefined()
+        if (step === 140) return chat()
+        return chat(Array.from({ length: 5 }, () => ({ id: String(step++), name: 'list_workspace_files' })))
+      }
+    })
+    expect(executeTool).toHaveBeenCalledTimes(140)
+  })
+
+  it('honors explicit large targets and tool budgets without substituting shorter hidden limits', () => {
+    const { run } = setup({ taskPlan: { targetImages: 6000, maxCalls: 20000 } })
+    expect(run.task.limits).toMatchObject({ maxImagesPerTask: 6000, maxToolCallsPerTask: 20000 })
+    expect(run.remaining).toBe(20000)
+  })
+
+  it('does not restore retired tool groups on the next direct call after a successful short retry', async () => {
+    const { turn } = setup()
+    const messages: string[] = []
+    const executeTool = vi.fn(async (id: string) => ({ payload: { ok: true, text: id === 'first' ? 'x'.repeat(2000) : id } }))
+    await runTextTurn({ ...turn, signal: new AbortController().signal, executeTool, request: async body => {
+      messages.push(JSON.stringify(body.messages))
+      if (messages.length === 3) throw new TextRequestError(413, 'Too large')
+      if (messages.length === 5) return chat()
+      return chat([{ id: ['first', 'second', '', 'third'][messages.length - 1], name: 'list_workspace_files' }])
+    } })
+    expect(messages[2]).toContain('first')
+    for (const body of messages.slice(3)) {
+      expect(body).not.toContain('first')
+      expect(body).toContain('second')
+      expect(body).toContain('Produce assets')
+    }
+    expect(messages[4]).toContain('third')
+    expect(executeTool).toHaveBeenCalledTimes(3)
+  })
+
+  it('returns cached results to a provider that repeats only completed call IDs and asks it to finish', async () => {
+    const { turn } = setup()
+    const executeTool = vi.fn(async () => ({ payload: { ok: true, summary: 'cached' } }))
+    const repeat = chat([{ id: 'same', name: 'list_workspace_files' }])
+    const request = vi.fn().mockResolvedValueOnce(repeat).mockResolvedValueOnce(repeat).mockResolvedValueOnce(chat())
+    await runTextTurn({ ...turn, executeTool, request })
+    expect(executeTool).toHaveBeenCalledOnce()
+    expect(request.mock.calls[2][0].tools).toBeUndefined()
+    expect(request.mock.calls[2][0].messages.at(-2).content).toContain('cached')
+    expect(request.mock.calls[2][0].messages.at(-1).content).toContain('IDs have already been completed')
+  })
+
   it('keeps one parent/child reservation for n images and deduplicates deliveries', async () => {
     const { run, turn } = setup({ taskPlan: { targetImages: 3, perImageUSD: 0.2, maxUSD: 0.6 } })
     const child = new AbortController()

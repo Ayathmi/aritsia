@@ -1,4 +1,5 @@
 import { isOfficeWriteTool } from '@shared/agent-tools'
+import { isAssistedReviewMode } from '@shared/capability-policy'
 import { analyzeJsxRisks, redactSensitiveText } from '@shared/security'
 import type { NetworkRecorder } from '@shared/request-audit'
 import type { AskQuestionState, TextStreamEvent } from '@shared/types'
@@ -70,9 +71,8 @@ export async function confirmOperation(gate: ReviewGate): Promise<boolean> {
   if (!late && taskGrant(signal, callId, target.name)) return true
   signal.throwIfAborted()
   const { digest, approvedSources } = await snapshot(gate)
-  const assisted = ctx.controlMode === 'assisted_review' || ctx.controlMode === 'accelerate'
   const zh = settings.locale === 'zh_CN'
-  const review = assisted && settings.enableAssistedReview && !late
+  const review = isAssistedReviewMode(ctx.controlMode) && settings.enableAssistedReview && !late
     ? await reviewAction(ctx, target, send, network, usage)
     : undefined
   if (review) await audit.review(review, digest)

@@ -144,6 +144,35 @@ describe('isolated permission review', () => {
     await expect(stopped).rejects.toMatchObject({ name: 'AbortError' })
   })
 
+  it('skips implicit approval after reading external data in Unrestricted, retaining explicit policies', () => {
+    const controlMode = attenuateSubAgentMode('unrestricted', 'continuable')
+    const request = {
+      controlMode, isMcpTool: false, taintedByUntrustedData: true,
+      allowedBuiltInTools: getAllowedToolNames(controlMode, { enableOfficeTools: true, enableAdobeTools: true }),
+      toolCallsThisTurn: 0, generatedImagesThisTurn: 0
+    }
+    for (const toolName of ['generate_image', 'copy_generated_image_to_workspace', 'edit_office_document',
+      'export_office_document', 'adobe_run_jsx', 'adobe_invoke_plugin', 'adobe_place_image']) {
+      expect(evaluateToolAuthorization({ ...request, toolName })).toMatchObject({
+        allowed: true, requiresConfirmation: false, riskLevel: 'high'
+      })
+      expect(evaluateToolAuthorization({ ...request, toolName, dryRunHighRiskTools: true }))
+        .toMatchObject({ allowed: true, requiresConfirmation: true })
+    }
+    expect(evaluateToolAuthorization({ ...request, toolName: 'export_office_document', twoPhaseWorkspaceWrites: true }))
+      .toMatchObject({ allowed: true, requiresConfirmation: true })
+    expect(evaluateToolAuthorization({ ...request, toolName: 'edit_office_document', allowedBuiltInTools: [] }).allowed)
+      .toBe(false)
+    const server = { id: 'mcp', name: 'MCP', source: 'custom' as const, enabled: true, command: 'node', args: [], env: [] }
+    const mcp = { ...request, toolName: 'mcp__sample__read', isMcpTool: true }
+    expect(evaluateToolAuthorization({ ...mcp, mcpServer: { ...server, trustLevel: 'trusted' } }))
+      .toMatchObject({ allowed: true, requiresConfirmation: false })
+    expect(evaluateToolAuthorization({ ...mcp, mcpServer: { ...server, trustLevel: 'restricted' } }))
+      .toMatchObject({ allowed: true, requiresConfirmation: true })
+    expect(evaluateToolAuthorization({ ...mcp, mcpServer: { ...server, trustLevel: 'untrusted' } }).allowed).toBe(false)
+    expect(evaluateToolAuthorization({ ...mcp, mcpServer: server, workspaceAllowedMcpTools: ['other'] }).allowed).toBe(false)
+  })
+
   it('does not permit an instant child to use MCP or regain generation privileges', () => {
     expect(attenuateSubAgentMode('assisted_review', 'instant')).toBe('fill_prompt')
     expect(getResponsesApiTools('fill_prompt', {
@@ -225,9 +254,22 @@ describe('host approval binding', () => {
     expect(send).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['desktop', 'android'] as const)('executes an approved Office operation exactly once on %s', async platform => {
+  const modes = [
+    { mode: 'assisted_review', review: true, dryRun: false },
+    { mode: 'accelerate', review: true, dryRun: false },
+    { mode: 'unrestricted', review: false, dryRun: false },
+    { mode: 'unrestricted', review: false, dryRun: true }
+  ] as const
+  const cases = modes.flatMap(row => ['desktop', 'android'].map(platform => ({ ...row, platform })))
+  it.each(cases)('runs Office once on $platform with $mode and dry run=$dryRun', async ({ platform, mode, review, dryRun }) => {
     const { ctx } = context()
-    const emitText = vi.fn()
+    ctx.controlMode = mode
+    ctx.settings.dryRunHighRiskTools = dryRun
+    ctx.history[0].attachments = [{ id: 'old', name: 'plan.docx', kind: 'office', path: '/original.docx',
+      sourcePath: '/original.docx', mimeType: 'application/octet-stream' }]
+    const emitText = vi.fn((ev: TextStreamEvent) => {
+      if (ev.type === 'ask_prompt' && ev.ask) resolveUserAsk(ev.ask.askId, 'Approve once', false)
+    })
     const log = vi.fn()
     const python = vi.fn(async () => ({ name: 'plan.pptx', workingCopyId: 'a'.repeat(32) }))
     const send = vi.fn(() => ok())
@@ -256,9 +298,10 @@ describe('host approval binding', () => {
       output = await execute('id', target.name, JSON.stringify(target.args), { ...ctx, logAudit: log } as unknown as ToolContext)
     }
     expect(output).toMatchObject({ ok: true })
-    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledTimes(review ? 1 : 0)
     expect(python).toHaveBeenCalledTimes(1)
-    expect(log).toHaveBeenCalledWith(expect.objectContaining({ action: 'review_action', outcome: 'confirmed' }), ...platform === 'desktop' ? [expect.anything()] : [])
-    expect(emitText.mock.calls.some(([ev]) => ev.type === 'ask_prompt')).toBe(false)
+    const actions = log.mock.calls.map(([event]) => event).filter(event => event.action === 'review_action')
+    expect(actions).toEqual(review ? [expect.objectContaining({ outcome: 'confirmed' })] : [])
+    expect(emitText.mock.calls.filter(([ev]) => ev.type === 'ask_prompt')).toHaveLength(dryRun ? 1 : 0)
   })
 })

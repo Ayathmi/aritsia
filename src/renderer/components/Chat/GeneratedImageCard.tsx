@@ -84,7 +84,7 @@ interface Props {
   entry: AlbumEntry
   tools?: AlbumTools
   close: () => void
-  onOpenLightbox: (path: string) => void
+  onOpenLightbox: () => void
   imageEvents: React.HTMLAttributes<HTMLButtonElement>
 }
 
@@ -112,7 +112,7 @@ export function GeneratedImageCard({ entry, workspaceId, tools, close, onOpenLig
       ) : (
         <button type="button"
           className="app-no-drag flex w-full cursor-zoom-in select-none items-center justify-center overflow-hidden rounded-xl bg-checkerboard"
-          onClick={() => { close(); onOpenLightbox(image.path) }}
+          onClick={onOpenLightbox}
           {...imageEvents}
         >
           <img src={window.aritsia.toFileUrl(image.path)} alt={zh ? '生成图' : 'Generated image'}

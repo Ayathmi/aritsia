@@ -223,6 +223,7 @@ export interface AritsiaBridge {
     }>
 
     pauseTask: (requestId: string) => Promise<boolean>
+    saveTaskPlan: (requestId: string, taskId: string, plan: import('./agent-task').TaskPlan) => Promise<boolean>
     abort: (requestId: string) => Promise<boolean>
     onTextEvent: (cb: (ev: TextStreamEvent) => void) => () => void
     onImageEvent: (cb: (ev: ImageGenEvent) => void) => () => void

@@ -1,4 +1,5 @@
 import { attenuateSubAgentMode } from '@shared/capability-policy'
+import { taskLimits } from '@shared/task-limits'
 import { shareTask } from '../task-run'
 import type { GeneratedImageItem, SubAgentMode, SubAgentSession, TimelineItem, Workspace } from '@shared/types'
 import { requestRelay } from '@shared/model-vendors'
@@ -129,7 +130,7 @@ export function createSubAgentTools(
         model: ctx.textModel,
         controlMode: childToolCtx.controlMode,
         allowSubAgents: mode !== 'instant' && depth + 1 < 4,
-        maxToolCalls: (ws?.budgetLimits || ctx.settings.budgetLimits)?.maxToolCallsPerTask,
+        maxToolCalls: taskLimits(ctx.settings.budgetLimits, ws?.budgetLimits).maxToolCallsPerTask,
         systemPromptOverride: `You are SubAgent "${title}" (${role}). Complete your parent agent's task clearly and concisely.`,
         history: childHistory,
         generatedDir: ctx.generatedDir,

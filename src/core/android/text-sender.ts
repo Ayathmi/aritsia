@@ -1,6 +1,7 @@
 import { reviewIntent } from '../assisted-review'
 import type { AritsiaBridge } from '@shared/bridge-types'
 import { outputFolder } from '@shared/agent-task'
+import { taskLimits } from '@shared/task-limits'
 import { TaskRun, replayContext, taskEndpointScope } from '../task-run'
 import { workspaceInstructions } from '@shared/agent-instructions'
 import { TurnNotices } from '../task-notices'
@@ -42,12 +43,13 @@ export function createTextSender(
     )
     const startedAt = Date.now()
     let task: TaskRun | undefined
+    const limits = taskLimits(settings.budgetLimits, workspace?.budgetLimits)
     try {
       const controlMode: ControlMode = payload.controlMode || settings.controlMode || 'read_only'
       if (controlMode !== 'read_only' && controlMode !== 'fill_prompt') {
         const folder = outputFolder((payload.taskPlan ?? payload.taskRun?.task.plan)?.outputFolder)
         if (folder) generatedDir = joinPath(generatedDir, folder)
-        task = new TaskRun(payload, settings, workspace?.budgetLimits || settings.budgetLimits, signal, emitText,
+        task = new TaskRun(payload, settings, limits, signal, emitText,
           workspace?.primaryFolder, await taskEndpointScope(payload, settings))
       }
       const lastUser = [...payload.history].reverse().find((it) => it.role === 'user')
@@ -156,7 +158,7 @@ export function createTextSender(
         reasoningEffort: payload.reasoningEffort,
         controlMode,
         allowSubAgents: true,
-        maxToolCalls: (workspace?.budgetLimits || settings.budgetLimits)?.maxToolCallsPerTask,
+        maxToolCalls: limits.maxToolCallsPerTask,
         activeGoal: payload.activeGoal ?? null,
         history: effectiveHistory,
         generatedDir,

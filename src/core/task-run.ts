@@ -1,7 +1,8 @@
 import type { AritsiaBridge } from '@shared/bridge-types'
 import type { AppSettings, AskQuestionState, BudgetLimits, GeneratedImageItem, TextStreamEvent, TokenUsageInfo, TimelineItem, ControlMode } from '@shared/types'
-import { deliveredUnits, taskAllows, taskInstructions, taskSummary, type AgentTask, type TaskOperation } from '@shared/agent-task'
+import { deliveredUnits, taskAllows, taskInstructions, taskSummary, type AgentTask, type TaskOperation, type TaskPlan } from '@shared/agent-task'
 import { CONTROL_MODE_ORDER } from '@shared/agent-tools'
+import { planLimits, validTaskQuotas } from '@shared/task-limits'
 import { resolveEffectiveImageConfig, resolveEffectiveTextConfig, waitForUserAsk } from './pure-engine'
 import { resolveModelProfile } from '@shared/models'
 import { redactSensitiveText } from '@shared/security'
@@ -9,7 +10,7 @@ import { redactSensitiveText } from '@shared/security'
 type Payload = Parameters<AritsiaBridge['openai']['sendText']>[0]
 type Call = { id: string; name: string; arguments: string }
 type Data = Record<string, unknown>
-type Invocation = { operation: TaskOperation; args: string; late?: TaskOperation['pending'] }
+type Invocation = { operation: TaskOperation; args: string; plan?: TaskPlan; late?: TaskOperation['pending'] }
 const runs = new WeakMap<AbortSignal, TaskRun>()
 const invocations = new WeakMap<AbortSignal, Map<string, Invocation>>()
 export const taskFor = (signal: AbortSignal) => runs.get(signal)
@@ -21,8 +22,8 @@ export function shareTask(parent: AbortSignal, child: AbortSignal) {
 }
 
 export function taskGrant(signal: AbortSignal, id: string, tool: string) {
-  const plan = taskFor(signal)?.task.plan
-  if (!plan || !invocation(signal, id)) return false
+  const plan = invocation(signal, id)?.plan
+  if (!plan) return false
   return (tool === 'generate_image' && !!plan.targetImages) ||
     (tool === 'copy_generated_image_to_workspace' && !!plan.allowImageCopies) ||
     (tool === 'create_office_document' && !!plan.allowNewDocuments)
@@ -91,7 +92,7 @@ export function imageRequestId(signal: AbortSignal, call: string, request: strin
   return id
 }
 
-export function recordAsset(signal: AbortSignal, requestId: string, image: GeneratedImageItem) {
+export function recordAsset(signal: AbortSignal, requestId: string, image: GeneratedImageItem, inlinePrice?: number | null) {
   const run = runs.get(signal)
   if (!run) return
   let op = run.task.operations.find(step => step.requestId === requestId)
@@ -106,8 +107,7 @@ export function recordAsset(signal: AbortSignal, requestId: string, image: Gener
   assets.push(image)
   if (image.receipt?.stage !== 'preview' && !image.geminiLayer?.index) {
     run.task.images++
-    if (run.price != null) op.estimatedUSD = (op.estimatedUSD ?? 0) + run.price
-    run.chargeImage()
+    run.chargeImage(op, inlinePrice)
   }
   run.publish()
 }
@@ -142,9 +142,9 @@ export async function taskEndpointScope(payload: Payload, settings: AppSettings)
 export class TaskRun {
   readonly task: AgentTask
   readonly width: number
-  readonly batch: number
   readonly timeout: number
-  readonly price?: number
+  private readonly modelPrice?: number
+  private pending?: { plan: TaskPlan; limits: BudgetLimits }
   private replay?: { op: TaskOperation; pending: NonNullable<TaskOperation['pending']> }
   private readonly slots: (() => void)[] = []
   private active = 0
@@ -153,7 +153,7 @@ export class TaskRun {
   private checkpointImages = 0
   private clarification?: {question: string; answer?: string; skipped?: boolean}
 
-  constructor(private payload: Payload, private settings: AppSettings, limits: BudgetLimits | undefined,
+  constructor(private payload: Payload, private settings: AppSettings, private readonly limits: BudgetLimits | undefined,
     readonly signal: AbortSignal, private emit: (event: TextStreamEvent) => void, workspaceRoot?: string, endpointScope?: string) {
     const prior = payload.taskRun && structuredClone(payload.taskRun.task)
     const user = [...payload.history].reverse().find(i => i.role === 'user')
@@ -165,10 +165,9 @@ export class TaskRun {
       ['completed','stopped','running'].includes(prior.status))) throw new Error('Task scope changed. Start a new task.')
     const plan = payload.taskPlan ?? prior?.plan
     this.width = bounded(settings.toolConcurrency, 3, 8)
-    this.batch = bounded(plan?.batchSize || settings.taskBatchSize, 12, 50)
     this.timeout = bounded(settings.approvalTimeoutSeconds, 90, 3600) * 1000
     const pricing = resolveModelProfile(payload.imageModel || settings.defaultImageModel, settings.modelProfiles).pricing
-    this.price = plan?.perImageUSD ?? (pricing?.currency !== 'CNY' ? pricing?.perImage : undefined)
+    this.modelPrice = pricing?.currency !== 'CNY' ? pricing?.perImage : undefined
     const now = Date.now()
     this.task = {
       id: payload.requestId, workspaceRoot, endpointScope, workspaceId: payload.workspaceId, sessionId: payload.sessionId, agentId, mode,
@@ -176,11 +175,7 @@ export class TaskRun {
       model: payload.model, providerId: payload.providerId, imageModel: payload.imageModel || settings.defaultImageModel,
       imageProviderId: payload.imageProviderId, defaults: payload.imageDefaults, operations: [], calls: 0, images: 0, tokens: 0, estimatedUSD: 0,
       createdAt: now, ...prior, plan, status: 'running', reason: undefined, updatedAt: now,
-      limits: { ...limits,
-        maxTokensPerTask: plan?.maxTokens ?? limits?.maxTokensPerTask,
-        maxToolCallsPerTask: bounded(plan?.maxCalls, limits?.maxToolCallsPerTask ?? 30, 10000),
-        maxImagesPerTask: bounded(plan?.targetImages, limits?.maxImagesPerTask ?? 10, 5000),
-        maxCostPerSession: plan?.maxUSD ?? limits?.maxCostPerSession }
+      limits: planLimits(limits, plan), pendingLimits: undefined
     }
     for (const op of this.task.operations) {
       if (op.state === 'unknown' && payload.taskRun?.acknowledgeUnknown?.includes(op.id)) {
@@ -216,15 +211,51 @@ export class TaskRun {
     return images
   }
 
+  get batch() { return bounded(this.task.plan?.batchSize || this.settings.taskBatchSize, 12, 50) }
+  get price() { return this.task.plan?.perImageUSD ?? this.modelPrice }
+
+  savePlan(quotas: TaskPlan) {
+    if (this.task.status !== 'running' || this.signal.aborted || !validTaskQuotas(quotas)) return false
+    const { targetImages, maxCalls, maxTokens, maxUSD, perImageUSD, batchSize } = quotas
+    // The running task owns its tool scope, grants and output directory.
+    const plan = { ...this.task.plan, targetImages, maxCalls, maxTokens, maxUSD, perImageUSD, batchSize }
+    if (targetImages && !taskAllows(plan, 'generate_image')) return false
+    this.pending = { plan, limits: planLimits(this.limits, plan) }
+    this.publish()
+    return true
+  }
+
+  // Commit after billing the current model or tool step, before releasing its slot.
+  private applySavedPlan() {
+    if (!this.pending) return
+    this.task.plan = this.pending.plan
+    this.task.limits = this.pending.limits
+    this.pending = undefined
+    if (['tool_budget', 'token_budget', 'image_budget', 'cost_budget', 'missing_price'].includes(this.task.reason ?? '')) {
+      this.task.reason = this.exceeds(0)
+    }
+  }
+
+  completeStep() {
+    if (!this.pending) return
+    this.applySavedPlan()
+    this.publish()
+  }
+
   publish() {
     this.task.updatedAt = Date.now()
     const { requestId, itemId, sessionId, agentId } = this.payload
-    this.emit({ requestId, sessionId, itemId, agentId, type: 'task_update', task: structuredClone(this.task) })
+    // Persist the latest save immediately, without changing the plan seen by running operations.
+    const snapshot = this.pending ? { ...this.task, plan: this.pending.plan, pendingLimits: this.pending.limits } : this.task
+    this.emit({ requestId, sessionId, itemId, agentId, type: 'task_update', task: structuredClone(snapshot) })
   }
 
-  chargeImage() {
-    if (this.price == null) this.task.unpriced = true
-    else this.task.estimatedUSD += this.price
+  chargeImage(op: TaskOperation, price = op.unitPriceUSD) {
+    if (price == null) this.task.unpriced = true
+    else {
+      op.estimatedUSD = (op.estimatedUSD ?? 0) + price
+      this.task.estimatedUSD += price
+    }
   }
 
   chargeText(model: string, usage: TokenUsageInfo, previous?: TokenUsageInfo) {
@@ -252,14 +283,21 @@ export class TaskRun {
 
   private exceeds(images: number, replay = false) {
     const { operations, calls, limits, tokens, estimatedUSD } = this.task
-    const reserved = operations.reduce((n, op) => n + (op.state === 'running' || op.state === 'unknown' ?
-      Math.max(0, (op.requested || 0) - countImages(op)) : 0), 0)
     if (!replay && limits.maxToolCallsPerTask && calls >= limits.maxToolCallsPerTask) return 'tool_budget'
     if (limits.maxTokensPerTask && tokens >= limits.maxTokensPerTask) return 'token_budget'
+    if (!limits.maxCostPerSession && !(images && limits.maxImagesPerTask)) return
+    let reserved = 0, reservedUSD = 0
+    for (const op of operations) {
+      if (!op.requested || (op.state !== 'running' && op.state !== 'unknown')) continue
+      const units = Math.max(0, op.requested - countImages(op))
+      reserved += units
+      const price = op.unitPriceUSD === undefined ? this.price : op.unitPriceUSD
+      reservedUSD += units * (price ?? 0)
+    }
     if (images && limits.maxImagesPerTask && this.task.images + reserved + images > limits.maxImagesPerTask) return 'image_budget'
     if (limits.maxCostPerSession) {
       if (images && this.price == null) return 'missing_price'
-      if (estimatedUSD + (reserved + images) * (this.price ?? 0) - limits.maxCostPerSession > 1e-9) return 'cost_budget'
+      if (estimatedUSD + reservedUSD + images * (this.price ?? 0) - limits.maxCostPerSession > 1e-9) return 'cost_budget'
     }
   }
 
@@ -280,7 +318,7 @@ export class TaskRun {
   get exhausted() { return this.stalled || !!this.task.reason || !!this.exceeds(0) }
   get remaining() {
     const cap = this.task.limits.maxToolCallsPerTask
-    return cap ? Math.max(0, cap - this.task.calls) : 128
+    return cap ? Math.max(0, cap - this.task.calls) : Infinity
   }
 
   get replaying() { return !!this.replay && this.firstRound === false }
@@ -349,12 +387,13 @@ export class TaskRun {
           .filter((v): v is string => typeof v === 'string').map(v => redactSensitiveText(v)) : undefined
       }
       if (!replay) task.operations.push(op)
+      if (requested) op.unitPriceUSD = this.price ?? null
       op.state = 'running'
       delete op.pending
       if (!replay) task.calls++
       const active = invocations.get(signal) ?? new Map<string, Invocation>()
       invocations.set(signal, active)
-      active.set(call.id, { operation: op, args: call.arguments || '{}', late: replay?.pending })
+      active.set(call.id, { operation: op, args: call.arguments || '{}', plan: task.plan, late: replay?.pending })
       this.publish()
       try {
         const { payload } = await execute()
@@ -372,6 +411,7 @@ export class TaskRun {
       } finally {
         active.delete(call.id)
         op.endedAt = Date.now()
+        this.applySavedPlan()
         this.publish()
       }
     } finally {
@@ -390,6 +430,7 @@ export class TaskRun {
   }
 
   finish(error?: string) {
+    this.applySavedPlan()
     const t = this.task
     if (this.signal.aborted || error === 'ABORTED') {
       t.status = 'stopped'

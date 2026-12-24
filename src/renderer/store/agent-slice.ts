@@ -66,7 +66,7 @@ export function createAgentSlice(set: SetAppState, get: GetAppState): AgentSlice
         for (const task of session.agentTasks || []) {
           const pending = task.operations.find(op => op.pending?.ask.askId === askId)?.pending
           if (!pending) continue
-          return get().resumeTask(task.id, undefined, { askId, answer, skipped, approved: pending.ask.kind === 'confirmation' && !skipped && answer === pending.ask.options[0] })
+          return get().resumeTask(task.id, { askId, answer, skipped, approved: pending.ask.kind === 'confirmation' && !skipped && answer === pending.ask.options[0] })
         }
       }
       get().showToast(get().settings?.locale === 'zh_CN' ? '请求已结束' : 'Request no longer active')

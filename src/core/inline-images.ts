@@ -1,4 +1,4 @@
-import { recordAsset } from './task-run'
+import { recordAsset, taskFor } from './task-run'
 import type { GeneratedImageItem, ImageReceipt } from '@shared/types'
 import type { TextTurnOptions } from './text-turn'
 
@@ -9,7 +9,11 @@ export class InlineImages {
   private failure?: unknown
   private published = false
 
-  constructor(private readonly options: TextTurnOptions, private readonly attempt: number) {}
+  private readonly price: number | null
+
+  constructor(private readonly options: TextTurnOptions, private readonly attempt: number) {
+    this.price = taskFor(options.signal)?.price ?? null
+  }
 
   final(item: Record<string, unknown>, index: number, event: string) {
     if (item.type !== 'image_generation_call' || typeof item.result !== 'string' || !item.result) return false
@@ -32,7 +36,7 @@ export class InlineImages {
     this.pending.push(Promise.resolve().then(async () => {
       const path = await saveInlineImage(data)
       const file = { id: 'img_' + crypto.randomUUID(), path, revisedPrompt, receipt }
-      recordAsset(this.options.signal, requestId, file)
+      recordAsset(this.options.signal, requestId, file, this.price)
       if (!this.published) {
         const { sessionId, agentId, itemId } = this.options
         this.options.emit({ type: 'partial_image', imagePath: path, partialIndex: index, requestId, sessionId, agentId, itemId,

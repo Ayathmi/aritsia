@@ -559,7 +559,6 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
               workspaceId={workspace.id}
               locale={locale}
               entries={entries}
-              onOpenLightbox={setLightboxPath}
               tools={{
                 destination,
                 onOpenMerge: (item, image) => setMergeTarget({ item, image }),
