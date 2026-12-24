@@ -2,6 +2,12 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.25
+
+- Compare the projected input for the next request with the latest model call. See estimated token counts for conversation, tools and other context.
+- Keep long conversations within token and request size limits using rolling summaries, recent turns and local image references. Retry oversized requests with less history without repeating completed tools.
+- Browse generated images and streaming previews in a horizontal album. Open a thumbnail for details and prompts, or right-click or long-press to save, copy or attach an image.
+
 ## v1.0.24
 
 - Move the Task Center to a full-screen page with a responsive task list and detail view.

@@ -76,7 +76,7 @@ export function createTextEventsSlice(set: SetAppState, get: GetAppState, saves:
       // Per-step usage & speed update (Item #10: includes thinking steps, abort, and network error)
       if (ev.type === 'usage' && ev.usage) {
         const nextUsage = ev.usage
-        const contextTokens = nextUsage.contextTokens ?? nextUsage.totalTokens
+        const contextTokens = nextUsage.contextTokens
         const nextSpeed = ev.tokensPerSecond ?? nextUsage.tokensPerSecond
         set((prev) => ({
           sessions: prev.sessions.map((s) => {
@@ -88,10 +88,7 @@ export function createTextEventsSlice(set: SetAppState, get: GetAppState, saves:
                   sub.id === ev.agentId
                     ? {
                         ...sub,
-                        contextUsedTokens:
-                          contextTokens > 0
-                            ? contextTokens
-                            : sub.contextUsedTokens,
+                        contextUsedTokens: contextTokens ?? sub.contextUsedTokens,
                         items: sub.items.map((it) =>
                           it.id === ev.itemId ? { ...it, usage: nextUsage } : it
                         )
@@ -102,8 +99,7 @@ export function createTextEventsSlice(set: SetAppState, get: GetAppState, saves:
             }
             return {
               ...s,
-              contextUsedTokens:
-                contextTokens > 0 ? contextTokens : s.contextUsedTokens,
+              contextUsedTokens: contextTokens ?? s.contextUsedTokens,
               items: s.items.map((it) => (it.id === ev.itemId ? { ...it, usage: nextUsage } : it))
             }
           }),

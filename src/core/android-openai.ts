@@ -9,7 +9,8 @@ import { modelTrace, NetworkTrace } from './network-trace'
  * Platform-agnostic OpenAI / Multi-Provider Text & Image client for Android WebView,
  * routed through Kotlin OkHttp 4 (zero WebView CORS issues, native SSE streaming & multipart uploads).
  */
-import { textInstructions } from '@shared/agent-instructions'
+import { HISTORY_IMAGE_BYTES, prepareConversation } from './conversation-prompt'
+import { taskFor } from './task-run'
 import type {
   ApiEndpointConfig,
   AppSettings,
@@ -28,22 +29,15 @@ import type {
 import {
   normalizeBaseUrl,
   OFFICIAL_OPENAI_BASE_URL,
-  resolveModelProfile
+  getModelContextLimit
 } from '@shared/models'
-import {
-  buildModeSystemInstruction,
-  getChatCompletionsTools,
-  getResponsesApiTools
-} from '@shared/agent-tools'
 import {
   parseBase64ImageData,
   supportsGptImageStreaming
 } from '@shared/image-response'
 import {
-  buildOfficeAttachmentContextText,
   HttpRequestError,
   isLocalOnlyAttachment,
-  pruneHistoryForPrompt,
   resolveEffectiveImageConfig,
   resolveEffectiveTextConfig,
   retryEvent,
@@ -52,9 +46,8 @@ import {
   withAutoRetry
 } from './pure-engine'
 import { basename, guessImageMimeType, joinPath } from './path-utils'
-import { buildOfficeWorkingCopyContext } from './office-tools'
-import { buildGeneratedImageContext, getReferenceImageMimeType } from './generated-image-tools'
-import { prepareMessageTurn, runTextTurn, TextRequestError, type TextFrameDisposition, type TextProtocol, type TextSseEvent } from './text-turn'
+import { getReferenceImageMimeType } from './generated-image-tools'
+import { runTextTurn, TextRequestError, type TextFrameDisposition, type TextProtocol, type TextSseEvent } from './text-turn'
 import { geminiEndpoint, geminiHeaders, geminiImageBody } from './gemini'
 import { collectGeminiImages, geminiHttpFailure } from './gemini-images'
 import { listRemoteModels } from './model-discovery'
@@ -115,19 +108,6 @@ async function downloadImageNative(
   return res.path || filePath
 }
 
-async function getSendableAttachmentPathsNative(attachments?: AttachmentItem[]): Promise<string[]> {
-  if (!attachments || attachments.length === 0) return []
-  const out: string[] = []
-  for (const att of attachments) {
-    if (isLocalOnlyAttachment(att)) continue
-    const p = att.selection?.extractedPath || att.path
-    if (p && (await invokeNative<boolean>('fs.exists', { path: p }))) {
-      out.push(p)
-    }
-  }
-  return out
-}
-
 async function collectValidAttachmentDataUrisNative(
   attachments?: AttachmentItem[]
 ): Promise<string[]> {
@@ -185,6 +165,8 @@ export function runContextCompactionNative(params: {
   model: string
   items: TimelineItem[]
   requestId?: string
+  force?: boolean
+  signal?: AbortSignal
 }) {
   const endpoint = resolveEffectiveTextConfig(params.settings, params.providerId)
   const trace = modelTrace(params, 'text', params.model, endpoint.apiKey)
@@ -192,7 +174,10 @@ export function runContextCompactionNative(params: {
     endpoint, trace,
     model: params.model,
     items: params.items,
-    strategy: params.settings.compactionStrategy
+    strategy: params.settings.compactionStrategy,
+    contextLimit: getModelContextLimit(params.model, params.settings.modelProfiles),
+    force: params.force,
+    signal: params.signal
   }, async ({ url, headers, body }) => {
     const res = await invokeNative<NativeHttpResponse>('http.request', {
       requestId: params.requestId ?? crypto.randomUUID(),
@@ -317,8 +302,24 @@ export async function runTextStreamNativeWithRetry(
   const endpoint = validateEndpointBaseUrl(cfg.baseUrl)
   if (!endpoint.ok) throw new Error(endpoint.error || 'Invalid Text API Base URL')
   if (!cfg.apiKey && !endpoint.isLocalLoopback) throw new Error('Text API key is not configured')
-  if (cfg.apiType === 'responses') return executeResponsesNative(params, cfg.baseUrl, cfg.apiKey)
-  return executeMessageStreamNative(params, cfg.baseUrl, cfg.apiKey, cfg.apiType)
+  const { baseUrl, apiKey, apiType } = cfg
+  const { url, ...turn } = await prepareConversation(params.history, params.model, params.settings, {
+    ...params, currentUserId: taskFor(params.signal)?.task.userItemId, enableAdobeTools: false
+  }, apiType, baseUrl, async (path, historical) => {
+    if (!path || !await invokeNative<boolean>('fs.exists', { path })) return
+    if (historical && await invokeNative<number>('fs.fileSize', { path }) > HISTORY_IMAGE_BYTES) return
+    return fileToDataUri(path)
+  })
+  const trace = modelTrace(params, 'text', params.model, apiKey, params.history.flatMap(it => it.attachments ?? []))
+  return runTextTurn({
+    ...params, ...turn,
+    network: { trace, url },
+    maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
+    preferPreviousResponseId: apiType === 'responses' && new URL(baseUrl).hostname === 'api.openai.com',
+    saveInlineImage: (base64) => saveBase64ImageNative(base64, params.generatedDir, 'resp_img'),
+    request: (body, requestId, consume) =>
+      fetchTextStreamNative(trace, url, apiKey, apiType, params.signal, body, requestId, consume)
+  })
 }
 
 async function fetchTextStreamNative(
@@ -341,190 +342,6 @@ async function fetchTextStreamNative(
   trace.received(response.status, response.errorText)
   if (!response.ok) throw new TextRequestError(response.status, parseHttpErrorText(response.status, response.errorText || ''))
   return response.isJsonFallback ? response.text ?? '' : undefined
-}
-
-async function executeResponsesNative(
-  params: NativeStreamTextParams,
-  baseUrl: string,
-  apiKey: string
-): Promise<NativeStreamTextOutcome> {
-  const mode: ControlMode = params.controlMode || 'read_only'
-  const basePrompt = textInstructions(params.systemPromptOverride)
-  const systemText = `${basePrompt}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
-
-  const inputMessages: Array<Record<string, unknown>> = [
-    { role: 'developer', content: [{ type: 'input_text', text: systemText }] }
-  ]
-
-  const prunedHistory = pruneHistoryForPrompt(params.history, 6, params.settings.compactionStrategy)
-  for (const item of prunedHistory) {
-    if (item.compactionSummary?.summary) {
-      inputMessages.push({
-        role: 'developer',
-        content: [
-          {
-            type: 'input_text',
-            text: `[Compacted Earlier Conversation Summary]\n${item.compactionSummary.summary}`
-          }
-        ]
-      })
-      continue
-    }
-    if (item.role === 'system' && item.content.trim()) {
-      inputMessages.push({
-        role: 'developer',
-        content: [{ type: 'input_text', text: item.content }]
-      })
-    } else if (item.role === 'user' && item.mode === 'text') {
-      const content: Array<Record<string, unknown>> = []
-      const officeContext = buildOfficeAttachmentContextText(item.attachments)
-      const combinedText = [item.content.trim(), officeContext].filter(Boolean).join('\n\n')
-      if (combinedText) content.push({ type: 'input_text', text: combinedText })
-      for (const imgPath of await getSendableAttachmentPathsNative(item.attachments)) {
-        content.push({
-          type: 'input_image',
-          image_url: await fileToDataUri(imgPath),
-          detail: 'auto'
-        })
-      }
-      if (content.length > 0) inputMessages.push({ role: 'user', content })
-    } else if (item.role === 'assistant') {
-      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item), buildGeneratedImageContext(item)].filter(Boolean).join('\n\n')
-      if (text) inputMessages.push({
-        role: 'assistant',
-        content: [{ type: 'output_text', text }]
-      })
-    } else if (item.role === 'image_result' && item.images && item.images.length > 0) {
-      const roundTag = item.iterationRound ? ` (Iteration Round ${item.iterationRound})` : ''
-      const content: Array<Record<string, unknown>> = [
-        {
-          type: 'input_text',
-          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]\n${buildGeneratedImageContext(item)}`
-        }
-      ]
-      const firstImg = item.images.find((img) => img.receipt?.stage === 'final') || item.images[0]
-      if (firstImg?.path && (await invokeNative<boolean>('fs.exists', { path: firstImg.path }))) {
-        content.push({
-          type: 'input_image',
-          image_url: await fileToDataUri(firstImg.path),
-          detail: 'auto'
-        })
-      }
-      inputMessages.push({ role: 'user', content })
-    }
-  }
-
-  const profile = resolveModelProfile(params.model, params.settings.modelProfiles)
-  const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? '').trim()
-  const tools = getResponsesApiTools(mode, {
-    enableAdobeTools: false,
-    enableOfficeTools: params.settings.enableOfficeTools === true,
-    allowSubAgents: params.allowSubAgents ?? true
-  })
-
-  const requestFields: Record<string, unknown> = {}
-  if (profile.maxOutputTokens > 0) requestFields.max_output_tokens = profile.maxOutputTokens
-  if (profile.supportsReasoning && effectiveEffort && effectiveEffort !== 'off') {
-    requestFields.reasoning = { effort: effectiveEffort, summary: 'auto' }
-  }
-  const trace = modelTrace(params, 'text', params.model, apiKey, prunedHistory.flatMap((it) => it.attachments ?? []))
-  return runTextTurn({
-    ...params,
-    protocol: 'responses',
-    network: { trace, url: baseUrl + '/responses' },
-    initialInput: inputMessages,
-    requestFields,
-    tools,
-    maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
-    preferPreviousResponseId: new URL(baseUrl).hostname === 'api.openai.com',
-    saveInlineImage: (base64) => saveBase64ImageNative(base64, params.generatedDir, 'resp_img'),
-    generatedImages: params.generatedImages,
-    request: (body, requestId, consume) =>
-      fetchTextStreamNative(trace, baseUrl + '/responses', apiKey, 'responses', params.signal, body, requestId, consume)
-  })
-}
-
-async function executeMessageStreamNative(
-  params: NativeStreamTextParams,
-  baseUrl: string,
-  apiKey: string,
-  protocol: 'chat_completions' | 'gemini'
-): Promise<NativeStreamTextOutcome> {
-  const mode: ControlMode = params.controlMode || 'read_only'
-  const basePrompt = textInstructions(params.systemPromptOverride)
-  const systemText = `${basePrompt}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
-
-  const messages: Array<Record<string, unknown>> = [{ role: 'system', content: systemText }]
-  const prunedHistory = pruneHistoryForPrompt(params.history, 6, params.settings.compactionStrategy)
-
-  for (const item of prunedHistory) {
-    if (item.compactionSummary?.summary) {
-      messages.push({
-        role: 'system',
-        content: `[Compacted Earlier Conversation Summary]\n${item.compactionSummary.summary}`
-      })
-      continue
-    }
-    if (item.role === 'system' && item.content.trim()) {
-      messages.push({ role: 'system', content: item.content })
-    } else if (item.role === 'user' && item.mode === 'text') {
-      const imgPaths = await getSendableAttachmentPathsNative(item.attachments)
-      const officeContext = buildOfficeAttachmentContextText(item.attachments)
-      const combinedText = [item.content.trim(), officeContext].filter(Boolean).join('\n\n')
-      if (imgPaths.length === 0) {
-        if (combinedText) messages.push({ role: 'user', content: combinedText })
-      } else {
-        const parts: Array<Record<string, unknown>> = []
-        if (combinedText) parts.push({ type: 'text', text: combinedText })
-        for (const p of imgPaths) {
-          parts.push({
-            type: 'image_url',
-            image_url: { url: await fileToDataUri(p), detail: 'auto' }
-          })
-        }
-        messages.push({ role: 'user', content: parts })
-      }
-    } else if (item.role === 'assistant') {
-      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item), buildGeneratedImageContext(item)].filter(Boolean).join('\n\n')
-      if (text) messages.push({ role: 'assistant', content: text })
-    } else if (item.role === 'image_result' && item.images && item.images.length > 0) {
-      const roundTag = item.iterationRound ? ` (Iteration Round ${item.iterationRound})` : ''
-      const parts: Array<Record<string, unknown>> = [
-        {
-          type: 'text',
-          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]\n${buildGeneratedImageContext(item)}`
-        }
-      ]
-      const firstImg = item.images.find((img) => img.receipt?.stage === 'final') || item.images[0]
-      if (firstImg?.path && (await invokeNative<boolean>('fs.exists', { path: firstImg.path }))) {
-        parts.push({
-          type: 'image_url',
-          image_url: { url: await fileToDataUri(firstImg.path), detail: 'auto' }
-        })
-      }
-      messages.push({ role: 'user', content: parts })
-    }
-  }
-
-  const profile = resolveModelProfile(params.model, params.settings.modelProfiles)
-  const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? '').trim()
-  const tools = getChatCompletionsTools(mode, {
-    enableAdobeTools: false,
-    enableOfficeTools: params.settings.enableOfficeTools === true,
-    allowSubAgents: params.allowSubAgents ?? true
-  })
-
-  const { url, ...request } = prepareMessageTurn(protocol, baseUrl, messages, tools, profile, effectiveEffort)
-  const trace = modelTrace(params, 'text', params.model, apiKey, prunedHistory.flatMap((it) => it.attachments ?? []))
-  return runTextTurn({
-    ...params,
-    ...request,
-    network: { trace, url },
-    protocol,
-    maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
-    request: (body, requestId, consume) =>
-      fetchTextStreamNative(trace, url, apiKey, protocol, params.signal, body, requestId, consume)
-  })
 }
 
 // --- Multi-Provider Native Image Generation ---

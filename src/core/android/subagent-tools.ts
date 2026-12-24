@@ -146,7 +146,7 @@ export function createSubAgentTools(
         ...current,
         subAgents: current.subAgents?.map(x => x.id !== subId || x.status !== 'running' ? x : {
           ...x, status: 'completed', updatedAt: Date.now(),
-          contextUsedTokens: outcome.usage.contextTokens || outcome.usage.totalTokens,
+          contextUsedTokens: outcome.usage.contextTokens ?? x.contextUsedTokens,
           items: x.items.map(item => item.id !== assistantItemId ? item : {
             ...item, content: outcome.text, reasoning: outcome.reasoning,
             images: [...childToolCtx.generatedImages.values()],

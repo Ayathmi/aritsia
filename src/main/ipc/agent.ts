@@ -3,6 +3,7 @@ import { ipcMain } from 'electron'
 import type { TimelineItem } from '@shared/types'
 import { resolveUserAsk } from '../../core/pure-engine'
 import { runContextCompaction } from '../../core/compaction'
+import { getModelContextLimit } from '@shared/models'
 import { resolveEffectiveTextConfig } from '../openai-service'
 import type { IpcServices } from './services'
 
@@ -49,6 +50,7 @@ export function registerAgentHandlers(
         trace: modelTrace({ ...payload, audit, settings }, 'text', payload.model, endpoint.apiKey),
         model: payload.model,
         items: payload.items,
+        contextLimit: getModelContextLimit(payload.model, settings.modelProfiles),
         strategy: settings.compactionStrategy
       })
       const endAt = Date.now()

@@ -1,4 +1,3 @@
-import { imageReceiptLabel } from './image-receipt'
 import React, { useId, useMemo, useState } from 'react'
 import {
   ChevronDown,
@@ -26,7 +25,6 @@ import type {
   AskQuestionState,
   AssistantContentBlock,
   AttachmentItem,
-  GeneratedImageItem,
   Locale,
   TimelineItem,
   ToolCallRecord
@@ -37,7 +35,6 @@ import { VendorIcon } from '../ui/VendorIcon'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ChatImageActions } from './ChatImageActions'
 import { RetryStatus } from './RetryStatus'
-import { LiveImageStrip } from './LiveImageStrip'
 
 interface MessageItemProps {
   item: TimelineItem
@@ -103,7 +100,7 @@ const ToolCallInspectorRow: React.FC<{
   locale: Locale
   onOpenImageLightbox: (path: string) => void
 }> = ({ tc, locale, onOpenImageLightbox }) => {
-  const previews = tc.previewImages || []
+  const previews = tc.name === 'generate_image' ? [] : tc.previewImages || []
   const { expanded, toggle } = useMessageDetail()
   const toolLabel = tc.name.startsWith('mcp__')
     ? `MCP · ${tc.name.split('__').slice(2).join('__') || tc.name}`
@@ -354,72 +351,6 @@ const CompactionCheckpointCard: React.FC<{
         </div>
       )}
     </div>
-  )
-}
-
-const InlineGeneratedImages: React.FC<{
-  images: GeneratedImageItem[]
-  locale: Locale
-  onOpenImageLightbox: (path: string) => void
-}> = ({ images, locale, onOpenImageLightbox }) => {
-  const [expanded, setExpanded] = useState(true)
-  const contentId = useId()
-  const zh = locale === 'zh_CN'
-  const collapseLabel = zh ? '折叠生成结果' : 'Collapse image results'
-  const expandLabel = zh ? '展开生成结果' : 'Expand image results'
-  const toggleLabel = expanded ? collapseLabel : expandLabel
-
-  return (
-    <section className="w-full">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        aria-controls={contentId}
-        aria-label={toggleLabel}
-        title={toggleLabel}
-        onClick={() => setExpanded((value) => !value)}
-        className="app-no-drag ag-menu-item"
-      >
-        {expanded ? (
-          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
-        ) : (
-          <ChevronRight className="size-3.5 shrink-0" aria-hidden />
-        )}
-        <ImageIcon className="size-3.5 shrink-0" aria-hidden />
-        <span>{zh ? '生成结果' : 'Image results'}</span>
-        <span className="text-ag-muted">
-          {zh ? `${images.length} 张` : `${images.length} ${images.length === 1 ? 'image' : 'images'}`}
-        </span>
-      </button>
-      <div id={contentId} hidden={!expanded}>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-          {images.map((img) => {
-            const source = window.aritsia.toFileUrl(img.path)
-            return (
-              <div key={img.id} className="flex flex-col">
-                <button
-                  type="button"
-                  onClick={() => onOpenImageLightbox(img.path)}
-                  className="app-no-drag overflow-hidden rounded-xl bg-checkerboard"
-                >
-                  <img
-                    src={source}
-                    alt={zh ? '生成的图片' : 'Generated image'}
-                    className="w-full max-h-[300px] object-contain"
-                  />
-                </button>
-                {img.receipt && (
-                  <span className="text-xs text-ag-secondary break-words select-text">
-                    {imageReceiptLabel(img, zh)} · {img.receipt.event}
-                  </span>
-                )}
-                <ChatImageActions source={source} locale={locale} />
-              </div>
-            )
-          })}
-        </div>
-      </div>
-    </section>
   )
 }
 
@@ -713,16 +644,6 @@ export const MessageItem: React.FC<MessageItemProps> = ({
       )}
 
       {item.retry && <RetryStatus locale={locale} retry={item.retry} />}
-
-      {item.isStreaming && (item.liveImages?.length || item.images?.length) ? (
-        <LiveImageStrip images={[...(item.images || []), ...(item.liveImages || [])]} locale={locale} onOpen={onOpenImageLightbox} />
-      ) : item.images && item.images.length > 0 && (
-        <InlineGeneratedImages
-          images={item.images}
-          locale={locale}
-          onOpenImageLightbox={onOpenImageLightbox}
-        />
-      )}
 
       {item.error && (
         <div role="alert" className="flex items-start gap-2 py-2 text-[13px] text-ag-danger">

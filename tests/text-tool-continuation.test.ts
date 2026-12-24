@@ -5,6 +5,7 @@ import { executeSafeAgentTool, type AgentToolContext } from '../src/main/agent-e
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runTextStreamNativeWithRetry } from '../src/core/android-openai'
 import { createDefaultSettings } from '../src/core/pure-engine'
+import { contextTotal } from '../src/core/token-usage'
 import { canFailoverTextTurn, type TextProtocol } from '../src/core/text-turn'
 import { runTextStreamWithRetry, type StreamTextParams } from '../src/main/openai-service'
 
@@ -230,6 +231,27 @@ describe('desktop chat → generate_image → native Gemini', () => {
 })
 
 describe.each(hosts)('%s native Gemini turns', (host) => {
+  it('preserves a signed call across a context length rejection', async () => {
+    const part = { functionCall: { id: 'image', name: 'prepare_image_prompt', args: {} }, thoughtSignature: 'opaque-signature' }
+    const system = createHarness(host, 'gemini', (_, index) => {
+      if (!index) return { json: { candidates: [{ content: { parts: [part] }, finishReason: 'STOP' }] } }
+      if (index === 1) return { status: 400, json: { error: { message: 'maximum context length exceeded' } } }
+      return { json: { candidates: [{ content: { parts: [{ text: 'Done!' }] }, finishReason: 'STOP' }] } }
+    })
+    system.params.history.unshift(
+      { id: 'old', mode: 'text', role: 'user', createdAt: 0, content: 'original request' },
+      { id: 'reply', mode: 'text', role: 'assistant', createdAt: 0, content: 'earlier text '.repeat(7000) }
+    )
+    const outcome = await system.run()
+    expect(outcome.text).toBe('Done!')
+    expect(system.executeTool).toHaveBeenCalledTimes(1)
+    expect(system.requests).toHaveLength(3)
+    expect((system.requests[2].contents as Data[]).slice(-2)).toEqual([
+      { role: 'model', parts: [part] },
+      { role: 'user', parts: [{ functionResponse: { name: 'prepare_image_prompt', id: 'image', response: { ok: true, id: 'image' } } }] }
+    ])
+  })
+
   it('uses signed parallel function calls, grouped replies, and the native streaming endpoint', async () => {
     const thought = { thought: true, text: 'Plan.' }
     const first = { functionCall: { id: 'first', name: 'prepare_image_prompt', args: { prompt: 'A' } }, thoughtSignature: 'first-sig' }
@@ -278,6 +300,7 @@ describe.each(hosts)('%s native Gemini turns', (host) => {
       text: 'Done!', reasoning: 'Plan.', responseId: 'final-turn',
       usage: { inputTokens: 300, outputTokens: 85, reasoningTokens: 25, contextTokens: 210, totalTokens: 385 }
     })
+    expect(contextTotal(result.usage.contextBreakdown!)).toBe(210)
   })
 
   it('ends tool calls at the task limit and preserves the last function response', async () => {
@@ -306,6 +329,37 @@ describe.each(hosts)('%s native Gemini turns', (host) => {
 })
 
 describe.each(combinations)('$host $protocol text continuation', ({ host, protocol }) => {
+  it('shrinks a rejected continuation without repeating parallel tools or dropping their results', async () => {
+    const system = createHarness(host, protocol, (_, index) => {
+      if (!index) return calls(protocol, ['first', 'second'])
+      if (index === 1) return { status: 413, json: { error: { message: 'Request Entity Too Large' } } }
+      return answer(protocol)
+    })
+    system.params.history.unshift(
+      { id: 'old', mode: 'text', role: 'user', createdAt: 0, content: 'Keep the heading' },
+      { id: 'long', mode: 'text', role: 'assistant', createdAt: 0, content: 'earlier text '.repeat(7000) + 'last detail' }
+    )
+    const { usage, text } = await system.run()
+    expect(text).toBe('Final answer.')
+    expect(system.executeTool).toHaveBeenCalledTimes(2)
+    expect(system.requests).toHaveLength(3)
+    const retry = JSON.stringify(system.requests[2])
+    expect(retry.length).toBeLessThan(JSON.stringify(system.requests[1]).length / 2)
+    expect(retry).toContain('Complete the workflow')
+    expect(retry).toContain('last detail')
+    const retryItems = (system.requests[2].input ?? system.requests[2].messages) as Data[]
+    expect(retryItems.slice(-2).map(item => item.call_id ?? item.tool_call_id)).toEqual(['first', 'second'])
+    expect(usage).toMatchObject({ totalTokens: 500, contextTokens: 270, contextReduced: true })
+    expect(contextTotal(usage.contextBreakdown!)).toBe(270)
+  })
+
+  it('surfaces a 413 once when only the required input remains', async () => {
+    const system = createHarness(host, protocol, () => ({ status: 413, json: { error: { message: 'Too large' } } }))
+    await expect(system.run()).rejects.toThrow()
+    expect(system.requests).toHaveLength(1)
+    expect(system.executeTool).not.toHaveBeenCalled()
+  })
+
   it('completes more than ten tool rounds and retains each provider’s continuation state', async () => {
     const totalCalls = 12
     const system = createHarness(host, protocol, (body, index) => {
@@ -325,6 +379,7 @@ describe.each(combinations)('$host $protocol text continuation', ({ host, protoc
     const result = await system.run()
     expect(result.text).toBe('Final answer.')
     expect(result.usage).toMatchObject({ inputTokens: 2650, outputTokens: 380, contextTokens: 270, totalTokens: 3030 })
+    expect(contextTotal(result.usage.contextBreakdown!)).toBe(270)
     expect(system.executeTool).toHaveBeenCalledTimes(totalCalls)
   })
 

@@ -52,6 +52,8 @@ import {
   runAdobeJsx
 } from './adobe-bridge'
 import { runImageGenerationWithRetry, runTextStreamWithRetry } from './openai-service'
+import { compactTextHistory } from './ipc/auto-compaction'
+import { insertCompactionCheckpoint } from '@shared/timelineQueue'
 
 /**
  * Strictly validates that a candidate file path resides within one of the allowed workspace/session roots.
@@ -1251,7 +1253,7 @@ async function dispatchAgentTool(
         ctx.subAgentManager.updateSubAgent(ctx.sessionId, sub.id, (prev) => ({
           ...prev,
           status: prev.status === 'stopped' ? 'stopped' : 'completed',
-          contextUsedTokens: subOutcome.usage.contextTokens || subOutcome.usage.totalTokens || prev.contextUsedTokens,
+          contextUsedTokens: subOutcome.usage.contextTokens ?? prev.contextUsedTokens,
           items: prev.items.map((it) =>
             it.id === assistantItemId
               ? {
@@ -1425,20 +1427,33 @@ async function dispatchAgentTool(
         }
 
         try {
-          const subOutcome = await runTextStreamWithRetry({
-            audit: ctx.auditLog,
+          const turn = {
             requestId: childToolCtx.requestId,
             sessionId: ctx.sessionId,
+            workspaceId: ctx.workspaceId,
             agentId: targetId,
             itemId: assistantItemId,
-            settings: ctx.settings,
             providerId: targetSub.selectedTextProviderId || ctx.textProviderId,
             model: targetSub.selectedTextModel,
-            controlMode: ctx.controlMode,
+            controlMode: ctx.controlMode
+          }
+          const prompt = {
             allowSubAgents: true,
             systemPromptOverride: `You are continuable SubAgent "${targetSub.title}" (Role: ${targetSub.role}) under parent "${activeAgentId}". Respond to your parent's follow-up message concisely.`,
-            mcpTools: ctx.mcpManager?.getAllDiscoveredTools(),
-            history: nextHistory,
+            mcpTools: ctx.mcpManager?.getAllDiscoveredTools()
+          }
+          childToolCtx.history = await compactTextHistory({ ...turn, history: nextHistory }, ctx.settings,
+            childCtrl.signal, targetId, ctx.emitText, event => ctx.onTrace?.(event), ctx.auditLog, {
+              ...prompt,
+              saveCheckpoint: checkpoint => ctx.subAgentManager!.updateSubAgent(ctx.sessionId, targetId, prev => ({
+                ...prev, items: insertCompactionCheckpoint(prev.items, checkpoint)
+              }))
+            })
+          const subOutcome = await runTextStreamWithRetry({
+            ...turn, ...prompt,
+            audit: ctx.auditLog,
+            settings: ctx.settings,
+            history: childToolCtx.history,
             generatedDir: ctx.generatedDir,
             generatedImages: childToolCtx.generatedImages,
             signal: childCtrl.signal,
@@ -1451,7 +1466,7 @@ async function dispatchAgentTool(
           ctx.subAgentManager.updateSubAgent(ctx.sessionId, targetId, (prev) => ({
             ...prev,
             status: prev.status === 'stopped' ? 'stopped' : 'completed',
-            contextUsedTokens: subOutcome.usage.contextTokens || subOutcome.usage.totalTokens || prev.contextUsedTokens,
+            contextUsedTokens: subOutcome.usage.contextTokens ?? prev.contextUsedTokens,
             items: prev.items.map((it) =>
               it.id === assistantItemId
                 ? {
@@ -1485,6 +1500,16 @@ async function dispatchAgentTool(
             exitCode: 0,
             payload: { ok: true, subAgentId: targetId, response: subOutcome.text }
           }
+        } catch (error) {
+          const stopped = childCtrl.signal.aborted
+          ctx.subAgentManager.updateSubAgent(ctx.sessionId, targetId, prev => ({
+            ...prev, status: stopped ? 'stopped' : 'error',
+            items: prev.items.map(it => it.id === assistantItemId
+              ? { ...it, isStreaming: false, isReasoningActive: false,
+                  error: stopped ? undefined : error instanceof Error ? error.message : String(error) }
+              : it)
+          }))
+          throw error
         } finally {
           ctx.signal.removeEventListener('abort', onParentAbort)
           ctx.subAgentManager.clearController(targetId, childCtrl)

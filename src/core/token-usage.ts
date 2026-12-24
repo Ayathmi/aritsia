@@ -1,4 +1,4 @@
-import type { TokenUsageInfo } from '@shared/types'
+import type { ContextBreakdown, TokenUsageInfo } from '@shared/types'
 import type { Counter } from './tokenizer'
 
 type Data = Record<string, unknown>
@@ -33,29 +33,89 @@ export function estimateImageTokens(model: string, width = 1024, height = 1024, 
   return base + tile * Math.ceil(width * ratio / 512) * Math.ceil(height * ratio / 512)
 }
 
-/** Count only model-visible input, including tool declarations and results. */
-export function estimateRequestTokens(body: Data, model: string, count: Counter): number {
-  function part(value: unknown): number {
-    if (!value) return 0
-    if (typeof value === 'string') return count(value)
-    if (Array.isArray(value)) return value.reduce((n, v) => n + part(v), 0)
-    const v = value as Data
-    if (v.image_url || v.inlineData || v.fileData || v.type === 'image_generation_call') {
-      return estimateImageTokens(model, undefined, undefined, String(v.detail ?? (v.image_url as Data)?.detail ?? 'auto'))
+// Dimensions are local measurement metadata. Do not serialize them into provider payloads.
+const sizes = new WeakMap<object, { width?: number; height?: number }>()
+export function rememberImageSize<T extends object>(part: T, source: { width?: number; height?: number }): T {
+  const { width, height } = sizes.get(source) ?? source
+  sizes.set(part, { width, height })
+  return part
+}
+
+export const contextTotal = (value: ContextBreakdown) => value.conversation + value.tools + value.other
+
+/** Classify the actual protocol payload; wire-only base64, IDs and options are not prompt text. */
+export function measureRequest(body: Data, model: string, count: Counter): ContextBreakdown {
+  const usage = { conversation: 0, tools: 0, other: 3 }
+  const add = (value: unknown, bucket: keyof ContextBreakdown, assistant = false) => {
+    if (!value) return
+    if (typeof value === 'string') {
+      const divider = assistant ? value.indexOf('[Tool activity]\n') : -1
+      if (divider >= 0) {
+        usage.conversation += count(value.slice(0, divider))
+        usage.tools += count(value.slice(divider))
+      } else usage[bucket] += count(value)
+      return
     }
-    if (v.functionCall || v.functionResponse) return count(JSON.stringify(v.functionCall || v.functionResponse))
-    return part(v.text || v.refusal || v.parts || v.summary)
+    if (Array.isArray(value)) {
+      for (const part of value) add(part, bucket, assistant)
+      return
+    }
+    const part = value as Data
+    if (part.image_url || part.inlineData || part.fileData || part.type === 'image_generation_call') {
+      const dimensions = sizes.get(part)
+      usage.other += estimateImageTokens(model, dimensions?.width, dimensions?.height,
+        String(part.detail ?? (part.image_url as Data)?.detail ?? 'auto'))
+    } else if (part.thought) {
+      add(part.text, 'other')
+    } else if (part.functionCall || part.functionResponse) {
+      usage.tools += count(JSON.stringify(part.functionCall ?? part.functionResponse))
+    } else {
+      add(part.text ?? part.refusal ?? part.parts ?? part.summary, bucket, assistant)
+    }
   }
-  const messages = (body.messages ?? body.contents ?? body.input ?? []) as Data[]
-  let tokens = 3 + part(body.instructions) + part(body.systemInstruction)
-  if (body.tools) tokens += count(JSON.stringify(body.tools))
-  for (const message of messages) {
-    tokens += 3 + part(message.role) + part(message.content ?? message.parts ?? message)
-    tokens += part(message.reasoning_content) + part(message.output)
-    if (message.type === 'function_call') tokens += part(message.name) + part(message.arguments)
-    if (message.tool_calls) tokens += count(JSON.stringify(message.tool_calls))
+  add(body.instructions, 'other')
+  add(body.systemInstruction, 'other')
+  if (Array.isArray(body.tools) && body.tools.length) usage.tools += count(JSON.stringify(body.tools))
+  const messages = body.messages ?? body.contents ?? body.input
+  if (typeof messages === 'string') add(messages, 'conversation')
+  if (Array.isArray(messages)) for (const message of messages as Data[]) {
+    const role = message.role
+    const bucket = role === 'tool' || message.type === 'function_call' || message.type === 'function_call_output'
+      ? 'tools' : role === 'user' || role === 'assistant' || role === 'model' ? 'conversation' : 'other'
+    usage.other += 3
+    add(role, 'other')
+    add(message.content ?? message.parts ?? message, bucket, role === 'assistant' || role === 'model')
+    add(message.reasoning_content, 'other')
+    if (message.type === 'function_call') {
+      add(message.name, 'tools')
+      add(message.arguments, 'tools')
+    }
+    add(message.output, 'tools')
+    if (message.tool_calls) usage.tools += count(JSON.stringify(message.tool_calls))
   }
-  return tokens
+  return usage
+}
+
+export function estimateRequestTokens(body: Data, model: string, count: Counter): number {
+  return contextTotal(measureRequest(body, model, count))
+}
+
+// Calibrate the two sides separately: e.g. an exact server output count cannot inflate the tool schemas.
+function scale(value: ContextBreakdown, total: number): ContextBreakdown {
+  const estimated = contextTotal(value)
+  if (!estimated) return { conversation: 0, tools: 0, other: total }
+  const conversation = Math.round(value.conversation * total / estimated)
+  const tools = Math.round((value.conversation + value.tools) * total / estimated) - conversation
+  return { conversation, tools, other: total - conversation - tools }
+}
+
+export function measureStep(input: ContextBreakdown, inputTokens: number, visible: number, calls: number,
+  reasoning: number, outputTokens: number): ContextBreakdown {
+  const prompt = scale(input, inputTokens)
+  const thought = Math.min(reasoning, outputTokens)
+  const reply = scale({ conversation: visible, tools: calls, other: 0 }, outputTokens - thought)
+  return { conversation: prompt.conversation + reply.conversation, tools: prompt.tools + reply.tools,
+    other: prompt.other + reply.other + thought }
 }
 
 export interface RoundUsage {

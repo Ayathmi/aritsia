@@ -822,9 +822,18 @@ export interface AttachmentItem {
   }
 }
 
+export interface ContextBreakdown {
+  conversation: number
+  tools: number
+  other: number
+}
+
 export interface TokenUsageInfo {
   /** Latest model invocation. Totals below include all tool continuations. */
   contextTokens?: number
+  /** Estimated shares of the most recent invocation, normalized to contextTokens. */
+  contextBreakdown?: ContextBreakdown
+  contextReduced?: boolean
   estimated?: boolean
   contextEstimated?: boolean
   inputTokens: number

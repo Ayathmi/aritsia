@@ -4,13 +4,12 @@ import { outputFolder } from '@shared/agent-task'
 import { TaskRun, replayContext, taskEndpointScope } from '../task-run'
 import { workspaceInstructions } from '@shared/agent-instructions'
 import { TurnNotices } from '../task-notices'
-import { getModelContextLimit } from '@shared/models'
 import { insertCompactionCheckpoint } from '@shared/timelineQueue'
 import type { ControlMode, GeneratedImageItem, TimelineItem, TokenUsageInfo } from '@shared/types'
 import { runContextCompactionNative } from '../android-openai'
 import { joinPath, sanitizeFsName } from '../path-utils'
-import { estimateNextContext } from '../context-tokens'
-import { getActiveContextSlice, isAbortError, shouldAutoCompact } from '../pure-engine'
+import { compactionDecision } from '../context-tokens'
+import { getActiveContextSlice, isAbortError } from '../pure-engine'
 import type { GenerationServices } from './generation-services'
 import type { ModelRequests } from './model-requests'
 import type { ExecuteTool } from './tool-context'
@@ -66,20 +65,21 @@ export function createTextSender(
         detail: `${(lastUser?.content || '').slice(0, 8000)}${userAttNote}`.trim()
       })
 
-      let effectiveHistory = payload.history
-      const ctxLimit = getModelContextLimit(payload.model, settings.modelProfiles)
-      const canCompact = settings.autoCompactionEnabled !== false &&
-        effectiveHistory.length > (settings.compactionStrategy?.keepRecentTurns ?? 4)
-      if (canCompact && shouldAutoCompact(await estimateNextContext(effectiveHistory, payload.model, settings, {
-        workspace, controlMode, activeGoal: payload.activeGoal
-      }), ctxLimit, settings)) {
+      let effectiveHistory = getActiveContextSlice(payload.history)
+      const decision = await compactionDecision(effectiveHistory, payload.model, settings, {
+        workspace, controlMode, providerId: payload.providerId, activeGoal: payload.activeGoal,
+        currentUserId: payload.taskRun?.task.userItemId
+      })
+      if (decision !== 'keep') {
         const cmpStart = Date.now()
         const cmpOutcome = await runContextCompactionNative({
           audit,
           settings,
           providerId: payload.providerId,
           model: payload.model,
-          items: effectiveHistory,
+          items: payload.history,
+          force: decision === 'force',
+          signal,
           requestId: payload.requestId
         })
         if (cmpOutcome) {

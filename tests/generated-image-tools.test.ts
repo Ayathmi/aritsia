@@ -238,8 +238,35 @@ describe('Generated image references shared by desktop and Android Agent tools',
     expect(generatedImages.get(image.id)).toEqual(image)
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'inline_image', imageId: image.id }))
     const secondRequest = request.mock.calls[1][0]
+    expect(JSON.stringify(secondRequest)).not.toContain('fake-image-base64')
+    expect(secondRequest.input[0].content[0].text).toContain(image.id)
     const toolOutput = secondRequest.input.find((entry: { type: string }) => entry.type === 'function_call_output')
     expect(JSON.parse(toolOutput.output)).toMatchObject({ images: [{ image_id: image.id, fileName: 'inline.png' }] })
     expect(toolOutput.output).not.toContain(inline.path)
+  })
+
+  it('opens a fresh stream and saves an inline image after a rejected Responses SSE attempt', async () => {
+    const emit = vi.fn()
+    const saveInlineImage = vi.fn(async () => inline.path)
+    const request = vi.fn()
+      .mockImplementationOnce((_body, _requestId, consume) => {
+        consume({ data: JSON.stringify({ type: 'response.failed', response: {
+          status: 'failed', error: { message: 'context_length_exceeded' }
+        } }) })
+      })
+      .mockImplementationOnce((_body, _requestId, consume) => {
+        consume({ data: JSON.stringify({ type: 'response.completed', response: {
+          status: 'completed', output: [{ type: 'image_generation_call', id: 'fresh', result: 'fresh-image' }]
+        } }) })
+      })
+    const result = await runTextTurn({
+      protocol: 'responses', model: 'test', requestId: 'resume', sessionId: 'session', itemId: 'item',
+      initialInput: [{ role: 'user', content: 'earlier '.repeat(10000) }, { role: 'user', content: 'current' }],
+      tools: [], requestFields: {}, signal: new AbortController().signal, emit, request, saveInlineImage
+    })
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(saveInlineImage).toHaveBeenCalledExactlyOnceWith('fresh-image')
+    expect(result.inlineImages).toHaveLength(1)
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'inline_image', imagePath: inline.path }))
   })
 })

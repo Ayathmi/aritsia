@@ -4,8 +4,6 @@ import {
   Copy,
   Wand2,
   Gauge,
-  Database,
-  Clock,
   Target,
   Square,
   ArrowRight,
@@ -21,16 +19,17 @@ import {
   Check
 } from 'lucide-react'
 import type { AttachmentItem, GeneratedImageItem, Session, TimelineItem, Workspace } from '@shared/types'
-import { useContextUsage } from './useContextUsage'
-import { getModelContextLimit } from '@shared/models'
+import { getActiveContextSlice } from '../../../core/pure-engine'
+import { ContextMeter } from './ContextMeter'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidPhoneLayout } from '../../utils/android-layout'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { MessageItem } from './MessageItem'
 import { RetryStatus } from './RetryStatus'
-import { LiveImageStrip } from './LiveImageStrip'
-import { GeneratedImageCard } from './GeneratedImageCard'
+import { GeneratedImageAlbum, type AlbumHandle } from './GeneratedImageAlbum'
+import { EmptyImageResult } from './GeneratedImageCard'
+import { albumDestination, collectAlbum, imageAttachment } from './image-album'
 import { Composer } from './Composer'
 import { AnchoredPopover } from '../ui/AnchoredPopover'
 import { SubAgentTreePopover } from './SubAgentTreePopover'
@@ -80,7 +79,14 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const activeTextTask = activeTextTasks[activeSubAgent ? activeSubAgent.id : session.id]
   const activeImageTask = activeSubAgent ? undefined : activeImageTasks[session.id]
   const progressImages = activeImageTask?.liveImages
-  const queuedImages = activeSubAgent ? [] : timelineQueues[session.id]?.pendingImages.flatMap(item => item.images ?? []) ?? []
+  const album = useRef<AlbumHandle>(null)
+  const destination = React.useMemo(() =>
+    albumDestination(activeSubAgent?.mode, () => setActiveSubAgent(session.id, null)),
+    [activeSubAgent?.mode, session.id, setActiveSubAgent])
+  const pendingImages = timelineQueues[session.id]?.pendingImages
+  const { entries, messages } = React.useMemo(() =>
+    collectAlbum(visibleItems, pendingImages, activeSubAgent ? session.items : undefined),
+    [visibleItems, pendingImages, session.items, activeSubAgent])
   const isCompacting = Boolean(compactingSessions[session.id])
 
   const contextPoint = useRef<HTMLSpanElement>(null)
@@ -128,7 +134,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
   useEffect(() => {
     timelineEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [visibleItems.length, activeSubAgent?.id, Boolean(progressImages?.length)])
+  }, [session.id, messages.length, activeSubAgent?.id, Boolean(entries.length), activeImageTask?.requestId])
 
   // Global keyboard shortcut Ctrl/Cmd+Shift+C for "Extract as Image Prompt"
   useEffect(() => {
@@ -137,6 +143,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         const sel = window.getSelection()?.toString() || ''
         if (sel.trim().length > 0) {
           e.preventDefault()
+          destination.attachToMain?.()
           extractPromptToComposer(sel)
           showToast(t(locale, 'extractedPromptToast'))
         }
@@ -144,7 +151,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [extractPromptToComposer, locale, showToast])
+  }, [destination, extractPromptToComposer, locale, showToast])
 
   // Android / touch text selection watcher -> floating "Extract as Image Prompt" pill
   useEffect(() => {
@@ -157,14 +164,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
     return () => document.removeEventListener('selectionchange', onSelectionChange)
   }, [isAndroid])
 
-  const activeTextModel =
-    activeSubAgent?.selectedTextModel || session.selectedTextModel || settings.defaultTextModel
-  const contextLimit = getModelContextLimit(activeTextModel, settings.modelProfiles)
-  const { tokens: contextUsed, estimated } = useContextUsage(
-    workspace, session, activeSubAgent, activeTextModel, Boolean(activeTextTask)
-  )
-  const contextLabel = (estimated ? '≈' : '') + contextUsed.toLocaleString()
-  const contextPct = Math.min(100, Math.round((contextUsed / Math.max(1, contextLimit)) * 100))
+  const canCompact = !isCompacting && !activeTextTask && activeSubAgent?.status !== 'running' &&
+    getActiveContextSlice(visibleItems).length > Math.max(2, settings.compactionStrategy?.keepRecentTurns ?? 4)
 
   const handleCopyText = async () => {
     if (!ctxMenu) return
@@ -174,25 +175,15 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
 
   const handleExtractPrompt = () => {
     if (!ctxMenu) return
+    destination.attachToMain?.()
     extractPromptToComposer(ctxMenu.text)
     showToast(t(locale, 'extractedPromptToast'))
     setCtxMenu(null)
   }
 
   const handleEditGenerated = (img: GeneratedImageItem) => {
-    addAttachments([
-      {
-        id: `att_gen_${Date.now()}`,
-        kind: 'image',
-        name: img.path.split(/[\\/]/).pop() || 'generated.png',
-        path: img.path,
-        sourcePath: img.path,
-        mimeType: 'image/png',
-        width: img.width,
-        height: img.height,
-        hasAlpha: true
-      }
-    ])
+    destination.generateInMain?.()
+    addAttachments([imageAttachment(img)])
     const activeMode = session.controlMode || settings.controlMode
     if (activeMode !== 'accelerate' && activeMode !== 'unrestricted') {
       setComposerMode('image')
@@ -200,17 +191,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   }
 
   const openMaskEditorForImage = (img: GeneratedImageItem) => {
-    setMaskTargetAttachment({
-      id: `att_mask_${Date.now()}`,
-      kind: 'image',
-      name: img.path.split(/[\\/]/).pop() || 'round_image.png',
-      path: img.path,
-      sourcePath: img.path,
-      mimeType: 'image/png',
-      width: img.width,
-      height: img.height,
-      hasAlpha: true
-    })
+    setMaskTargetAttachment(imageAttachment(img))
   }
 
   const openMaskEditorForLatestRound = () => {
@@ -297,6 +278,14 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             <span className="sr-only sm:not-sr-only">{t(locale, 'traceViewBtn')}</span>
           </button>
 
+          {!!entries.length && (
+            <button type="button" className="ag-toolbar-action" onClick={() => album.current?.reveal()}
+              title={locale === 'zh_CN' ? '生成相册' : 'Generated images'}>
+              <ImageIcon size={15} aria-hidden />
+              <span className="sr-only sm:not-sr-only">{locale === 'zh_CN' ? '相册' : 'Gallery'}</span>
+              <span className="tabular-nums">{entries.length}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setHistoryModalOpen(true)}
@@ -319,34 +308,18 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             </div>
           )}
 
-          <div
-            className="flex items-center gap-1.5 sm:gap-2 text-ag-secondary"
-            title={`${t(locale, 'contextOccupancyLabel')} ${contextLabel} / ${contextLimit.toLocaleString()}`}
-          >
-            <Database className="w-3.5 h-3.5 text-ag-muted shrink-0" />
-            <span className="hidden sm:inline text-ag-muted">{t(locale, 'contextOccupancyLabel')}</span>
-            <span className="sr-only sm:not-sr-only tabular-nums text-ag-text">
-              {contextLabel} / {contextLimit.toLocaleString()}
-            </span>
-            <span className="sm:hidden tabular-nums text-ag-text" aria-hidden="true">{estimated && '≈'}{contextPct}%</span>
-            <div className="hidden sm:block w-14 h-1.5 rounded-full bg-ag-hover overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  contextPct >= (settings.compactionThresholdPercent || 90)
-                    ? 'bg-red-400'
-                    : contextPct > 65
-                      ? 'bg-ag-warn'
-                      : 'bg-ag-accent'
-                }`}
-                style={{ width: `${Math.max(2, contextPct)}%` }}
-              />
-            </div>
-          </div>
+          <ContextMeter
+            key={activeSubAgent?.id ?? session.id}
+            workspace={workspace}
+            session={session}
+            subAgent={activeSubAgent}
+            activeItemId={activeTextTask?.itemId}
+          />
 
           {(!activeSubAgent || activeSubAgent.mode === 'continuable') && (
             <button
               type="button"
-              disabled={isCompacting || visibleItems.length < 4}
+              disabled={!canCompact}
               onClick={() => void compactSessionContext(session.id)}
               title={t(locale, 'compactNowBtn')}
               className="ag-toolbar-action"
@@ -540,20 +513,9 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             </div>
           )}
 
-          {visibleItems.map((item) =>
+          {messages.map((item) =>
             item.role === 'image_result' ? (
-              item.isStreaming && activeImageTask?.itemId === item.id ? null : (
-                <GeneratedImageCard
-                  key={item.id}
-                  workspaceId={workspace.id}
-                  item={item}
-                  onOpenMerge={(it, img) => setMergeTarget({ item: it, image: img })}
-                  onOpenLightbox={setLightboxPath}
-                  onEditGenerated={handleEditGenerated}
-                  onMaskGenerated={openMaskEditorForImage}
-                  onAnnotateGenerated={setAnnotateTarget}
-                />
-              )
+              <EmptyImageResult key={item.id} item={item} locale={locale} destination={destination} />
             ) : (
               <MessageItem
                 key={item.id}
@@ -587,28 +549,25 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
                 )}
               </div>
               {activeImageTask.retry && <RetryStatus locale={locale} retry={activeImageTask.retry} />}
-
-              {progressImages?.length ? (
-                <LiveImageStrip key={activeImageTask.requestId} locale={locale} images={progressImages} onOpen={setLightboxPath} />
-              ) : (
-                <div className="flex items-center gap-2 text-ag-secondary">
-                  {!activeImageTask.retry && <div className="size-4 shrink-0 rounded-full border-2 border-ag-accent/30 border-t-ag-accent animate-spin" />}
-                  <span className="text-[13px] line-clamp-3">
-                    {activeImageTask.params.prompt}
-                  </span>
-                </div>
-              )}
             </div>
           )}
 
-          {queuedImages.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2 py-2 text-xs text-ag-accent">
-                <Clock className="w-3.5 h-3.5 animate-pulse" />
-                <span>{t(locale, 'queuedImageHint')}</span>
-              </div>
-              <LiveImageStrip images={queuedImages} locale={locale} onOpen={setLightboxPath} />
-            </div>
+          {entries.length > 0 && (
+            <GeneratedImageAlbum
+              key={activeSubAgent?.id ?? session.id}
+              ref={album}
+              workspaceId={workspace.id}
+              locale={locale}
+              entries={entries}
+              onOpenLightbox={setLightboxPath}
+              tools={{
+                destination,
+                onOpenMerge: (item, image) => setMergeTarget({ item, image }),
+                onEditGenerated: handleEditGenerated,
+                onMaskGenerated: openMaskEditorForImage,
+                onAnnotateGenerated: setAnnotateTarget
+              }}
+            />
           )}
 
           <div ref={timelineEndRef} />
@@ -629,6 +588,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
+              destination.attachToMain?.()
               extractPromptToComposer(touchSelectionText)
               showToast(t(locale, 'extractedPromptToast'))
               window.getSelection()?.removeAllRanges()
@@ -731,6 +691,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         }}
         onApplied={(_attachmentId, selectionInfo, maskDataUrl, draftOptions) => {
           if (maskTargetAttachment) {
+            destination.attachToMain?.()
             addAttachments([
               {
                 ...maskTargetAttachment,
@@ -772,6 +733,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         sessionId={session.id}
         onClose={() => setAnnotateTarget(null)}
         onSubmitFeedback={({ feedbackText, annotatedAttachment, maskedAttachment }) => {
+          destination.attachToMain?.()
           addAttachments(
             maskedAttachment ? [annotatedAttachment, maskedAttachment] : [annotatedAttachment]
           )
@@ -789,6 +751,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         workspaceId={workspace.id}
         onClose={() => setHistoryModalOpen(false)}
         onReuseParams={(p) => {
+          destination.generateInMain?.()
           setComposerMode('image')
           setComposerPrompt(p.prompt)
           setImageOptions({

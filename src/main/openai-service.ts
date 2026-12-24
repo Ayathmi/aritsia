@@ -5,7 +5,8 @@ import {
 import type { NetworkRecorder } from '@shared/request-audit'
 import type { ToolRejectionHandler } from '../core/tool-audit'
 import { modelTrace, NetworkTrace } from '../core/network-trace'
-import { textInstructions } from '@shared/agent-instructions'
+import { HISTORY_IMAGE_BYTES, prepareConversation } from '../core/conversation-prompt'
+import { taskFor } from '../core/task-run'
 import fs from 'fs'
 import path from 'path'
 import type {
@@ -27,27 +28,18 @@ import type {
 import {
   normalizeBaseUrl,
   OFFICIAL_OPENAI_BASE_URL,
-  resolveModelProfile
 } from '@shared/models'
-import {
-  buildModeSystemInstruction,
-  getChatCompletionsTools,
-  getResponsesApiTools
-} from '@shared/agent-tools'
 import {
   parseBase64ImageData,
   supportsGptImageStreaming
 } from '@shared/image-response'
 import {
   redactSensitiveText,
-  UNTRUSTED_CONTENT_SYSTEM_RULE,
   validateEndpointBaseUrl
 } from '@shared/security'
 import {
-  buildOfficeAttachmentContextText,
   HttpRequestError,
   isLocalOnlyAttachment,
-  pruneHistoryForPrompt,
   resolveEffectiveImageConfig,
   resolveEffectiveTextConfig,
   retryEvent,
@@ -56,9 +48,8 @@ import {
   withAutoRetry
 } from '../core/pure-engine'
 import { downgradeUnsupportedImageParams } from '@shared/model-capabilities'
-import { buildOfficeWorkingCopyContext } from '../core/office-tools'
-import { buildGeneratedImageContext, getReferenceImageMimeType } from '../core/generated-image-tools'
-import { prepareMessageTurn, runTextTurn, TextRequestError, type TextFrameDisposition, type TextSseEvent } from '../core/text-turn'
+import { getReferenceImageMimeType } from '../core/generated-image-tools'
+import { runTextTurn, TextRequestError, type TextFrameDisposition, type TextSseEvent } from '../core/text-turn'
 import { geminiEndpoint, geminiHeaders, geminiImageBody } from '../core/gemini'
 import { collectGeminiImages, geminiHttpFailure, GeminiImageResultError } from '../core/gemini-images'
 import { listRemoteModels } from '../core/model-discovery'
@@ -233,19 +224,6 @@ async function discoverModels(
 
 export { resolveEffectiveTextConfig, resolveEffectiveImageConfig }
 
-export function getSendableAttachmentPaths(attachments?: AttachmentItem[]): string[] {
-  if (!attachments || attachments.length === 0) return []
-  const paths: string[] = []
-  for (const att of attachments) {
-    if (isLocalOnlyAttachment(att)) continue
-    const p = att.selection?.extractedPath || att.path
-    if (p && fs.existsSync(p)) {
-      paths.push(p)
-    }
-  }
-  return paths
-}
-
 export type ToolCallExecutor = (
   callId: string,
   name: string,
@@ -296,8 +274,25 @@ export async function runTextStreamWithRetry(params: StreamTextParams): Promise<
     throw new Error('Text API key is not configured')
   }
 
-  if (cfg.apiType === 'responses') return executeResponsesTextStream(params, cfg.baseUrl, cfg.apiKey)
-  return executeMessageStream(params, cfg.baseUrl, cfg.apiKey, cfg.apiType)
+  const { baseUrl, apiKey, apiType } = cfg
+  const { url, ...turn } = await prepareConversation(params.history, params.model, params.settings, {
+    ...params, currentUserId: taskFor(params.signal)?.task.userItemId,
+    enableAdobeTools: process.platform === 'win32' || process.platform === 'darwin'
+  }, apiType, baseUrl, async (path, historical) => {
+    if (!path || !fs.existsSync(path)) return
+    if (historical && fs.statSync(path).size > HISTORY_IMAGE_BYTES) return
+    return fileToDataUri(path)
+  })
+  const trace = modelTrace(params, 'text', params.model, apiKey, params.history.flatMap(it => it.attachments ?? []))
+  return runTextTurn({
+    ...params, ...turn,
+    network: { trace, url },
+    maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
+    preferPreviousResponseId: apiType === 'responses' && new URL(baseUrl).hostname === 'api.openai.com',
+    saveInlineImage: (base64) => saveBase64Image(base64, params.generatedDir, 'resp_img'),
+    request: (body, _requestId, consume) =>
+      fetchTextStream(trace, url, apiKey, params.signal, body, consume, apiType)
+  })
 }
 
 async function fetchTextStream(
@@ -335,205 +330,6 @@ async function fetchTextStream(
     clearTimeout(drainTimer)
   }
   return undefined
-}
-
-async function executeResponsesTextStream(
-  params: StreamTextParams,
-  baseUrl: string,
-  apiKey: string
-): Promise<StreamTextOutcome> {
-  const mode: ControlMode = params.controlMode || 'read_only'
-  const basePrompt = textInstructions(params.systemPromptOverride)
-  const systemText = `${basePrompt}\n\n${UNTRUSTED_CONTENT_SYSTEM_RULE}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
-
-  const inputMessages: Array<Record<string, unknown>> = [
-    {
-      role: 'developer',
-      content: [{ type: 'input_text', text: systemText }]
-    }
-  ]
-
-  const prunedHistory = pruneHistoryForPrompt(params.history, 6, params.settings.compactionStrategy)
-
-  for (const item of prunedHistory) {
-    if (item.compactionSummary?.summary) {
-      inputMessages.push({
-        role: 'developer',
-        content: [
-          {
-            type: 'input_text',
-            text: `[Compacted Earlier Conversation Summary]\n${item.compactionSummary.summary}`
-          }
-        ]
-      })
-      continue
-    }
-    if (item.role === 'system' && item.content.trim()) {
-      inputMessages.push({
-        role: 'developer',
-        content: [{ type: 'input_text', text: item.content }]
-      })
-    } else if (item.role === 'user' && item.mode === 'text') {
-      const content: Array<Record<string, unknown>> = []
-      const officeContext = buildOfficeAttachmentContextText(item.attachments)
-      const combinedText = [item.content.trim(), officeContext].filter(Boolean).join('\n\n')
-      if (combinedText) {
-        content.push({ type: 'input_text', text: combinedText })
-      }
-      for (const imgPath of getSendableAttachmentPaths(item.attachments)) {
-        content.push({
-          type: 'input_image',
-          image_url: fileToDataUri(imgPath),
-          detail: 'auto'
-        })
-      }
-      if (content.length > 0) {
-        inputMessages.push({ role: 'user', content })
-      }
-    } else if (item.role === 'assistant') {
-      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item), buildGeneratedImageContext(item)].filter(Boolean).join('\n\n')
-      if (text) inputMessages.push({
-        role: 'assistant',
-        content: [{ type: 'output_text', text }]
-      })
-    } else if (item.role === 'image_result' && item.images && item.images.length > 0) {
-      const roundTag = item.iterationRound ? ` (Iteration Round ${item.iterationRound})` : ''
-      const content: Array<Record<string, unknown>> = [
-        {
-          type: 'input_text',
-          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]\n${buildGeneratedImageContext(item)}`
-        }
-      ]
-      const firstImg = item.images.find((img) => img.receipt?.stage === 'final') || item.images[0]
-      if (firstImg?.path && fs.existsSync(firstImg.path)) {
-        content.push({
-          type: 'input_image',
-          image_url: fileToDataUri(firstImg.path),
-          detail: 'auto'
-        })
-      }
-      inputMessages.push({ role: 'user', content })
-    }
-  }
-
-  const profile = resolveModelProfile(params.model, params.settings.modelProfiles)
-  const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? '').trim()
-  const tools = getResponsesApiTools(mode, {
-    enableAdobeTools: (process.platform === 'win32' || process.platform === 'darwin') && params.settings.enableAdobeTools,
-    enableOfficeTools: params.settings.enableOfficeTools === true,
-    allowSubAgents: params.allowSubAgents ?? true,
-    mcpTools: params.mcpTools
-  })
-
-  const requestFields: Record<string, unknown> = {}
-  if (profile.maxOutputTokens > 0) requestFields.max_output_tokens = profile.maxOutputTokens
-  if (profile.supportsReasoning && effectiveEffort && effectiveEffort !== 'off') {
-    requestFields.reasoning = { effort: effectiveEffort, summary: 'auto' }
-  }
-  const trace = modelTrace(params, 'text', params.model, apiKey, prunedHistory.flatMap((it) => it.attachments ?? []))
-  return runTextTurn({
-    ...params,
-    protocol: 'responses',
-    network: { trace, url: baseUrl + '/responses' },
-    initialInput: inputMessages,
-    requestFields,
-    tools,
-    maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
-    preferPreviousResponseId: new URL(baseUrl).hostname === 'api.openai.com',
-    saveInlineImage: (base64) => saveBase64Image(base64, params.generatedDir, 'resp_img'),
-    generatedImages: params.generatedImages,
-    request: (body, _requestId, consume) =>
-      fetchTextStream(trace, baseUrl + '/responses', apiKey, params.signal, body, consume)
-  })
-}
-
-async function executeMessageStream(
-  params: StreamTextParams,
-  baseUrl: string,
-  apiKey: string,
-  protocol: 'chat_completions' | 'gemini'
-): Promise<StreamTextOutcome> {
-  const mode: ControlMode = params.controlMode || 'read_only'
-  const basePrompt = textInstructions(params.systemPromptOverride)
-  const systemText = `${basePrompt}\n\n${UNTRUSTED_CONTENT_SYSTEM_RULE}\n\n${buildModeSystemInstruction(mode, params.activeGoal)}`
-
-  const messages: Array<Record<string, unknown>> = [{ role: 'system', content: systemText }]
-
-  const prunedHistory = pruneHistoryForPrompt(params.history, 6, params.settings.compactionStrategy)
-
-  for (const item of prunedHistory) {
-    if (item.compactionSummary?.summary) {
-      messages.push({
-        role: 'system',
-        content: `[Compacted Earlier Conversation Summary]\n${item.compactionSummary.summary}`
-      })
-      continue
-    }
-    if (item.role === 'system' && item.content.trim()) {
-      messages.push({ role: 'system', content: item.content })
-    } else if (item.role === 'user' && item.mode === 'text') {
-      const imgPaths = getSendableAttachmentPaths(item.attachments)
-      const officeContext = buildOfficeAttachmentContextText(item.attachments)
-      const combinedText = [item.content.trim(), officeContext].filter(Boolean).join('\n\n')
-      if (imgPaths.length === 0) {
-        if (combinedText) {
-          messages.push({ role: 'user', content: combinedText })
-        }
-      } else {
-        const parts: Array<Record<string, unknown>> = []
-        if (combinedText) {
-          parts.push({ type: 'text', text: combinedText })
-        }
-        for (const p of imgPaths) {
-          parts.push({
-            type: 'image_url',
-            image_url: { url: fileToDataUri(p), detail: 'auto' }
-          })
-        }
-        messages.push({ role: 'user', content: parts })
-      }
-    } else if (item.role === 'assistant') {
-      const text = [item.content.trim(), buildOfficeWorkingCopyContext(item), buildGeneratedImageContext(item)].filter(Boolean).join('\n\n')
-      if (text) messages.push({ role: 'assistant', content: text })
-    } else if (item.role === 'image_result' && item.images && item.images.length > 0) {
-      const roundTag = item.iterationRound ? ` (Iteration Round ${item.iterationRound})` : ''
-      const parts: Array<Record<string, unknown>> = [
-        {
-          type: 'text',
-          text: `[Generated image${roundTag} in timeline with prompt: "${item.imageParams?.prompt || item.content}"]\n${buildGeneratedImageContext(item)}`
-        }
-      ]
-      const firstImg = item.images.find((img) => img.receipt?.stage === 'final') || item.images[0]
-      if (firstImg?.path && fs.existsSync(firstImg.path)) {
-        parts.push({
-          type: 'image_url',
-          image_url: { url: fileToDataUri(firstImg.path), detail: 'auto' }
-        })
-      }
-      messages.push({ role: 'user', content: parts })
-    }
-  }
-
-  const profile = resolveModelProfile(params.model, params.settings.modelProfiles)
-  const effectiveEffort = (params.reasoningEffort ?? params.settings.reasoningEffort ?? '').trim()
-  const tools = getChatCompletionsTools(mode, {
-    enableAdobeTools: (process.platform === 'win32' || process.platform === 'darwin') && params.settings.enableAdobeTools,
-    enableOfficeTools: params.settings.enableOfficeTools === true,
-    allowSubAgents: params.allowSubAgents ?? true,
-    mcpTools: params.mcpTools
-  })
-
-  const { url, ...request } = prepareMessageTurn(protocol, baseUrl, messages, tools, profile, effectiveEffort)
-  const trace = modelTrace(params, 'text', params.model, apiKey, prunedHistory.flatMap((it) => it.attachments ?? []))
-  return runTextTurn({
-    ...params,
-    ...request,
-    network: { trace, url },
-    protocol,
-    maxToolCalls: params.maxToolCalls ?? params.settings.budgetLimits?.maxToolCallsPerTask,
-    request: (body, _requestId, consume) =>
-      fetchTextStream(trace, url, apiKey, params.signal, body, consume, protocol)
-  })
 }
 
 function saveBase64Image(

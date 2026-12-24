@@ -1,355 +1,194 @@
-import { imageReceiptLabel } from './image-receipt'
-import React, { useId, useState } from 'react'
+import { useState } from 'react'
 import {
-  RotateCcw,
-  MessageSquareText,
-  Layers,
-  Download,
-  AlertCircle,
-  AlertTriangle,
-  Columns2,
-  Wand2,
-  Crop,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Loader2,
-  MapPin,
-  Share2
+  AlertCircle, AlertTriangle, CheckCircle2, Columns2, Crop, Layers, MapPin,
+  MessageSquareText, RotateCcw, Wand2
 } from 'lucide-react'
-import type { GeneratedImageItem, TimelineItem } from '@shared/types'
 import { t } from '@shared/i18n'
+import type { GeneratedImageItem, Locale, TimelineItem } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
-import { ChatImageActions } from './ChatImageActions'
 import { VendorIcon } from '../ui/VendorIcon'
 import { comparisonSourcePath, ImageComparison } from './ImageComparison'
+import { imageReceiptLabel } from './image-receipt'
+import { layerLabel, type AlbumDestination, type AlbumEntry } from './image-album'
+import { AlbumImageActions } from './AlbumImageActions'
 
-interface GeneratedImageCardProps {
-  workspaceId: string
-  item: TimelineItem
+export interface AlbumTools {
+  destination?: AlbumDestination
   onOpenMerge: (item: TimelineItem, image: GeneratedImageItem) => void
-  onOpenLightbox: (path: string) => void
   onEditGenerated: (image: GeneratedImageItem) => void
   onMaskGenerated: (image: GeneratedImageItem) => void
-  onAnnotateGenerated?: (image: GeneratedImageItem) => void
+  onAnnotateGenerated: (image: GeneratedImageItem) => void
 }
 
-const saveAction = 'md-button md-filled'
+function RetryActions({ item, locale, image, close, destination }: {
+  destination?: AlbumDestination
+  item: TimelineItem
+  locale: Locale
+  image?: GeneratedImageItem
+  close?: () => void
+}) {
+  const zh = locale === 'zh_CN'
+  const retry = useAppStore(s => s.retryImageResult)
+  if (!item.imageParams || item.isStreaming) return null
+  return <>
+    <button type="button" className="ag-toolbar-action" onClick={() => {
+      close?.()
+      destination?.generateInMain?.()
+      void retry(item, 'f')
+    }}>
+      <RotateCcw size={15} />{destination?.generateInMain
+        ? (zh ? '在主会话重试生图' : 'Retry in main chat') : t(locale, 'retryImageBtn')}
+    </button>
+    <button type="button" className="ag-toolbar-action" onClick={() => {
+      close?.()
+      destination?.attachToMain?.()
+      void retry(image ? { ...item, images: [image] } : item, 'd')
+    }}>
+      <MessageSquareText size={15} />{destination?.attachToMain
+        ? (zh ? '在主会话重新分析' : 'Reanalyze in main chat') : t(locale, 'reanalyzeBtn')}
+    </button>
+  </>
+}
 
-export const GeneratedImageCard: React.FC<GeneratedImageCardProps> = ({
-  workspaceId,
-  item,
-  onOpenMerge,
-  onOpenLightbox,
-  onEditGenerated,
-  onMaskGenerated,
-  onAnnotateGenerated
-}) => {
-  const locale = useAppStore((s) => s.settings?.locale ?? 'zh_CN')
-  const retryImageResult = useAppStore((s) => s.retryImageResult)
-  const showToast = useAppStore((s) => s.showToast)
-  const isAndroid = window.aritsia.platform === 'android'
+export function ImageProblem({ item, locale }: { item: TimelineItem; locale: Locale }) {
+  if (item.error) return (
+    <div role="alert" className="flex items-start gap-2 text-sm text-ag-danger">
+      <AlertCircle className="mt-0.5 size-4 shrink-0" />
+      <span className="min-w-0 whitespace-pre-wrap select-text [overflow-wrap:anywhere]">{item.error}</span>
+    </div>
+  )
+  if (item.interrupted) return (
+    <div className="flex items-center gap-2 text-sm text-ag-warn">
+      <AlertTriangle className="size-4 shrink-0" />{t(locale, 'modelInterruptedWarn')}
+    </div>
+  )
+  return null
+}
 
-  const detailsId = useId()
-  const [expanded, setExpanded] = useState(true)
-  const [selectedIdx, setSelectedIdx] = useState(() => Math.max(0, item.images?.findIndex((img) => img.receipt?.stage === 'final') ?? 0))
-  const [compareMode, setCompareMode] = useState(false)
-  const [sliderPos, setSliderPos] = useState(50)
-  const [savingFormat, setSavingFormat] = useState<'png' | 'svg' | null>(null)
-  const savingImage = savingFormat !== null
+// Failed requests without files have no thumbnail to select.
+export function EmptyImageResult({ item, locale, destination }: { item: TimelineItem; locale: Locale; destination?: AlbumDestination }) {
+  return (
+    <section className="space-y-2 text-sm [overflow-wrap:anywhere]">
+      <ImageProblem item={item} locale={locale} />
+      <details>
+        <summary className="cursor-pointer text-ag-secondary">{item.model} · {locale === 'zh_CN' ? '提示词' : 'Prompt'}</summary>
+        <p className="mt-2 whitespace-pre-wrap select-text">{item.imageParams?.prompt || item.content}</p>
+      </details>
+      <div className="flex flex-wrap gap-1"><RetryActions item={item} locale={locale} destination={destination} /></div>
+    </section>
+  )
+}
 
-  const images = item.images || []
-  const activeImage = images[selectedIdx] || images[0]
-  const displayModel = activeImage?.receipt?.model || item.model
-  const relay = activeImage?.receipt ? activeImage.receipt.relayVendor : item.relayVendor
-  const sourceRefPath = comparisonSourcePath(item)
-  const isZh = locale === 'zh_CN'
-  const interrupted = item.interrupted
-  const receipt = activeImage?.receipt
-  const receiptLabel = (image: GeneratedImageItem) => imageReceiptLabel(image, isZh)
-  const busy = (item.isStreaming && !interrupted && !item.error) || savingImage
-  const disclosureLabel = expanded
-    ? isZh ? '折叠生成结果' : 'Collapse image results'
-    : isZh ? '展开生成结果' : 'Expand image results'
-  const imageCount = isZh ? `${images.length} 张` : `${images.length} ${images.length === 1 ? 'image' : 'images'}`
+interface Props {
+  workspaceId: string
+  entry: AlbumEntry
+  tools?: AlbumTools
+  close: () => void
+  onOpenLightbox: (path: string) => void
+  imageEvents: React.HTMLAttributes<HTMLButtonElement>
+}
 
-  const layerGroups = [...new Set(images.flatMap((img) => img.geminiLayer ? [img.geminiLayer.groupId] : []))]
-  const layerLabel = (layer: NonNullable<GeneratedImageItem['geminiLayer']>) => {
-    const position = t(locale, 'layerPosition', { index: layer.index + 1, count: layer.count })
-    if (layerGroups.length < 2) return position
-    return t(locale, 'layerSet', { number: layerGroups.indexOf(layer.groupId) + 1 }) + ' · ' + position
-  }
-
-  const handleSave = async (format: 'png' | 'svg') => {
-    const source = format === 'svg' ? activeImage?.layeredSvgPath : activeImage?.path
-    if (!source || savingImage) return
-    setSavingFormat(format)
-    try {
-      const suggested = source.split(/[\\/]/).pop() || `aritsia_${Date.now()}.${format}`
-      const res = format === 'svg'
-        ? await window.aritsia.art.exportLayeredSvg({ workspaceId, svgPath: source })
-        : await window.aritsia.art.exportPng({
-            workspaceId,
-            imagePath: source,
-            suggestedName: suggested,
-            model: item.model,
-            prompt: item.content
-          })
-      if (!res.canceled) {
-        showToast(t(locale, 'imageSavedToast', { path: res.outputPath || suggested }))
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err))
-    } finally {
-      setSavingFormat(null)
-    }
-  }
-
-  const handleShareImage = async () => {
-    if (!activeImage) return
-    try {
-      await window.aritsia.art.shareImage?.({ path: activeImage.path })
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err))
-    }
-  }
+export function GeneratedImageCard({ entry, workspaceId, tools, close, onOpenLightbox, imageEvents }: Props) {
+  const locale = useAppStore(s => s.settings?.locale ?? 'zh_CN')
+  const zh = locale === 'zh_CN'
+  const { image, item, prompt } = entry
+  const model = image.receipt?.model || item.model
+  const source = comparisonSourcePath(item)
+  const [compare, setCompare] = useState(false)
+  const [position, setPosition] = useState(50)
+  const negative = item.imageParams?.negativePrompt
 
   return (
-    <section className="min-w-0 [overflow-wrap:anywhere]">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        aria-controls={detailsId}
-        title={disclosureLabel}
-        onClick={() => setExpanded((previous) => !previous)}
-        className="app-no-drag ag-menu-item"
-      >
-        <span className="sr-only">{disclosureLabel}</span>
-        <VendorIcon modelId={displayModel || ''} relay={relay} isImage />
-        <span className="block min-w-0 flex-1">
-          <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]">
-            <span className="min-w-0 font-medium">{displayModel || (isZh ? '图像生成' : 'Image generation')}</span>
-            {item.iterationRound ? (
-              <span className="font-medium text-ag-warn">
-                {t(locale, 'goalRoundLabel', { round: item.iterationRound })}
-              </span>
-            ) : null}
-            {activeImage && (
-              <span className="text-ag-secondary">
-                {imageCount}{activeImage.width && activeImage.height ? ` · ${activeImage.width}×${activeImage.height}` : ''}
-              </span>
-            )}
-            {interrupted ? (
-              <span className="text-ag-warn">{isZh ? '已中断' : 'Interrupted'}</span>
-            ) : item.error ? (
-              <span className="text-ag-danger">{activeImage ? (isZh ? '部分结果已保留' : 'Results retained') : (isZh ? '生成失败' : 'Generation failed')}</span>
-            ) : busy ? (
-              <span className="text-ag-secondary">
-                {savingImage ? (isZh ? '正在保存…' : 'Saving…') : (isZh ? '正在生成…' : 'Generating…')}
-              </span>
-            ) : null}
-          </span>
-          {!expanded && item.content && <span className="block truncate text-[11.5px] text-ag-secondary">{item.content}</span>}
+    <section className="min-w-0 space-y-4 px-4 pb-4 text-sm [overflow-wrap:anywhere] sm:px-6 sm:pb-6">
+      {compare && source ? (
+        <ImageComparison
+          before={{ path: source, label: zh ? '原图' : 'Source' }}
+          after={{ path: image.path, label: zh ? '生成图' : 'Generated' }}
+          ariaLabel={zh ? '对照图分割位置' : 'Comparison divider'}
+          position={position}
+          onChange={setPosition}
+          maxHeight={460}
+        />
+      ) : (
+        <button type="button"
+          className="app-no-drag flex w-full cursor-zoom-in select-none items-center justify-center overflow-hidden rounded-xl bg-checkerboard"
+          onClick={() => { close(); onOpenLightbox(image.path) }}
+          {...imageEvents}
+        >
+          <img src={window.aritsia.toFileUrl(image.path)} alt={zh ? '生成图' : 'Generated image'}
+            draggable={false} className="max-h-[48dvh] max-w-full object-contain" />
+        </button>
+      )}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-ag-secondary select-text">
+        <span className="inline-flex items-center gap-2 font-medium text-ag-text">
+          <VendorIcon modelId={model ?? ''} relay={image.receipt?.relayVendor || item.relayVendor} isImage />{model}
         </span>
-        {expanded ? (
-          <ChevronDown className="h-4 w-4 shrink-0 text-ag-secondary" aria-hidden="true" />
-        ) : (
-          <ChevronRight className="h-4 w-4 shrink-0 text-ag-secondary" aria-hidden="true" />
+        {image.width && image.height ? <span>{image.width}×{image.height}</span> : null}
+        {item.iterationRound ? <span>{t(locale, 'goalRoundLabel', { round: item.iterationRound })}</span> : null}
+        {image.receipt && <>
+          <span className={image.receipt.stage === 'preview' ? 'text-ag-warn' : undefined}>{imageReceiptLabel(image, zh)}</span>
+          <span title={image.receipt.requestId}>{image.receipt.event}</span>
+        </>}
+        {image.geminiLayer && image.geminiLayer.count > 1 && (
+          <span className="inline-flex items-center gap-1.5">
+            <Layers size={14} aria-hidden />{layerLabel(entry, locale)} · {t(locale, 'bottomToTop')}
+          </span>
         )}
-      </button>
-
-      <div id={detailsId} hidden={!expanded} className="space-y-2">
-        {item.content && (
-          <div className="max-h-[168px] overflow-y-auto pr-1 text-[13px] leading-relaxed text-ag-secondary whitespace-pre-wrap select-text">
-            {item.content}
-          </div>
+        {(image.layeredSvgMissing || image.geminiLayer?.count === 1) && (
+          <span role="status" className="inline-flex items-center gap-1.5 text-ag-warn">
+            <AlertTriangle size={14} />{t(locale, image.layeredSvgMissing ? 'missingLayeredSvg' : 'singleLayerResult')}
+          </span>
         )}
-
-        {interrupted ? (
-          <div className="flex items-center gap-2 py-2 text-[13px] text-ag-warn">
-            <AlertTriangle className="size-4 shrink-0" />
-            <span>{t(locale, 'modelInterruptedWarn')}</span>
-          </div>
-        ) : item.error ? (
-          <div role="alert" className="py-2 flex items-start gap-2.5 text-[13px] text-ag-danger">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span className="min-w-0 whitespace-pre-wrap select-text">{item.error}</span>
-          </div>
-        ) : null}
-        {activeImage ? (
-          <div className="space-y-3">
-            {receipt && (
-              <div className="flex flex-wrap items-center gap-x-2 text-xs text-ag-secondary select-text">
-                <span className={receipt.stage === 'preview' ? 'text-ag-warn' : undefined}>{receiptLabel(activeImage)}</span>
-                <span className="break-all text-ag-muted" title={receipt.requestId}>{receipt.event}</span>
-              </div>
-            )}
-            {compareMode && sourceRefPath ? (
-              <ImageComparison
-                before={{ path: sourceRefPath, label: isZh ? '原图' : 'Source' }}
-                after={{ path: activeImage.path, label: isZh ? '生成图' : 'Generated' }}
-                ariaLabel={isZh ? '对照图分割位置' : 'Comparison divider'}
-                position={sliderPos}
-                onChange={setSliderPos}
-                maxHeight={460}
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => onOpenLightbox(activeImage.path)}
-                className="app-no-drag w-full rounded-2xl overflow-hidden bg-checkerboard flex items-center justify-center"
-              >
-                <img
-                  src={window.aritsia.toFileUrl(activeImage.path)}
-                  alt={isZh ? '生成图' : 'Generated image'}
-                  className="max-h-[340px] sm:max-h-[460px] w-auto object-contain"
-                />
-              </button>
-            )}
-
-            {activeImage.geminiLayer && activeImage.geminiLayer.count > 1 && (
-              <div className="flex items-center gap-1.5 text-xs text-ag-secondary">
-                <Layers className="size-3.5 shrink-0" aria-hidden="true" />
-                {layerLabel(activeImage.geminiLayer)} · {t(locale, 'bottomToTop')}
-              </div>
-            )}
-            {(activeImage.layeredSvgMissing || activeImage.geminiLayer?.count === 1) && (
-              <div role="status" className="flex items-center gap-1.5 text-xs text-ag-warn">
-                <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-                {t(locale, activeImage.layeredSvgMissing ? 'missingLayeredSvg' : 'singleLayerResult')}
-              </div>
-            )}
-
-            {images.length > 1 && (
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                {images.map((img, idx) => (
-                  <button
-                    key={img.id}
-                    type="button"
-                    title={[img.geminiLayer && layerLabel(img.geminiLayer), receiptLabel(img)].filter(Boolean).join(' · ')}
-                    aria-pressed={idx === selectedIdx}
-                    onClick={() => setSelectedIdx(idx)}
-                    className={`w-16 h-16 rounded-lg bg-checkerboard overflow-hidden border-2 shrink-0 transition ${
-                      idx === selectedIdx
-                        ? 'border-ag-accent'
-                        : 'border-transparent opacity-65 hover:opacity-100'
-                    }`}
-                  >
-                    <img
-                      src={window.aritsia.toFileUrl(img.path)}
-                      alt={img.geminiLayer ? layerLabel(img.geminiLayer) : isZh ? `第 ${idx + 1} 张` : `Variant ${idx + 1}`}
-                      className="w-full h-full object-cover"
-                    />
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {item.mergedHistory && item.mergedHistory.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {item.mergedHistory.map((m, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => window.aritsia.shell.revealPath(m.outputPath)}
-                    title={m.outputPath}
-                    className="app-no-drag md-chip min-w-0 text-left"
-                  >
-                    <CheckCircle2 className="size-3.5 shrink-0 text-ag-success" />
-                    <span className="min-w-0">
-                      {m.mode === 'export_png' ? 'PNG' : 'PSD'} · {m.outputPath.split(/[\\/]/).pop()}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : null}
-
-        <div className="flex flex-wrap items-center gap-1">
-          {activeImage && (
-            <>
-              {sourceRefPath && (
-                <button type="button" className="ag-toolbar-action" aria-pressed={compareMode}
-                  onClick={() => setCompareMode((value) => !value)}>
-                  <Columns2 className="size-3.5" />
-                  {t(locale, 'compareBtn')}
-                </button>
-              )}
-              <button type="button" className="ag-toolbar-action" onClick={() => onMaskGenerated(activeImage)}>
-                <Crop className="size-3.5" />
-                {t(locale, 'drawMaskScopeBtn')}
-              </button>
-              {onAnnotateGenerated && (
-                <button type="button" className="ag-toolbar-action" onClick={() => onAnnotateGenerated(activeImage)}>
-                  <MapPin className="size-3.5" />
-                  {isZh ? '圈注反馈' : 'Annotate'}
-                </button>
-              )}
-              <button type="button" className="ag-toolbar-action" onClick={() => onEditGenerated(activeImage)}>
-                <Wand2 className="size-3.5" />
-                {t(locale, 'attachAsRefBtn')}
-              </button>
-            </>
-          )}
-          <button type="button" className="ag-toolbar-action" onClick={() => retryImageResult(item, 'f')}>
-            <RotateCcw className="size-3.5" />
-            {t(locale, 'retryImageBtn')}
-          </button>
-          <button type="button" className="ag-toolbar-action" onClick={() => retryImageResult(item, 'd')}>
-            <MessageSquareText className="size-3.5" />
-            {t(locale, 'reanalyzeBtn')}
-          </button>
-
-          {activeImage && (
-            <ChatImageActions source={window.aritsia.toFileUrl(activeImage.path)} locale={locale} canExport={!isAndroid} />
-          )}
-
-          {isAndroid && activeImage && window.aritsia.art.shareImage && (
-            <button
-              type="button"
-              onClick={() => void handleShareImage()}
-              className="ag-toolbar-action"
-            >
-              <Share2 className="w-3.5 h-3.5" />
-              <span>{locale === 'zh_CN' ? '分享图像' : 'Share Image'}</span>
-            </button>
-          )}
-
-          {activeImage?.layeredSvgPath && (
-            <button type="button" disabled={savingImage} onClick={() => void handleSave('svg')} className="ag-toolbar-action">
-              {savingFormat === 'svg' ? <Loader2 className="size-3.5 animate-spin" /> : <Layers className="size-3.5" />}
-              {t(locale, 'saveLayeredSvgBtn')}
-            </button>
-          )}
-
-          {activeImage &&
-            (isAndroid ? (
-              <button
-                type="button"
-                disabled={savingImage}
-                onClick={() => void handleSave('png')}
-                className={saveAction}
-              >
-                {savingFormat === 'png' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Download className="w-3.5 h-3.5" />
-                )}
-                <span>{t(locale, 'saveImageBtn')}{activeImage.layeredSvgPath ? ' PNG' : ''}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onOpenMerge(item, activeImage)}
-                className={saveAction}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                <span>{t(locale, 'mergeBtn')}</span>
-              </button>
-            ))}
-        </div>
       </div>
+
+      <ImageProblem item={item} locale={locale} />
+      {(prompt || negative || image.revisedPrompt) && (
+        <div className="max-h-[22dvh] space-y-2 overflow-y-auto whitespace-pre-wrap select-text">
+          {prompt && <p>{prompt}</p>}
+          {negative && <p className="text-[var(--ag-negative)]">{negative}</p>}
+          {image.revisedPrompt && image.revisedPrompt !== prompt && (
+            <div>
+              <div className="mb-1 text-xs text-ag-secondary">{zh ? '修订提示词' : 'Revised prompt'}</div>
+              <p>{image.revisedPrompt}</p>
+            </div>
+          )}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-1">
+        <AlbumImageActions entry={entry} workspaceId={workspaceId} locale={locale}
+          attachToMain={tools?.destination?.attachToMain} onAttached={close} />
+        {source && (
+          <button type="button" className="ag-toolbar-action" aria-pressed={compare} onClick={() => setCompare(!compare)}>
+            <Columns2 size={15} />{t(locale, 'compareBtn')}
+          </button>
+        )}
+        {tools && <>
+          <button type="button" className="ag-toolbar-action" onClick={() => { close(); tools.onMaskGenerated(image) }}>
+            <Crop size={15} />{t(locale, 'drawMaskScopeBtn')}
+          </button>
+          <button type="button" className="ag-toolbar-action" onClick={() => { close(); tools.onAnnotateGenerated(image) }}>
+            <MapPin size={15} />{zh ? '圈注反馈' : 'Annotate'}
+          </button>
+          <button type="button" className="ag-toolbar-action" onClick={() => { close(); tools.onEditGenerated(image) }}>
+            <Wand2 size={15} />{tools.destination?.generateInMain
+              ? (zh ? '在主会话编辑' : 'Edit in main chat') : t(locale, 'attachAsRefBtn')}
+          </button>
+          <RetryActions item={item} locale={locale} image={image} close={close} destination={tools.destination} />
+          {window.aritsia.platform !== 'android' && (
+            <button type="button" className="ag-toolbar-action" onClick={() => { close(); tools.onOpenMerge(item, image) }}>
+              <Layers size={15} />{t(locale, 'mergeBtn')}
+            </button>
+          )}
+        </>}
+      </div>
+
+      {item.mergedHistory?.map((merge, index) => (
+        <button key={index} type="button" onClick={() => void window.aritsia.shell.revealPath(merge.outputPath)}
+          title={merge.outputPath} className="md-chip max-w-full text-left">
+          <CheckCircle2 className="size-3.5 shrink-0 text-ag-success" />
+          <span className="truncate">{merge.mode === 'export_png' ? 'PNG' : 'PSD'} · {merge.outputPath.split(/[\\/]/).pop()}</span>
+        </button>
+      ))}
     </section>
   )
 }

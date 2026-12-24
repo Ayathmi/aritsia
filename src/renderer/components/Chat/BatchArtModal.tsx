@@ -7,7 +7,8 @@ import { t } from '@shared/i18n'
 import { ChatDialog } from './ChatDialog'
 import { RetryStatus } from './RetryStatus'
 import { retryProgress } from '../../store/retry-progress'
-import { LiveImageStrip } from './LiveImageStrip'
+import { GeneratedImageAlbum } from './GeneratedImageAlbum'
+import { collectAlbum } from './image-album'
 import { mergeLiveImages } from '../../store/live-images'
 
 interface BatchArtModalProps {
@@ -29,6 +30,7 @@ interface BatchItemState {
   status: 'pending' | 'running' | 'done' | 'error'
   outputPaths?: string[]
   received?: GeneratedImageItem[]
+  prompt?: string
   retry?: RetryProgress
   error?: string
 }
@@ -133,11 +135,11 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
         const updateItem = (patch: Partial<BatchItemState>) => {
           setItems((prev) => prev.map((it) => (it.id === current.id ? { ...it, ...patch } : it)))
         }
-        updateItem({ status: 'running', error: undefined, received: undefined })
         let received: GeneratedImageItem[] = []
         const requestId = `batch_${crypto.randomUUID()}`
         run.requestId = requestId
         const prompt = promptTemplate.replace(/\{name\}/g, current.attachment.name.replace(/\.[^.]+$/, ''))
+        updateItem({ status: 'running', error: undefined, received: undefined, prompt })
         const unsubscribe = window.aritsia.openai.onImageEvent((event) => {
           if (!run.cancelled && event.requestId === requestId && (event.type === 'retry' || event.type === 'partial_image')) {
             if (event.type === 'partial_image') received = mergeLiveImages(received, event)
@@ -230,7 +232,11 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
   }
 
   const doneCount = items.filter((i) => i.status === 'done').length
-  const received = items.flatMap(item => item.received || [])
+  const { entries } = collectAlbum(items.flatMap((item): TimelineItem[] => item.received?.length ? [{
+    id: item.id, role: 'image_result', mode: 'image', model: imageModel, images: item.received,
+    content: item.prompt ?? '', createdAt: item.received[0].receipt?.receivedAt ?? 0,
+    attachments: [item.attachment], error: item.error
+  }] : []))
 
   return (
     <ChatDialog
@@ -279,7 +285,9 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
           </button>
         </div>
 
-        {received.length > 0 && <LiveImageStrip images={received} locale={locale} onOpen={setPreview} />}
+        {entries.length > 0 && (
+          <GeneratedImageAlbum entries={entries} workspaceId={workspaceId} locale={locale} onOpenLightbox={setPreview} />
+        )}
         <div className="divide-y divide-ag-border max-h-[240px] overflow-y-auto">
           {items.map((it) => (
             <div

@@ -1,18 +1,21 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { GeneratedImageItem } from '../src/shared/types'
+import type { GeneratedImageItem, TimelineItem } from '../src/shared/types'
+import { collectAlbum } from '../src/renderer/components/Chat/image-album'
+import { GeneratedImageAlbum } from '../src/renderer/components/Chat/GeneratedImageAlbum'
 import { GeneratedImageCard } from '../src/renderer/components/Chat/GeneratedImageCard'
 
 afterEach(() => vi.unstubAllGlobals())
 
 function card(images: GeneratedImageItem[], platform = 'win32', error?: string) {
   vi.stubGlobal('window', { aritsia: { platform, art: {}, toFileUrl: (path: string) => 'local/' + path } })
+  const item: TimelineItem = { id: 'result', role: 'image_result', mode: 'image', content: '', createdAt: 0, images, error }
+  const { entries } = collectAlbum([item])
   return renderToStaticMarkup(
-    <GeneratedImageCard
-      workspaceId="demo"
-      item={{ id: 'result', role: 'image_result', mode: 'image', content: '', createdAt: 0, images, error }}
-      onOpenMerge={vi.fn()} onOpenLightbox={vi.fn()} onEditGenerated={vi.fn()} onMaskGenerated={vi.fn()}
-    />
+    <>
+      <GeneratedImageAlbum entries={entries} workspaceId="demo" locale="zh_CN" onOpenLightbox={vi.fn()} />
+      <GeneratedImageCard entry={entries[0]} workspaceId="demo" imageEvents={{}} close={vi.fn()} onOpenLightbox={vi.fn()} />
+    </>
   )
 }
 

@@ -1,4 +1,5 @@
 import { extractGeminiBlockReason, isNanoBanana3, sizeToGeminiImageConfig, stripGeminiModelPrefix } from '@shared/image-response'
+import { rememberImageSize } from './token-usage'
 import { redactSensitiveText } from '@shared/security'
 import type { ImageGenerationParams, ModelProfile } from '@shared/types'
 
@@ -69,16 +70,17 @@ function messageParts(content: unknown): Data[] {
     if (part.type === 'text') return { text: part.text }
     const url = (part.image_url as { url: string }).url
     const comma = url.indexOf(',')
-    return { inlineData: { mimeType: url.slice(5, url.indexOf(';')), data: url.slice(comma + 1) } }
+    return rememberImageSize({ inlineData: { mimeType: url.slice(5, url.indexOf(';')), data: url.slice(comma + 1) } }, part)
   })
 }
 
 export function prepareGeminiTurn(
-  messages: Data[], tools: Data[], profile: ModelProfile, effort: string
+  messages: Data[], tools: Data[], profile: ModelProfile, effort: string, userIndex?: number
 ) {
   const system: Data[] = []
   const contents: Array<{ role: 'user' | 'model'; parts: Data[] }> = []
-  for (const message of messages) {
+  let currentUserIndex: number | undefined
+  for (const [index, message] of messages.entries()) {
     const parts = messageParts(message.content)
     if (message.role === 'system') {
       system.push(...parts)
@@ -86,7 +88,9 @@ export function prepareGeminiTurn(
     }
     const role = message.role === 'assistant' ? 'model' : 'user'
     const previous = contents.at(-1)
-    if (previous?.role === role) previous.parts.push(...parts)
+    // The fitter must be able to remove generated-image history independently of the current request.
+    if (userIndex === index) currentUserIndex = contents.length
+    if (previous?.role === role && index !== userIndex && currentUserIndex !== contents.length - 1) previous.parts.push(...parts)
     else contents.push({ role, parts })
   }
   // parametersJsonSchema keeps nested Office and MCP schemas intact.
@@ -96,6 +100,7 @@ export function prepareGeminiTurn(
   })
   return {
     initialInput: contents,
+    currentUserIndex: currentUserIndex ?? contents.length,
     tools: functionDeclarations.length ? [{ functionDeclarations }] : [],
     requestFields: {
       systemInstruction: { parts: system },

@@ -2,8 +2,8 @@ import { modelTrace } from '../../core/network-trace'
 import type { NetworkRecorder } from '@shared/request-audit'
 import type { AppSettings, TextStreamEvent, TimelineItem, TraceEvent } from '@shared/types'
 import { getModelContextLimit } from '@shared/models'
-import { estimateNextContext, type PromptOptions } from '../../core/context-tokens'
-import { getActiveContextSlice, shouldAutoCompact } from '../../core/pure-engine'
+import { compactionDecision, type PromptOptions } from '../../core/context-tokens'
+import { getActiveContextSlice } from '../../core/pure-engine'
 import { runContextCompaction } from '../../core/compaction'
 import { insertCompactionCheckpoint } from '@shared/timelineQueue'
 import { resolveEffectiveTextConfig } from '../openai-service'
@@ -17,16 +17,16 @@ export async function compactTextHistory(
   emit: (event: TextStreamEvent) => void,
   onTrace: (trace: TraceEvent) => void,
   audit?: NetworkRecorder,
-  options: PromptOptions = {}
+  options: PromptOptions & { saveCheckpoint?: (item: TimelineItem) => void } = {}
 ): Promise<TimelineItem[]> {
   const { history, model } = payload
   const contextLimit = getModelContextLimit(model, settings.modelProfiles)
-  if (settings.autoCompactionEnabled === false || history.length <= (settings.compactionStrategy?.keepRecentTurns ?? 4)) return history
-  const next = await estimateNextContext(history, model, settings, {
-    ...options, controlMode: payload.controlMode, activeGoal: payload.activeGoal,
+  const decision = await compactionDecision(history, model, settings, {
+    ...options, providerId: payload.providerId, controlMode: payload.controlMode, activeGoal: payload.activeGoal,
+    currentUserId: payload.taskRun?.task.userItemId,
     enableAdobeTools: process.platform === 'win32' || process.platform === 'darwin'
   })
-  if (!shouldAutoCompact(next, contextLimit, settings)) return history
+  if (decision === 'keep') return getActiveContextSlice(history)
 
   const cmpStart = Date.now()
   const endpoint = resolveEffectiveTextConfig(settings, payload.providerId)
@@ -35,10 +35,12 @@ export async function compactTextHistory(
     trace: modelTrace({ ...payload, audit, settings }, 'text', payload.model, endpoint.apiKey),
     model: payload.model,
     items: history,
+    contextLimit,
+    force: decision === 'force',
     strategy: settings.compactionStrategy,
     signal
   })
-  if (!cmpOutcome) return history
+  if (!cmpOutcome) return getActiveContextSlice(history)
 
   const cmpEnd = Date.now()
   const cmpItemId = `msg_cmp_${cmpEnd}`
@@ -52,7 +54,9 @@ export async function compactTextHistory(
   }
   const effectiveHistory = getActiveContextSlice(insertCompactionCheckpoint(history, cmpItem))
 
-  emit({
+  // The subagent manager owns host-initiated follow-ups and already publishes its updated timeline.
+  if (options.saveCheckpoint) options.saveCheckpoint(cmpItem)
+  else emit({
     requestId: payload.requestId,
     sessionId: payload.sessionId,
     agentId: activeAgentId,

@@ -2,6 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createDefaultSettings } from '../src/core/pure-engine'
 import { MessageItem } from '../src/renderer/components/Chat/MessageItem'
+import { GeneratedImageAlbum } from '../src/renderer/components/Chat/GeneratedImageAlbum'
+import { collectAlbum } from '../src/renderer/components/Chat/image-album'
 import type { TimelineItem, ToolCallRecord } from '../src/shared/types'
 
 const state = { settings: createDefaultSettings(''), queuedDecisions: [] as string[] }
@@ -19,10 +21,13 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 function renderMessage(fields: Partial<TimelineItem>) {
-  return renderToStaticMarkup(<MessageItem
-    item={{ id: 'msg', role: 'assistant', mode: 'text', createdAt: 1, content: '', ...fields }}
-    compactFooter onContextMenuText={vi.fn()} onOpenImageLightbox={vi.fn()}
-  />)
+  const item: TimelineItem = { id: 'msg', role: 'assistant', mode: 'text', createdAt: 1, content: '', ...fields }
+  const { entries } = collectAlbum([item])
+  return renderToStaticMarkup(<>
+    <MessageItem item={item} compactFooter onContextMenuText={vi.fn()} onOpenImageLightbox={vi.fn()} />
+    {!!entries.length && <GeneratedImageAlbum entries={entries} workspaceId="w"
+      locale={state.settings.locale} onOpenLightbox={vi.fn()} />}
+  </>)
 }
 
 const toolCall: ToolCallRecord = {
