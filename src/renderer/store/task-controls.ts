@@ -29,8 +29,6 @@ export function createTaskControls(set: SetAppState, get: GetAppState):
   const busy = (task: AgentTask) => get().activeTextTasks[task.agentId]
   return {
     queuedDecisions: [],
-    taskCenter: null,
-    showTasks: taskCenter => set({ taskCenter }),
     flushTaskDecision: agentId => {
       const queue = waiting.get(agentId)
       while (queue?.length) {

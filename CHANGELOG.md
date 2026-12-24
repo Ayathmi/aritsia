@@ -2,6 +2,12 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.24
+
+- Move the Task Center to a full-screen page with a responsive task list and detail view.
+- Lock Android phones to portrait orientation and keep tablet rotation available.
+- Use consistent Material Design 3 number fields for long tasks and concurrency. Simplify the assisted review settings.
+
 ## v1.0.23
 
 - Add a task center with scoped batch approvals, shared budgets, progress checkpoints, manual pause and recovery after a restart. Defer unanswered approvals and ask the model to reassess the remaining work.

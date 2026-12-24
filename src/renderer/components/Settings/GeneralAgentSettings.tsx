@@ -88,16 +88,29 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
           ['approvalTimeoutSeconds', '等待审批的秒数', 'Approval wait in seconds', 90, 3600],
           ['toolConcurrency', '每个任务并发工具数', 'Concurrent tools per task', 3, 8],
           ['taskBatchSize', '每批整理进度的工具调用数', 'Tool calls per checkpoint', 12, 50]
-        ] as const).map(([key, cn, en, initial, max]) =>
-          <label key={key} className="flex items-center justify-between gap-4 text-sm">
-            {locale === 'zh_CN' ? cn : en}
-            <input type="number" min={1} max={max} step={1} className="w-24" defaultValue={settings[key] ?? initial}
-              onBlur={e => {
-                const n = Math.min(max, Math.max(1, Math.round(Number(e.currentTarget.value) || initial)))
-                e.currentTarget.value = String(n)
-                if (n !== (settings[key] ?? initial)) void updateSettings({ [key]: n })
-              }} />
-          </label>)}
+        ] as const).map(([key, cn, en, initial, max]) => {
+          const label = zh ? cn : en
+          const value = settings[key] ?? initial
+          return (
+            <div key={key} className="flex items-center justify-between gap-3">
+              <span className="min-w-0 text-sm text-ag-secondary">{label}</span>
+              <NumberInput
+                ariaLabel={label}
+                size="sm"
+                className="w-[112px] shrink-0"
+                min={1}
+                max={max}
+                step={1}
+                value={value}
+                commitOnBlur
+                onChange={(next) => {
+                  const n = Math.round(next ?? initial)
+                  if (n !== value) void updateSettings({ [key]: n })
+                }}
+              />
+            </div>
+          )
+        })}
         <p className="text-xs leading-relaxed text-ag-secondary">{locale === 'zh_CN'
           ? '审批超时后保留待办，继续独立步骤。主代理和子代理共享并发数与任务预算。'
           : 'Unanswered approvals stay pending while independent work continues. Agents share task limits.'}</p>
@@ -170,10 +183,6 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
             <ToggleSwitch ariaLabel={reviewTitle} checked={settings.enableAssistedReview === true}
               onChange={(enabled) => void updateSettings({ enableAssistedReview: enabled })} />
           </div>
-          <p className="text-xs leading-relaxed text-ag-secondary">
-            {zh ? '在「帮我审批」和「加速模式」下，将任务目标、参数和脚本单独发送给审批模型。模型可批准单次操作，审查结果记入安全审计日志。可能产生额外费用。关闭后交由您审批。'
-                : 'In Review for Me and Accelerate, send the task goal, arguments and scripts to an isolated reviewer. It may approve one action. Decisions appear in the audit log. Charges may apply. Disable for manual approval.'}
-          </p>
           <MenuSelect
             label={zh ? '审批模型' : 'Review model'} value={reviewValue}
             options={[

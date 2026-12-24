@@ -356,7 +356,7 @@ export const Composer: React.FC<ComposerProps> = ({
           showToast(zh ? '请先选择可执行工具的权限档位' : 'Choose a tool-enabled mode first')
           return
         }
-        useAppStore.getState().showTasks('plan')
+        useAppStore.getState().setMainView('task_plan')
       }
     }, {
       icon: PenLine,

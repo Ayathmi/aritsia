@@ -1,4 +1,3 @@
-import { TaskCenter } from './components/Tasks/TaskCenter'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AttachmentItem } from '@shared/types'
 import { isSupportedArtFile } from '@shared/models'
@@ -13,6 +12,7 @@ import { WorkspaceEmpty } from './components/Workspace/WorkspaceEmpty'
 import { WorkspaceModal } from './components/Workspace/WorkspaceModal'
 import { ConversationView } from './components/Chat/ConversationView'
 import { StatsView } from './components/Stats/StatsView'
+import { TaskCenter } from './components/Tasks/TaskCenter'
 import { SettingsView } from './components/Settings/SettingsView'
 import { OpenedJsonDialog } from './components/Settings/OpenedJsonDialog'
 import { TraceViewer } from './components/Trace/TraceViewer'
@@ -57,9 +57,9 @@ export const App: React.FC = () => {
 
   const isAndroid = window.aritsia.platform === 'android'
 
-  const [drawerLayout, setDrawerLayout] = useState(() => window.innerWidth < 768 || (isAndroid && window.innerHeight <= 440))
+  const [drawerLayout, setDrawerLayout] = useState(() => window.innerWidth < 768)
   useLayoutEffect(() => {
-    const layout = window.matchMedia(isAndroid ? '(max-width: 767px), (max-height: 440px)' : '(max-width: 767px)')
+    const layout = window.matchMedia('(max-width: 767px)')
     const update = () => {
       setDrawerLayout(layout.matches)
       if (!layout.matches) setMobileSidebarOpen(false)
@@ -67,7 +67,7 @@ export const App: React.FC = () => {
     update()
     layout.addEventListener('change', update)
     return () => layout.removeEventListener('change', update)
-  }, [isAndroid])
+  }, [])
 
   // Follow system light/dark theme automatically on Windows, macOS, Linux, and Android
   useLayoutEffect(() => {
@@ -184,9 +184,7 @@ export const App: React.FC = () => {
 
   const showNavigation =
     Boolean(initialized && settings?.onboardingCompleted) &&
-    mainView !== 'settings' &&
-    mainView !== 'trace' &&
-    mainView !== 'workflow_editor'
+    (mainView === 'workspace' || mainView === 'stats')
 
   // Expose JS back-navigation dispatcher for Android hardware/gesture back button (Item #36)
   useEffect(() => {
@@ -207,10 +205,6 @@ export const App: React.FC = () => {
         return true
       }
       const st = useAppStore.getState()
-      if (st.taskCenter) {
-        st.showTasks(null)
-        return true
-      }
       if (st.workspaceModalOpen) {
         st.closeWorkspaceModal()
         return true
@@ -339,6 +333,8 @@ export const App: React.FC = () => {
         <WorkflowEditorView />
       ) : mainView === 'settings' ? (
         <SettingsView />
+      ) : mainView === 'tasks' || mainView === 'task_plan' ? (
+        <TaskCenter compact={drawerLayout} />
       ) : mainView === 'trace' && activeSession ? (
         <TraceViewer session={activeSession} />
       ) : (
@@ -395,7 +391,6 @@ export const App: React.FC = () => {
 
       {/* Global Modals */}
       <WorkspaceModal />
-      <TaskCenter />
       {openedJsonPaths[0] && (
         <OpenedJsonDialog
           key={openedJsonPaths[0]}

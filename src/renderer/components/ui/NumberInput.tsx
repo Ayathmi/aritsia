@@ -7,6 +7,8 @@ interface NumberInputProps {
   onChange: (next: number | undefined) => void
   ariaLabel?: string
   allowEmpty?: boolean
+  /** Keep typed edits local until blur. Stepping still commits immediately. */
+  commitOnBlur?: boolean
   min?: number
   max?: number
   step?: number
@@ -22,6 +24,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
   onChange,
   ariaLabel,
   allowEmpty = false,
+  commitOnBlur = false,
   min,
   max,
   step = 1,
@@ -32,7 +35,9 @@ export const NumberInput: React.FC<NumberInputProps> = ({
   size = 'md'
 }) => {
   const zh = useAppStore((s) => s.settings?.locale !== 'en_US')
-  const hasNum = typeof value === 'number' && Number.isFinite(value)
+  const [draft, setDraft] = React.useState<number | '' | null>(null)
+  const current = draft ?? value
+  const hasNum = typeof current === 'number' && Number.isFinite(current)
 
   const clamp = (n: number): number => {
     let v = n
@@ -43,7 +48,8 @@ export const NumberInput: React.FC<NumberInputProps> = ({
 
   const bump = (delta: number) => {
     if (disabled) return
-    const base = hasNum ? value! : min ?? 0
+    const base = hasNum ? current : min ?? 0
+    if (commitOnBlur) setDraft(null)
     onChange(clamp(base + delta))
   }
 
@@ -60,14 +66,15 @@ export const NumberInput: React.FC<NumberInputProps> = ({
   const stepButton = (increase: boolean) => {
     const Icon = increase ? Plus : Minus
     const label = increase ? (zh ? '增加' : 'Increase') : (zh ? '减少' : 'Decrease')
-    const atLimit = increase ? max !== undefined && value! >= max : min !== undefined && value! <= min
+    const atLimit = hasNum && (increase ? max !== undefined && current >= max : min !== undefined && current <= min)
     return (
       <button
         type="button"
         className="md-icon-button"
         tabIndex={-1}
         aria-label={ariaLabel ? `${label} ${ariaLabel}` : label}
-        disabled={disabled || (hasNum && atLimit)}
+        disabled={disabled || atLimit}
+        onMouseDown={commitOnBlur ? (e) => e.preventDefault() : undefined}
         onClick={() => bump(increase ? step : -step)}
       >
         <Icon aria-hidden size={16} />
@@ -81,7 +88,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
       <input
         aria-label={ariaLabel}
         type="number"
-        value={hasNum ? value : ''}
+        value={hasNum ? current : ''}
         min={min}
         max={max}
         step={step}
@@ -89,6 +96,10 @@ export const NumberInput: React.FC<NumberInputProps> = ({
         placeholder={placeholder}
         onKeyDown={handleKeyDown}
         onChange={(e) => {
+          if (commitOnBlur) {
+            setDraft(e.target.value === '' ? '' : e.target.valueAsNumber)
+            return
+          }
           if (e.target.value === '') {
             onChange(allowEmpty ? undefined : (min ?? 0))
             return
@@ -99,9 +110,12 @@ export const NumberInput: React.FC<NumberInputProps> = ({
           }
         }}
         onBlur={() => {
-          if (hasNum) {
-            const clamped = clamp(value!)
-            if (clamped !== value) onChange(clamped)
+          if (draft !== null) {
+            setDraft(null)
+            onChange(draft === '' ? undefined : clamp(draft))
+          } else if (hasNum) {
+            const clamped = clamp(current)
+            if (clamped !== current) onChange(clamped)
           }
         }}
         className={inputClassName}

@@ -37,7 +37,7 @@ describe('Anchored menu placement', () => {
     expect(menuPosition(input, zoom, layout, { width: 218, height: 179 })).toEqual({ left: 108, top: 180 })
   })
 
-  it('reserves space for results when a landscape keyboard leaves no room on either side', () => {
+  it('reserves space for results when the keyboard leaves no room on either side', () => {
     const short = { ...viewport, top: 8, bottom: 212 }
     const toolbar = { ...trigger, top: 136, bottom: 176 }
     const picker = { ...above, minHeight: 212 }

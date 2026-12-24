@@ -289,7 +289,7 @@ describe('Android navigation', () => {
 
   it('blocks the workflow editor on Android phones and keeps it on tablets with the keyboard open', () => {
     vi.stubGlobal('window', {
-      aritsia: { platform: 'android' }, screen: { width: 780, height: 390 }, innerWidth: 780, innerHeight: 390
+      aritsia: { platform: 'android' }, screen: { width: 390, height: 780 }, innerWidth: 390, innerHeight: 340
     })
     useAppStore.getState().openWorkflowEditor('template')
     expect(useAppStore.getState().mainView).toBe('workspace')

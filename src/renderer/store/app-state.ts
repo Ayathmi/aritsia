@@ -17,7 +17,7 @@ import type {
   Workspace
 } from '@shared/types'
 
-export type MainViewMode = 'workspace' | 'stats' | 'settings' | 'trace' | 'workflow_editor'
+export type MainViewMode = 'workspace' | 'stats' | 'settings' | 'trace' | 'workflow_editor' | 'tasks' | 'task_plan'
 
 export interface ActiveImageTask {
   requestId: string
@@ -144,8 +144,6 @@ export interface ComposerSlice extends ComposerDraft {
 export interface TextRequestSlice {
   activeTextTasks: Record<string, ActiveTextTask>
   queuedDecisions: string[]
-  taskCenter: 'list' | 'plan' | null
-  showTasks: (view: 'list' | 'plan' | null) => void
   resumeTask: (id: string, changes?: import('@shared/agent-task').TaskPlan, decision?: import('@shared/agent-task').TaskDecision, acknowledgeUnknown?: string[]) => Promise<void>
   stopTask: (id: string) => Promise<void>
   flushTaskDecision: (id: string) => void

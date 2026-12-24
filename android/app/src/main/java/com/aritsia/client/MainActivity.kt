@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -56,6 +57,8 @@ class MainActivity : AppCompatActivity() {
         private const val START_URL = "$APP_ORIGIN/assets/web/index.html"
         private const val MAX_JSON_BYTES = 2_000_000
         private const val MAX_PICKED_IMAGES = 10
+        // Same screen short-side breakpoint as renderer/utils/android-layout.ts.
+        private const val TABLET_MIN_DP = 540
         private val DIRECT_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
         private val SUPPORTED_EXTS = setOf(
             "png", "jpg", "jpeg", "webp", "gif", "bmp", "psd",
@@ -98,6 +101,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyScreenOrientation(resources.configuration)
 
         NotificationHelper.ensureChannels(this)
         registerActivityLaunchers()
@@ -237,9 +241,11 @@ class MainActivity : AppCompatActivity() {
             lastInsetBottomDp = if (imeVisible) 0f else (sysBars.bottom / density)
             lastInsetLeftDp = sysBars.left / density
             lastInsetRightDp = sysBars.right / density
+            val keyboardOpened = imeVisible && !lastImeVisible
+            lastImeVisible = imeVisible
             pushCssInsetsToWebView()
 
-            if (imeVisible && !lastImeVisible && pageReady) {
+            if (keyboardOpened && pageReady) {
                 webView.postDelayed({
                     webView.evaluateJavascript(
                         "(function(){var el=document.activeElement;if(el&&(el.tagName==='TEXTAREA'||el.tagName==='INPUT')){el.scrollIntoView({block:'nearest',behavior:'smooth'});}})();",
@@ -247,7 +253,6 @@ class MainActivity : AppCompatActivity() {
                     )
                 }, 120L)
             }
-            lastImeVisible = imeVisible
             WindowInsetsCompat.CONSUMED
         }
 
@@ -309,6 +314,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        applyScreenOrientation(newConfig)
         val isDark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val bg = getColor(R.color.aritsia_bg)
         rootContainer.setBackgroundColor(bg)
@@ -316,6 +322,22 @@ class MainActivity : AppCompatActivity() {
         applySystemBarAppearance(isDark)
         pushThemeToWebView(isDark)
         ViewCompat.requestApplyInsets(rootContainer)
+    }
+
+    private fun applyScreenOrientation(config: Configuration) {
+        // Use the full display so a keyboard or a narrow tablet window cannot trigger portrait lock.
+        val shortSideDp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.maximumWindowMetrics.bounds
+            minOf(bounds.width(), bounds.height()) / resources.displayMetrics.density
+        } else {
+            config.smallestScreenWidthDp.toFloat()
+        }
+        val orientation = if (shortSideDp < TABLET_MIN_DP) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (requestedOrientation != orientation) requestedOrientation = orientation
     }
 
     private fun isSystemDarkMode(): Boolean {
@@ -333,6 +355,7 @@ class MainActivity : AppCompatActivity() {
         if (!pageReady) return
         val js = """
             (function(){
+              document.documentElement.classList.toggle('ime-open', $lastImeVisible);
               var s = document.documentElement.style;
               s.setProperty('--aritsia-inset-top', '${String.format(java.util.Locale.US, "%.1f", lastInsetTopDp)}px');
               s.setProperty('--aritsia-inset-bottom', '${String.format(java.util.Locale.US, "%.1f", lastInsetBottomDp)}px');

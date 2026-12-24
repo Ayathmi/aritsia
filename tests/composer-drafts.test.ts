@@ -200,6 +200,28 @@ describe('Composer drafts', () => {
     expect(sessions.get(id)?.title).toBe(action === 'deleted' ? undefined : 'my title')
   })
 
+  it('returns from full-screen tasks to the originating view and retains the composer draft', async () => {
+    await setup()
+    state().setComposerPrompt('Cover illustrations')
+    for (const origin of ['workspace', 'stats'] as const) {
+      state().setMainView(origin)
+      state().setMainView('tasks')
+      expect(state()).toMatchObject({ mainView: 'tasks', previousMainView: origin })
+      state().setMainView(state().previousMainView)
+      expect(state()).toMatchObject({ mainView: origin, composerPrompt: 'Cover illustrations' })
+    }
+    state().setMainView('workspace')
+    state().setMainView('task_plan')
+    expect(state()).toMatchObject({ mainView: 'task_plan', previousMainView: 'workspace', composerPrompt: 'Cover illustrations' })
+    await state().sendTextMessage(undefined, undefined, { taskPlan: { targetImages: 3 } })
+    state().setMainView(state().previousMainView)
+    const session = state().sessions.find(s => s.id === state().activeSessionId)
+    expect(session?.items[0].content).toBe('Cover illustrations')
+    state().setMainView('tasks')
+    state().selectSession(session!.id)
+    expect(state().mainView).toBe('workspace')
+  })
+
   it('retains the draft when visiting the workflow editor and returns to workflow settings', async () => {
     await setup()
     state().setComposerPrompt('notes')

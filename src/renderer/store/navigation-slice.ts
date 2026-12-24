@@ -18,12 +18,9 @@ export function createNavigationSlice(set: SetAppState, get: GetAppState): Navig
       set((st) => ({
         mainView: view,
         settingsModalOpen: view === 'settings',
-        previousMainView:
-          view === 'settings' || view === 'trace' || view === 'workflow_editor'
-            ? st.mainView === 'stats'
-              ? 'stats'
-              : 'workspace'
-            : view
+        previousMainView: view === 'workspace' || view === 'stats'
+          ? view
+          : st.mainView === 'stats' ? 'stats' : 'workspace'
       })),
 
     openSettingsView: () =>

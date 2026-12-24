@@ -21,7 +21,7 @@ export function menuSize(anchor: MenuBounds, viewport: MenuBounds, layout: MenuL
   const below = viewport.bottom - anchor.bottom - gap
   const height = viewport.bottom - viewport.top
   const width = layout.matchWidth ? Math.max(layout.width, anchor.right - anchor.left) : layout.width
-  // In landscape a searchable picker can cover its trigger to leave space for results.
+  // A searchable picker can cover its trigger when the keyboard leaves little room.
   // An editable combo keeps its text input in view by leaving minHeight unset.
   const room = layout.side === 'right' ? height : Math.max(above, below, layout.minHeight ?? 0)
   return {

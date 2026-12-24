@@ -115,23 +115,10 @@
   .ag-advanced-inputs input { width: 90px; min-height: 36px; }
   .ag-advanced-inputs .ag-negative-prompt { font-size: 13px; }
 }
-@media (max-height: 440px) {
-  .ag-draft { justify-content: flex-end; padding-bottom: 0; }
-  .ag-draft-heading { display: none; }
-  .ag-context-bar { padding: 1px 8px; }
-  .ag-context-bar .ag-toolbar-action { padding-inline: 6px; }
-  .ag-context-bar > div:last-child > div[title] > :is(span, div) { display: none; }
-  .ag-context-bar > div:last-child > div[title] > span[aria-hidden] { display: inline; }
-  .ag-compose-area { max-height: 65dvh; padding-block: 2px 4px; }
-  .ag-draft .ag-compose-area { max-height: 79dvh; }
-  .ag-composer textarea { min-height: 24px; max-height: 14dvh; }
-  .ag-advanced-inputs .ag-negative-prompt { max-height: max(38px, 11dvh); }
-  .ag-compose-stack { gap: 1px; }
-  .ag-input-row { padding: 4px; }
-  .ag-composer-tools .ag-toolbar-action, .ag-image-controls .ag-toolbar-action { min-height: 34px; }
-}
-@media (max-height: 310px) {
-  .ag-compose-area { max-height: 75dvh; overflow-y: auto; overscroll-behavior: contain; }
-  .ag-compose-stack { min-height: max-content; }
-  .ag-attachment-list { max-height: 30dvh; }
+@media (max-width: 539px) {
+  .ime-open .ag-draft-heading { display: none; }
+  .ime-open .ag-compose-area { max-height: 75dvh; overflow-y: auto; overscroll-behavior: contain; }
+  .ime-open .ag-draft .ag-compose-area { max-height: 100%; }
+  .ime-open .ag-compose-stack { min-height: max-content; }
+  .ime-open .ag-attachment-list { max-height: 30dvh; }
 }
