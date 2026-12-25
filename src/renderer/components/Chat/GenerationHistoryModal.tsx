@@ -381,7 +381,7 @@ export const GenerationHistoryModal: React.FC<GenerationHistoryModalProps> = ({
                 type="text"
                 value={tplNegative}
                 onChange={(e) => setTplNegative(e.target.value)}
-                placeholder={locale === 'zh_CN' ? '负向提示词（可选）' : 'Negative prompt (optional)'}
+                placeholder={locale === 'zh_CN' ? '负向提示词' : 'Negative prompt'}
                 className="md-field flex-1 min-w-0"
               />
               <button

@@ -2,6 +2,11 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.27
+
+- Simplify provider usage labels and show the model list request outcome, HTTP status, latency and model count. Keep missing models and failed requests distinct.
+- Shorten negative prompt placeholders and remove the approval timeout explanation from General settings.
+
 ## v1.0.26
 
 - Edit and save quotas in Task Center. Running tasks apply the latest save after the current step. Continue resumes a paused task with its saved settings.

@@ -138,9 +138,6 @@ export function GeneralAgentSettings({ locale, enableOfficeTools }: { locale: Lo
             </div>
           )
         })}
-        <p className="text-xs leading-relaxed text-ag-secondary">{locale === 'zh_CN'
-          ? '审批超时后保留待办，继续独立步骤。主代理和子代理共享并发数与任务预算。'
-          : 'Unanswered approvals stay pending while independent work continues. Agents share task limits.'}</p>
       </section>
       <section className="space-y-4">
         <h2>{locale === 'zh_CN' ? '文件与导出' : 'Files and export'}</h2>

@@ -295,6 +295,7 @@ export const Composer: React.FC<ComposerProps> = ({
   }
 
   const zh = locale === 'zh_CN'
+  const negativePromptLabel = zh ? '负向提示词' : 'Negative prompt'
   const shortQuality = { auto: zh ? '自动' : 'Auto', low: zh ? '低' : 'Low', medium: zh ? '中' : 'Med', high: zh ? '高' : 'High' }
   const shortBackground = { auto: zh ? '自动' : 'Auto', transparent: zh ? '透明' : 'Clear', opaque: zh ? '不透明' : 'Solid' }
   const qualityOptions = [
@@ -425,13 +426,9 @@ export const Composer: React.FC<ComposerProps> = ({
             <div className="ag-advanced-inputs">
               <PromptField
                 value={imageNegativePrompt}
-                aria-label={locale === 'zh_CN' ? '负向提示词' : 'Negative prompt'}
+                aria-label={negativePromptLabel}
                 onChange={(e) => setImageOptions({ negativePrompt: e.target.value })}
-                placeholder={
-                  locale === 'zh_CN'
-                    ? '负向提示词（例如：低质量、多余手指、模糊、水印...）'
-                    : 'Negative prompt (e.g. blurry, extra fingers, watermark...)'
-                }
+                placeholder={negativePromptLabel}
                 className="w-full resize-none bg-transparent text-[15px] leading-[1.55] ag-negative-prompt focus:outline-none min-h-[24px] max-h-[min(120px,19dvh)]"
               />
               {!nanoBanana3 && (

@@ -30,14 +30,22 @@ function diagnosis(status: CheckStatus, zh: boolean) {
   }[status]
 }
 
-function ConnectionResult({ health, usage, probe, active, zh }: {
+function modelListSummary(health: ProviderHealthCheckResult, success: boolean, zh: boolean) {
+  const status = health.httpStatus ? 'HTTP ' + health.httpStatus : zh ? '无 HTTP 响应' : 'No HTTP response'
+  const count = success ? health.modelCount : '—'
+  return zh
+    ? `访问模型列表请求${success ? '成功' : '失败'}(${status})，延迟为 ${health.latencyMs} ms，模型数量 ${count}`
+    : `Model list request ${success ? 'succeeded' : 'failed'} (${status}), latency ${health.latencyMs} ms, model count ${count}`
+}
+
+export function ConnectionResult({ health, usage, probe, active, zh }: {
   health?: ProviderHealthCheckResult
   usage?: ProviderUsage
   probe?: ProbeResult
   active?: ModelProbe
   zh: boolean
 }) {
-  const reached = !!health?.httpStatus || probe?.ok || usage?.status === 'ok'
+  // A missing selection still means the provider returned a valid model list.
   const modelList = health?.ok || health?.status === 'model_mismatch'
   const authenticated = probe?.ok || usage?.status === 'ok'
   const rejected = health?.status === 'invalid_key' || probe?.status === 'invalid_key'
@@ -45,16 +53,17 @@ function ConnectionResult({ health, usage, probe, active, zh }: {
     <div className="space-y-2 break-words" role="status">
       {health && <>
         <div className="flex flex-wrap gap-x-4 gap-y-1">
-          <strong className={reached ? 'text-ag-success' : 'text-ag-danger'}>
-            {reached ? (zh ? '服务有响应' : 'Reachable') : diagnosis(health.status, zh)}
+          <strong className={health.ok ? 'text-ag-success' : 'text-ag-danger'}>
+            {health.ok ? (zh ? '查询成功' : 'Query succeeded') : (zh ? '查询失败' : 'Query failed')}
           </strong>
-          <span>{zh ? '模型列表' : 'Model list'} · {health.httpStatus ? 'HTTP ' + health.httpStatus + ' · ' : ''}
-            {health.latencyMs} ms{modelList ? ' · ' + health.modelCount + (zh ? ' 个模型' : ' models') : ''}</span>
+          <span>{modelListSummary(health, modelList, zh)}</span>
         </div>
         <div>{zh ? '身份认证' : 'Authentication'} · {rejected ? (zh ? '模型接口认证失败' : 'Model API authentication failed')
           : authenticated ? (zh ? '已验证' : 'Verified') : (zh ? '尚未验证' : 'Unverified')}</div>
-        {modelList && active && <div>{active.model} · {health.ok ? (zh ? '已列出' : 'Listed') : diagnosis(health.status, zh)}
-          {!probe && (zh ? '，尚未试用' : ', not tested')}</div>}
+        {health.ok && active && !probe && <div>{active.model}</div>}
+        {health.status === 'model_mismatch' && <div className="text-ag-danger">
+          {active?.model} · {diagnosis(health.status, zh)}
+        </div>}
         {!modelList && <p className="text-ag-danger">{diagnosis(health.status, zh)} · {health.message}</p>}
       </>}
       {probe && <div className={probe.ok ? 'text-ag-success' : 'text-ag-danger'}>
@@ -169,7 +178,7 @@ export function ProviderChecks({ provider, updateProvider, locale }: Props) {
           </button>
         </div>
       )}
-      {failed && <p role="alert" className="text-ag-danger">{zh ? '无法完成检查' : 'Check could not complete'}</p>}
+      {failed && <p role="alert" className="text-ag-danger">{zh ? '查询失败' : 'Query failed'}</p>}
       {(health || usage || probe) && <ConnectionResult health={health} usage={usage} probe={probe} active={active} zh={zh} />}
     </section>
   )

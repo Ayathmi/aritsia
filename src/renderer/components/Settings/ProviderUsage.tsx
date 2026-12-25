@@ -29,16 +29,17 @@ export function GatewaySettings({ provider, updateProvider, zh }: GatewayProps) 
     ['total', zh ? '总量字段' : 'Limit', 'data.limit']
   ]
   const gateway = provider.gateway || 'auto'
+  const usageLabel = zh ? '用量查询' : 'Usage check'
   const accountLabel = zh ? '同时查询 OpenRouter 账户余额（需相应权限）' : 'Include OpenRouter account credits (requires access)'
   return (
     <>
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <span className="text-sm text-ag-text">{zh ? '用量查询网关' : 'Usage API'}</span>
+        <span className="text-sm text-ag-text">{usageLabel}</span>
         <MenuSelect
           compact
           width={260}
           value={gateway}
-          label={zh ? '用量查询网关' : 'Usage API'}
+          label={usageLabel}
           options={GATEWAYS.map(value => ({ value, label: gatewayName(value, zh) }))}
           onChange={value => updateProvider(p => ({ ...p, gateway: value as Gateway, includeAccountCredits: false }))}
         />
@@ -111,7 +112,7 @@ export function UsageSummary({ value, zh }: { value: ProviderUsage; zh: boolean 
   return (
     <div>
       <div className="flex justify-between flex-wrap gap-2">
-        <strong>{gatewayName(gateway, zh)} · {zh ? '供应商用量' : 'Provider usage'}</strong>
+        <strong>{zh ? '供应商类型：' : 'Provider type: '}{gatewayName(gateway, zh)}</strong>
         <span>{new Date(checkedAt).toLocaleString()}</span>
       </div>
       {metrics.map((item, index) => <Metric key={index} item={item} zh={zh} />)}
