@@ -3,7 +3,7 @@ import { prepareConversation, type PromptOptions } from './conversation-prompt'
 import { fitRequest, HISTORY_BYTE_LIMIT, omitEmbeddedMedia, promptLimit, wireBytes } from './request-budget'
 import { contextTotal, estimateImageTokens, measureRequest } from './token-usage'
 import { buildGeneratedImageContext } from './generated-image-tools'
-import { buildOfficeWorkingCopyContext } from './office-tools'
+import { assistantMemory } from './conversation-memory'
 import {
   buildOfficeAttachmentContextText, getActiveContextSlice, isLocalOnlyAttachment, resolveEffectiveTextConfig, shouldAutoCompact
 } from './pure-engine'
@@ -23,7 +23,7 @@ export function estimateTimelineTokens(items: TimelineItem[], count: Counter, mo
         if (!isLocalOnlyAttachment(a)) total += estimateImageTokens(model, a.width, a.height)
       }
     } else if (item.role === 'assistant') {
-      const text = [omitEmbeddedMedia(item.content.trim()), buildOfficeWorkingCopyContext(item), buildGeneratedImageContext(item)].filter(Boolean).join('\n\n')
+      const text = assistantMemory(item, false)
       if (text) total += 4 + count(text)
     } else if (item.role === 'system') {
       total += 4 + count(item.content)
@@ -65,7 +65,7 @@ export async function compactionDecision(
   const first = initialInput[0]?.role === 'system' || initialInput[0]?.role === 'developer' ? 1 : 0
   const bytes = wireBytes(initialInput.slice(first, currentUserIndex))
   const keep = Math.max(2, settings.compactionStrategy?.keepRecentTurns ?? 4)
-  if (bytes <= HISTORY_BYTE_LIMIT && active.length <= Math.max(96, keep * 2)) {
+  if (bytes <= HISTORY_BYTE_LIMIT) {
     const tokens = contextTotal(measureRequest(body, model, count))
     if (tokens < promptLimit(contextLimit) && !shouldAutoCompact(tokens, contextLimit, settings)) return 'keep'
   }

@@ -1,7 +1,7 @@
 import { taskFor } from './task-run'
 import { taskCount } from '@shared/task-limits'
 import { scheduleTools } from './tool-scheduler'
-import { taskAllows, taskInstructions, taskSummary } from '@shared/agent-task'
+import { taskAllows } from '@shared/agent-task'
 import { InlineImages } from './inline-images'
 import type { NetworkTrace } from './network-trace'
 import { redactSensitiveText } from '@shared/security'
@@ -10,7 +10,7 @@ import { geminiChunk } from './gemini'
 import { getModelContextLimit } from '@shared/models'
 import { boundToolOutput, fitRequest, isContextOverflow, wireBytes } from './request-budget'
 import { loadTokenCounter } from './tokenizer'
-import { computeStepUsageMetrics, contextTotal, InvocationCounters, measureStep, type RoundUsage } from './token-usage'
+import { computeStepUsageMetrics, contextTotal, InvocationCounters, measureStep, replayedContext, type RoundUsage } from './token-usage'
 import { HttpRequestError, isAbortError, retryEvent, withAutoRetry } from './pure-engine'
 import type { ToolRejectionHandler } from './tool-audit'
 
@@ -176,9 +176,11 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       result = computeStepUsageMetrics(finishedUsage, round.usage, {
         input: () => contextTotal(round.input), reasoning: round.estimateReasoning, visible: () => visible + calls
       }, activeOutputDurationMs)
+      const thought = result.reasoningTokens - (finishedUsage?.reasoningTokens ?? 0)
+      const output = result.outputTokens - (finishedUsage?.outputTokens ?? 0)
       result.contextBreakdown = measureStep(round.input, result.inputTokens - (finishedUsage?.inputTokens ?? 0),
-        visible, calls, result.reasoningTokens - (finishedUsage?.reasoningTokens ?? 0),
-        result.outputTokens - (finishedUsage?.outputTokens ?? 0))
+        visible, calls, thought, output)
+      result.replayedContext = replayedContext(round.input, round.usage.input, visible, calls, thought, output)
       result.contextModel = options.model
       result.contextProviderId = options.providerId
       result.contextCheckpointId = options.contextCheckpointId
@@ -516,7 +518,10 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
   let activeRound: RoundOutcome | undefined
   try {
     const resume = await task?.resume(options.signal, toolOutput)
-    if (resume) input.push(note(resume))
+    if (resume) {
+      input.push(note(resume))
+      groupStart = input.length
+    }
     let sentPlan = task?.task.plan
     for (let index = 0; ; index++) {
       checkAbort(options.signal)
@@ -535,6 +540,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       const finalAnswer = !!stopReason
       const finalMessage = stopReason + ' ' + FINAL_ANSWER_INSTRUCTION
       let removedTools = 0
+      let acceptedGroup: Data[] | undefined
       await withAutoRetry(async (attempt) => {
         let safeFallback = 0
         let rejected: { error: unknown; bytes: number } | undefined
@@ -564,6 +570,7 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
             { rejectedBytes: rejected?.bytes, byteLimit, currentUserIndex: options.currentUserIndex })
           if (rejected && fitted.bytes >= rejected.bytes) throw rejected.error
           removedTools = fitted.removedTools
+          acceptedGroup = fitted.reduced ? fitted.tail : undefined
           // A rejected SSE response may have already closed the parser and image collector.
           inline = new InlineImages(options, attempt + 1)
           const round = activeRound = newRound()
@@ -624,6 +631,12 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
         onRetry: (attempt, _delay, error, limit) => emit(retryEvent(attempt, limit, error, options.network?.trace))
       })
       const round = activeRound!
+      if (acceptedGroup && groupStart < input.length) {
+        // Keep the page the model actually saw. A retry may have shortened it
+        // and moved next_offset. Do not copy a final-answer instruction into history.
+        const length = input.length - groupStart
+        input.splice(groupStart, length, ...acceptedGroup.slice(0, length))
+      }
       round.finishTrace(false)
       const previousUsage = finishedUsage
       finishedUsage = reportUsage(round)
@@ -637,9 +650,9 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
         // A quota increase may have arrived while the model was summarizing a budget stop.
         if (task && (finalAnswer ? !repeatedCalls && !task.exhausted && sentPlan !== task.task.plan
           : task.continueAfterBatch(options.signal))) {
-          input.splice(options.initialInput.length, input.length, note(taskInstructions + '\n' + taskSummary(task.task)))
+          input.splice(options.initialInput.length, input.length, note(task.checkpoint()), ...input.slice(groupStart))
           batchStart = callsUsed
-          groupStart = options.initialInput.length
+          groupStart = options.initialInput.length + 1
           reduced = true
           previousResponseId = undefined
           pendingResults = []
@@ -656,14 +669,14 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
       }
       // Keep each provider's assistant reply and tool results together in the continuation.
       if (task && callsUsed - batchStart >= task.batch) {
-        // Bound long provider histories. Never split the current call/result group.
-        input.splice(options.initialInput.length, input.length, note(taskInstructions + '\n' + taskSummary(task.task)))
+        // Carry the newest complete exchange across the batch boundary. It may
+        // contain a file cursor, a user answer or a signed Gemini response.
+        input.splice(options.initialInput.length, input.length, note(task.checkpoint()), ...input.slice(groupStart))
         batchStart = callsUsed
         round.responseStored = false
         reduced = true
-      } else if (!task && removedTools > 0) {
-        // Direct requests have no task checkpoints. Once a shorter request succeeds,
-        // retire exactly the completed call/result groups it already omitted.
+      } else if (removedTools > 0) {
+        // Retire only groups that the last successful request actually omitted.
         input.splice(groupStart - removedTools, removedTools)
       }
       groupStart = input.length

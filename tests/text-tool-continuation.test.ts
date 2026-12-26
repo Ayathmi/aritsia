@@ -5,7 +5,7 @@ import { executeSafeAgentTool, type AgentToolContext } from '../src/main/agent-e
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runTextStreamNativeWithRetry } from '../src/core/android-openai'
 import { createDefaultSettings } from '../src/core/pure-engine'
-import { contextTotal } from '../src/core/token-usage'
+import { activeContextTokens, contextTotal } from '../src/core/token-usage'
 import { canFailoverTextTurn, type TextProtocol } from '../src/core/text-turn'
 import { runTextStreamWithRetry, type StreamTextParams } from '../src/main/openai-service'
 
@@ -366,6 +366,21 @@ describe.each(hosts)('%s native Gemini turns', (host) => {
 })
 
 describe.each(combinations)('$host $protocol text continuation', ({ host, protocol }) => {
+  it('keeps the full conversation visible when a relay bills only the short follow-up', async () => {
+    const system = createHarness(host, protocol, () => answer(protocol))
+    system.params.history.unshift(
+      { id: 'first', mode: 'text', role: 'user', createdAt: 0, content: 'Project cobalt: keep the original palette.' },
+      { id: 'reply', mode: 'text', role: 'assistant', createdAt: 0, content: 'Layer specifications. '.repeat(1500) }
+    )
+    const { usage } = await system.run()
+    const raw = JSON.stringify(system.requests[0])
+    expect(raw).toContain('Project cobalt')
+    expect(raw).toContain('Layer specifications.')
+    expect(raw).toContain('Complete the workflow')
+    expect(usage).toMatchObject({ inputTokens: 250, outputTokens: 20, totalTokens: 270 })
+    expect(activeContextTokens(usage)).toBeGreaterThan(3000)
+    expect(usage.replayedContext!.conversation).toBeGreaterThan(3000)
+  })
   it('shrinks a rejected continuation without repeating parallel tools or dropping their results', async () => {
     const system = createHarness(host, protocol, (_, index) => {
       if (!index) return calls(protocol, ['first', 'second'])

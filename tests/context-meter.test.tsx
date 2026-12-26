@@ -25,6 +25,13 @@ const session = { id: 's', items: [message], selectedTextModel: 'chat', contextU
 const workspace = { id: 'w' } as Workspace
 
 describe('Context meter', () => {
+  it('uses the full replay when a relay reports only the last user message', () => {
+    const next = { ...message, id: 'next', usage: { ...message.usage!, contextTokens: 12,
+      inputTokens: 10, outputTokens: 2, totalTokens: 12, replayedContext: { conversation: 802, tools: 200, other: 50 } } }
+    const sample = invocationUsage([message, next], 'chat', false)
+    expect(sample).toMatchObject({ estimated: true, tokens: 1052, breakdown: next.usage.replayedContext })
+    expect(next.usage.totalTokens).toBe(12)
+  })
   it('uses the latest model invocation rather than cumulative tool-round charges', () => {
     const sample = invocationUsage([message], 'different', false)!
     expect(sample).toEqual({ tokens: 1000, breakdown, estimated: false, model: 'chat' })

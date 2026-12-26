@@ -87,7 +87,7 @@
   border-radius: 22px 22px 6px 22px;
 }
 .ag-reply .ag-markdown:not(.ag-markdown-reasoning) { line-height: 1.68; font-size: 15px; }
-.ag-reply > :first-child { font-size: 13px; }
+.ag-reply-header { font-size: 13px; }
 .ag-transcript { padding-bottom: 8px; }
 @media (min-width: 768px) {
   .ag-workspace { border-start-start-radius: var(--md-shape-extra-large); }

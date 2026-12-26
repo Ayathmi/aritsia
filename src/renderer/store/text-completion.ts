@@ -1,5 +1,6 @@
 import type { Session, TextStreamEvent, TimelineItem } from '@shared/types'
 import { onTextPhaseTransition, type TimelineQueueState } from '@shared/timelineQueue'
+import { activeContextTokens } from '../../core/token-usage'
 
 function closeBlocks(item: TimelineItem, event: TextStreamEvent): TimelineItem {
   return {
@@ -31,7 +32,7 @@ export function finishSubAgent(session: Session, ev: TextStreamEvent): Session {
         status: failed
           ? aborted ? 'stopped' : 'error'
           : sub.status === 'stopped' ? 'stopped' : 'completed',
-        contextUsedTokens: ev.usage?.contextTokens ?? sub.contextUsedTokens,
+        contextUsedTokens: activeContextTokens(ev.usage) ?? sub.contextUsedTokens,
         updatedAt: Date.now(),
         items: sub.items.map((item) => {
           if (item.id !== ev.itemId) return item
@@ -54,7 +55,7 @@ export function finishRootText(session: Session, ev: TextStreamEvent, queue: Tim
   const flushed = onTextPhaseTransition(finalized, queue, 'idle', 'text_done')
   const updated: Session = {
     ...session,
-    contextUsedTokens: ev.usage?.contextTokens ?? session.contextUsedTokens,
+    contextUsedTokens: activeContextTokens(ev.usage) ?? session.contextUsedTokens,
     items: flushed.items,
     ...(failed ? {
       hasError: aborted ? session.hasError : true,

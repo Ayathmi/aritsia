@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { ContextBreakdown, Session, SubAgentSession, TimelineItem, Workspace } from '@shared/types'
 import { analyzeNextContext } from '../../../core/context-tokens'
 import { latestCheckpointIndex } from '../../../core/pure-engine'
-import { contextTotal } from '../../../core/token-usage'
+import { activeContextTokens, contextTotal } from '../../../core/token-usage'
 import { useAppStore } from '../../store/useAppStore'
 
 export interface ContextReading {
@@ -34,9 +34,9 @@ export function invocationUsage(
       model: usage.contextModel || item.model || model,
       providerId: usage.contextProviderId,
       checkpointId: usage.contextCheckpointId,
-      tokens: usage.contextTokens,
-      breakdown: usage.contextBreakdown,
-      estimated: usage.contextEstimated ?? usage.estimated ?? true
+      tokens: activeContextTokens(usage),
+      breakdown: usage.replayedContext ?? usage.contextBreakdown,
+      estimated: !!usage.replayedContext || (usage.contextEstimated ?? usage.estimated ?? true)
     }
   }
 }

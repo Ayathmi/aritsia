@@ -91,6 +91,21 @@ describe('task quota controls', () => {
 })
 
 describe('renderer request isolation', () => {
+  it('keeps the replayed window across a billing-only final frame', () => {
+    vi.stubGlobal('window', { aritsia: { session: { save: vi.fn() } } })
+    const id = { requestId: 'running', sessionId: 'session', itemId: 'text-item' }
+    const replayedContext = { conversation: 4800, tools: 2000, other: 200 }
+    const billing = { inputTokens: 100, outputTokens: 20, reasoningTokens: 0, totalTokens: 120 }
+    useAppStore.setState({ sessions: [makeSession()], activeTextTasks: { session: { ...id, liveTokensPerSecond: 0 } } })
+    const { handleTextEvent } = useAppStore.getState()
+    handleTextEvent({ ...id, type: 'usage', usage: { ...billing, contextTokens: 120, replayedContext } })
+    expect(useAppStore.getState().sessions[0].contextUsedTokens).toBe(7000)
+    handleTextEvent({ ...id, type: 'done', usage: { ...billing, outputTokens: 24, totalTokens: 124 } })
+    const session = useAppStore.getState().sessions[0]
+    expect(session.contextUsedTokens).toBe(7000)
+    expect(session.items[0].usage).toMatchObject({ totalTokens: 124, replayedContext })
+  })
+
   it('orders usage by sample, accepting real decreases and ignoring delayed updates and stale terminal counters', () => {
     vi.stubGlobal('window', { aritsia: { session: { save: vi.fn() } } })
     const id = { requestId: 'running', sessionId: 'session', itemId: 'text-item' }

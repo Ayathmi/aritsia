@@ -6,7 +6,7 @@ import { AnchoredPopover } from '../ui/AnchoredPopover'
 import { ChatDialog } from './ChatDialog'
 import { GeneratedImageCard, ImageProblem, type AlbumTools } from './GeneratedImageCard'
 import { AlbumImageActions } from './AlbumImageActions'
-import { albumKeyStep, albumSwipeStep, layerLabel, type AlbumEntry } from './image-album'
+import { albumKeyStep, albumSwipeStep, layerLabel, visibleThumbnails, type AlbumEntry } from './image-album'
 
 interface Props {
   ref?: Ref<AlbumHandle>
@@ -14,6 +14,7 @@ interface Props {
   locale: Locale
   entries: AlbumEntry[]
   tools?: AlbumTools
+  inline?: boolean
 }
 
 export interface AlbumHandle {
@@ -106,9 +107,10 @@ const Thumbnail = memo(function Thumbnail({ path, label, index, zh, preview, war
   select: (path: string) => void
 }) {
   return (
-    <button data-path={path} type="button" aria-haspopup="dialog" title={label}
-      className="app-no-drag relative size-24 shrink-0 snap-start overflow-hidden rounded-xl bg-checkerboard outline-offset-[-2px] transition-opacity hover:opacity-85 sm:size-28"
-      onClick={() => select(path)} {...events(path)}>
+    <button data-index={index} type="button" aria-haspopup="dialog" title={label}
+      className="app-no-drag absolute top-0 size-[var(--tile)] overflow-hidden rounded-xl bg-checkerboard outline-offset-[-2px] transition-opacity hover:opacity-85"
+      onClick={() => select(path)} {...events(path)}
+      style={{ left: `calc(${index} * (var(--tile) + var(--gap)))` }}>
       <img src={window.aritsia.toFileUrl(path)} alt={label}
         decoding="async" loading="lazy" draggable={false} className="size-full select-none object-cover" />
       <span className="absolute inset-x-0 bottom-0 flex items-center gap-1 bg-gradient-to-t from-black/75 px-2 pb-1 pt-4 text-xs tabular-nums text-white">
@@ -121,14 +123,16 @@ const Thumbnail = memo(function Thumbnail({ path, label, index, zh, preview, war
   )
 })
 
-export function GeneratedImageAlbum({ ref, entries, workspaceId, locale, tools }: Props) {
+export function GeneratedImageAlbum({ ref, entries, workspaceId, locale, tools, inline = false }: Props) {
   const zh = locale === 'zh_CN'
-  const title = zh ? '生成相册' : 'Generated images'
+  const title = inline ? zh ? '生成图像' : 'Image results' : zh ? '生成相册' : 'Generated images'
   const trackId = useId()
   const root = useRef<HTMLElement>(null)
   const track = useRef<HTMLDivElement>(null)
+  const rail = useRef<HTMLDivElement>(null)
   const point = useRef<HTMLSpanElement>(null)
-  const [expanded, setExpanded] = useState(true)
+  const [albumExpanded, setExpanded] = useState(true)
+  const expanded = inline || albumExpanded
   const [zoomed, setZoomed] = useState(false)
   const [selectedPath, select] = useState<string>()
   const selectedIndex = entries.findIndex(e => e.image.path === selectedPath)
@@ -161,40 +165,58 @@ export function GeneratedImageAlbum({ ref, entries, workspaceId, locale, tools }
     }
   }), [expanded])
 
-  const [edges, setEdges] = useState({ start: true, end: true })
+  const [viewport, setViewport] = useState({ start: true, end: true, first: 0, last: 0 })
+  const visible = useRef(false)
+  const geometry = useRef({ size: 0, stride: 0 })
+  const focusIndex = useRef<number>(undefined)
   const measure = () => {
     const el = track.current
-    if (!el?.clientWidth) return
+    const { size, stride } = geometry.current
+    if (!el?.clientWidth || !stride) return
     const start = el.scrollLeft < 1
     const end = el.scrollLeft + el.clientWidth >= el.scrollWidth - 2
-    setEdges(old => old.start === start && old.end === end ? old : { start, end })
-    const first = el.firstElementChild as HTMLElement
-    if (!first || end) anchor.current = undefined
-    else {
-      const stride = (first.nextElementSibling as HTMLElement | null)?.offsetLeft ?? first.offsetWidth
-      const index = Math.floor(el.scrollLeft / stride)
-      const child = el.children[index] as HTMLElement
-      if (child) anchor.current = { path: child.dataset.path!, offset: el.scrollLeft - child.offsetLeft }
-    }
+    const { first, last } = visibleThumbnails(entries.length, el.scrollLeft, visible.current ? el.clientWidth : 0, size, stride)
+    setViewport(old => old.start === start && old.end === end && old.first === first && old.last === last
+      ? old : { start, end, first, last })
+    const index = Math.floor(Math.max(0, el.scrollLeft) / stride)
+    anchor.current = end || !entries[index] ? undefined : { path: entries[index].image.path, offset: el.scrollLeft - index * stride }
   }
+
+  const showTile = (el: HTMLElement, index: number) => {
+    const { size, stride } = geometry.current
+    const left = index * stride
+    if (left < el.scrollLeft) el.scrollLeft = left
+    else if (left + size > el.scrollLeft + el.clientWidth) el.scrollLeft = left + size - el.clientWidth
+  }
+  const focusTile = () => {
+    if (focusIndex.current == null) return
+    const button = track.current?.querySelector<HTMLButtonElement>(`[data-index="${focusIndex.current}"]`)
+    if (!button) return
+    button.focus({ preventScroll: true })
+    focusIndex.current = undefined
+  }
+  useLayoutEffect(focusTile, [viewport.first, viewport.last])
 
   const order = entries.map(entry => entry.image.path).join('\0')
   useLayoutEffect(() => {
     const el = track.current
-    if (!el) return
+    const strip = rail.current
+    if (!el || !strip) {
+      visible.current = false
+      setViewport({ start: true, end: true, first: 0, last: 0 })
+      return
+    }
     const restore = () => {
       if (!el.clientWidth) return
+      const { width, height: size } = strip.getBoundingClientRect()
+      const stride = entries.length > 1 ? (width - size) / (entries.length - 1) : size
+      geometry.current = { size, stride }
       const saved = anchor.current
-      if (selectedIndex >= 0) {
-        const thumb = el.children[selectedIndex] as HTMLElement
-        if (thumb.offsetLeft < el.scrollLeft) el.scrollLeft = thumb.offsetLeft
-        else if (thumb.offsetLeft + thumb.offsetWidth > el.scrollLeft + el.clientWidth) {
-          el.scrollLeft = thumb.offsetLeft + thumb.offsetWidth - el.clientWidth
-        }
-      } else if (!saved) el.scrollLeft = el.scrollWidth
+      if (selectedIndex >= 0) showTile(el, selectedIndex)
+      else if (!saved) el.scrollLeft = el.scrollWidth
       else {
-        const child = Array.from(el.children).find(el => el.getAttribute('data-path') === saved.path) as HTMLElement | undefined
-        if (child) el.scrollLeft = child.offsetLeft + saved.offset
+        const index = entries.findIndex(entry => entry.image.path === saved.path)
+        if (index >= 0) el.scrollLeft = index * stride + saved.offset
       }
       measure()
     }
@@ -205,7 +227,18 @@ export function GeneratedImageAlbum({ ref, entries, workspaceId, locale, tools }
     }
     const resize = new ResizeObserver(restore)
     resize.observe(el)
-    return () => resize.disconnect()
+    resize.observe(strip)
+    // The album also sits outside the vertical transcript window. Avoid even
+    // resolving a native file URL until its row intersects the visible page.
+    const observer = new IntersectionObserver(([entry]) => {
+      visible.current = entry.isIntersecting
+      measure()
+    })
+    observer.observe(strip)
+    return () => {
+      resize.disconnect()
+      observer.disconnect()
+    }
   }, [expanded, order, selectedIndex])
 
   const move = (direction: number) => {
@@ -232,40 +265,49 @@ export function GeneratedImageAlbum({ ref, entries, workspaceId, locale, tools }
     entries.length > 1 && window.aritsia.platform === 'android' ? step : undefined)
   return (
     <section ref={root} className="min-w-0" data-no-sidebar-swipe="true" aria-label={title}>
-      <div className="flex items-center gap-2">
-        <button type="button" aria-expanded={expanded} aria-controls={trackId}
+      <div className="flex items-center justify-end gap-2">
+        {!inline && <button type="button" aria-expanded={expanded} aria-controls={trackId}
           className="ag-toolbar-action mr-auto" onClick={() => setExpanded(!expanded)}>
           {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
           <Images size={16} />{title}
           <span className="text-ag-secondary tabular-nums">{entries.length}</span>
-        </button>
-        {expanded && !(edges.start && edges.end) && <>
-          <button type="button" className="md-icon-button" disabled={edges.start}
+        </button>}
+        {expanded && !(viewport.start && viewport.end) && <>
+          <button type="button" className="md-icon-button" disabled={viewport.start}
             aria-label={zh ? '向左滚动' : 'Scroll left'} onClick={() => move(-1)}><ChevronLeft size={18} /></button>
-          <button type="button" className="md-icon-button" disabled={edges.end}
+          <button type="button" className="md-icon-button" disabled={viewport.end}
             aria-label={zh ? '向右滚动' : 'Scroll right'} onClick={() => move(1)}><ChevronRight size={18} /></button>
         </>}
       </div>
       {latest?.role === 'image_result' && <ImageProblem item={latest} locale={locale} />}
       {expanded && (
         <div id={trackId} ref={track} onScroll={measure}
-          className="relative flex snap-x snap-proximity gap-2 overflow-x-auto overscroll-x-contain pb-2 pt-1"
+          className="relative overflow-x-auto overscroll-x-contain pb-2 pt-1 [--gap:0.5rem] [--tile:6rem] sm:[--tile:7rem]"
           onKeyDown={event => {
-            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+            const delta = albumKeyStep(event)
+            const thumb = (event.target as HTMLElement).closest<HTMLElement>('[data-index]')
+            if (!delta || !thumb) return
             event.preventDefault()
-            const thumb = event.target as HTMLElement
-            const neighbor = event.key === 'ArrowLeft' ? thumb.previousElementSibling : thumb.nextElementSibling
-            if (neighbor instanceof HTMLElement) neighbor.focus()
+            const index = Number(thumb.dataset.index) + delta
+            if (!entries[index]) return
+            focusIndex.current = index
+            showTile(event.currentTarget, index)
+            measure()
+            focusTile()
           }}
         >
-          {entries.map((entry, index) => {
-            const { image, item } = entry
-            return <Thumbnail key={image.path} path={image.path} index={index} zh={zh} select={select} events={events}
-              label={layerLabel(entry, locale) || (zh ? `第 ${index + 1} 张` : `Image ${index + 1}`)}
-              preview={image.receipt?.stage === 'preview'}
-              warning={!!(item.interrupted || item.error || image.receipt?.outcome)}
-              layered={!!(image.geminiLayer || image.layeredSvgPath)} />
-          })}
+          <div ref={rail} className="relative h-[var(--tile)]"
+            style={{ width: `calc(${entries.length} * var(--tile) + ${entries.length - 1} * var(--gap))` }}>
+            {entries.slice(viewport.first, viewport.last).map((entry, offset) => {
+              const index = viewport.first + offset
+              const { image, item } = entry
+              return <Thumbnail key={image.path} path={image.path} index={index} zh={zh} select={select} events={events}
+                label={layerLabel(entry, locale) || (zh ? `第 ${index + 1} 张` : `Image ${index + 1}`)}
+                preview={image.receipt?.stage === 'preview'}
+                warning={!!(item.interrupted || item.error || image.receipt?.outcome)}
+                layered={!!(image.geminiLayer || image.layeredSvgPath)} />
+            })}
+          </div>
         </div>
       )}
 

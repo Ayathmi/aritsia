@@ -5,9 +5,17 @@ import type { GetAppState, SetAppState } from './app-state'
 // fewer tokens, so ordering by the size of the context would hide real compaction.
 export function latestUsage(local?: TokenUsageInfo, incoming?: TokenUsageInfo) {
   if (!incoming) return local
+  if (local && ((incoming.contextModel && local.contextModel && local.contextModel !== incoming.contextModel) ||
+      (incoming.contextProviderId && local.contextProviderId && local.contextProviderId !== incoming.contextProviderId))) return incoming
+  // A billing-only terminal frame cannot erase the window measured while streaming.
+  if (local?.contextTokens && !incoming.contextTokens && !incoming.totalTokens) return local
   if (local?.contextSequence && incoming.contextSequence &&
       local.contextModel === incoming.contextModel && local.contextProviderId === incoming.contextProviderId &&
       incoming.contextSequence < local.contextSequence) return local
+  if (local?.contextTokens && !incoming.contextTokens) {
+    return { ...local, ...incoming, contextTokens: local.contextTokens, contextBreakdown: local.contextBreakdown,
+      contextEstimated: local.contextEstimated, replayedContext: local.replayedContext }
+  }
   return incoming
 }
 

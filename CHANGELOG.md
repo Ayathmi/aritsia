@@ -2,6 +2,14 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.28
+
+- Estimate the active context from the full request when a provider reports only a small fraction of the input. Keep billing counters separate.
+- Preserve user clarifications, tool outcomes, recent file references and complete recent exchanges across turns, task batches and context compaction.
+- Render messages, tool calls and album thumbnails near the viewport. Restore the reading position on return and scroll to new activity from there.
+- Show generated images in their originating tool calls as they arrive and assemble the conversation album when the turn ends.
+- Page workspace listings on desktop and Android. Keep structured file and Office results readable with accurate continuation offsets when requests need to shrink.
+
 ## v1.0.27
 
 - Simplify provider usage labels and show the model list request outcome, HTTP status, latency and model count. Keep missing models and failed requests distinct.

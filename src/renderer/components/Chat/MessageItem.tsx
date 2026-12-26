@@ -1,4 +1,4 @@
-import React, { useId, useMemo, useState } from 'react'
+import React, { useId, useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
@@ -35,9 +35,13 @@ import { VendorIcon } from '../ui/VendorIcon'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ChatImageActions } from './ChatImageActions'
 import { RetryStatus } from './RetryStatus'
+import { assistantBlocks, type MessagePart } from './transcript'
+import { useRowValue } from './VirtualTranscript'
 
 interface MessageItemProps {
   item: TimelineItem
+  part?: MessagePart
+  renderGeneratedImages?: (callId: string) => React.ReactNode
   compactFooter: boolean
   onContextMenuText: (e: React.MouseEvent, selectedText: string) => void
   onOpenImageLightbox: (path: string) => void
@@ -49,7 +53,7 @@ interface MessageItemProps {
 // A manual toggle belongs to this block and survives streaming updates.
 function useMessageDetail() {
   const defaultExpanded = useAppStore((s) => s.settings?.expandMessageDetails ?? false)
-  const [override, setOverride] = useState<boolean>()
+  const [override, setOverride] = useRowValue('expanded', undefined)
   const expanded = override ?? defaultExpanded
   return { expanded, toggle: () => setOverride(!expanded) }
 }
@@ -99,7 +103,8 @@ const ToolCallInspectorRow: React.FC<{
   tc: ToolCallRecord
   locale: Locale
   onOpenImageLightbox: (path: string) => void
-}> = ({ tc, locale, onOpenImageLightbox }) => {
+  children?: React.ReactNode
+}> = ({ tc, locale, onOpenImageLightbox, children }) => {
   const previews = tc.name === 'generate_image' ? [] : tc.previewImages || []
   const { expanded, toggle } = useMessageDetail()
   const toolLabel = tc.name.startsWith('mcp__')
@@ -140,6 +145,7 @@ const ToolCallInspectorRow: React.FC<{
         </span>
       </button>
 
+      {children}
       {expanded && (
         <div className="ml-1.5 space-y-3 border-l border-ag-borderStrong pl-3.5 py-1 text-ag-secondary">
           {command && (
@@ -196,8 +202,8 @@ export const AskQuestionCard: React.FC<{
 }> = ({ ask, locale }) => {
   const answerAskQuestion = useAppStore((s) => s.answerAskQuestion)
   const defaultExpanded = useAppStore((s) => s.settings?.expandMessageDetails ?? false)
-  const [selected, setSelected] = useState<number | 'custom'>(ask.options.length ? 0 : 'custom')
-  const [customText, setCustomText] = useState('')
+  const [selected, setSelected] = useRowValue('selected', ask.options.length ? 0 : 'custom')
+  const [customText, setCustomText] = useRowValue('customText', '')
   const [submitting, setSubmitting] = useState(false)
   const queued = useAppStore(s => s.queuedDecisions.includes(ask.askId))
   const groupId = useId()
@@ -356,6 +362,8 @@ const CompactionCheckpointCard: React.FC<{
 
 export const MessageItem: React.FC<MessageItemProps> = ({
   item,
+  part,
+  renderGeneratedImages,
   compactFooter,
   onContextMenuText,
   onOpenImageLightbox,
@@ -386,46 +394,15 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     }
   }
 
-  // Older sessions store reasoning, calls and text as separate fields.
-  const renderBlocks: AssistantContentBlock[] = useMemo(() => {
-    if (item.role !== 'assistant') return []
-    if (item.blocks && item.blocks.length > 0) {
-      return item.blocks
-    }
-    const legacyBlocks: AssistantContentBlock[] = []
-    if (item.reasoning || item.isReasoningActive) {
-      legacyBlocks.push({
-        id: `${item.id}_legacy_r`,
-        type: 'reasoning',
-        text: item.reasoning || '',
-        active: item.isReasoningActive
-      })
-    }
-    if (item.toolCalls && item.toolCalls.length > 0) {
-      for (const tc of item.toolCalls) {
-        legacyBlocks.push({
-          id: `${item.id}_legacy_tc_${tc.id}`,
-          type: 'tool',
-          toolCall: tc
-        })
-      }
-    }
-    if (item.content) {
-      legacyBlocks.push({
-        id: `${item.id}_legacy_t`,
-        type: 'text',
-        text: item.content
-      })
-    }
-    return legacyBlocks
-  }, [item.role, item.blocks, item.id, item.reasoning, item.isReasoningActive, item.toolCalls, item.content])
+  const renderBlocks = part ? [part.block] : assistantBlocks(item)
+  const showEnd = !part || part.last
 
   const renderFooter = () => {
     const timestamp = new Date(item.createdAt)
     const validTime = Number.isFinite(timestamp.getTime())
     const language = locale === 'zh_CN' ? 'zh-CN' : 'en-US'
     const zh = locale === 'zh_CN'
-    const canCopy = Boolean(item.content?.trim() || renderBlocks.some((block) => block.type === 'text' && block.text.trim()))
+    const canCopy = Boolean(item.content?.trim() || item.blocks?.some((block) => block.type === 'text' && block.text.trim()))
     const forkLabel = zh ? '从此处创建分支对话' : 'Fork conversation from here'
     const copyLabel = zh ? '复制消息' : 'Copy message'
     const pinLabel = zh ? '置顶消息（上下文压缩时保留）' : 'Pin message to preserve during compaction'
@@ -575,7 +552,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
   return (
     <div className="ag-reply w-full min-w-0 space-y-2 [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ag-muted">
+      {(!part || part.first) && <div className="ag-reply-header flex flex-wrap items-center gap-x-2 gap-y-1 text-ag-muted">
         <VendorIcon modelId={item.model || ''} relay={item.relayVendor} />
         <span className="text-ag-secondary font-medium">{item.model || 'Aritsia'}</span>
 
@@ -599,7 +576,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             · {item.usage.estimated && '≈'}{item.usage.totalTokens.toLocaleString()} tok
           </span>
         ) : null}
-      </div>
+      </div>}
 
       {renderBlocks.map((block) => {
         if (block.type === 'reasoning') {
@@ -620,7 +597,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
               tc={block.toolCall}
               locale={locale}
               onOpenImageLightbox={onOpenImageLightbox}
-            />
+            >
+              {block.toolCall.name === 'generate_image' && renderGeneratedImages?.(block.toolCall.id)}
+            </ToolCallInspectorRow>
           )
         }
         if (block.type === 'ask') {
@@ -643,23 +622,23 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         </div>
       )}
 
-      {item.retry && <RetryStatus locale={locale} retry={item.retry} />}
+      {showEnd && item.retry && <RetryStatus locale={locale} retry={item.retry} />}
 
-      {item.error && (
+      {showEnd && item.error && (
         <div role="alert" className="flex items-start gap-2 py-2 text-[13px] text-ag-danger">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span className="min-w-0 whitespace-pre-wrap select-text">{item.error}</span>
         </div>
       )}
 
-      {item.interrupted && !item.isStreaming && (
+      {showEnd && item.interrupted && !item.isStreaming && (
         <div className="flex items-center gap-2 py-2 text-[13px] text-ag-warn">
           <AlertTriangle className="size-4 shrink-0" />
           <span>{t(locale, 'modelInterruptedWarn')}</span>
         </div>
       )}
 
-      {renderFooter()}
+      {showEnd && renderFooter()}
     </div>
   )
 }

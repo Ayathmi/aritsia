@@ -2,6 +2,9 @@ import { confirmOperation } from '../core/review-gate'
 import { adobeReviewState } from './adobe-review'
 import { finalImageCount, toolImages } from '../core/image-delivery'
 import { commandScope } from './command-scope'
+import { scanWorkspacePage } from './workspace-file-page'
+import { workspaceFileQuery, workspaceFileResult } from '../core/workspace-files'
+import { toolOutputLog } from '../core/request-budget'
 import { incompleteImageResult } from '../core/generated-image-tools'
 import { adobeHost, hostNames, inspectHostScript, installedPanels, pluginScript } from './adobe-extensions'
 import crypto from 'crypto'
@@ -39,6 +42,7 @@ import type { AuditLogManager } from './audit-log'
 import { ToolAudit, rejectedToolAudit } from '../core/tool-audit'
 import type { SubAgentManager } from './subagent-manager'
 import { taskFor, imageRequestId, shareTask, hasLateDecision, awaitQuestion } from '../core/task-run'
+import { activeContextTokens } from '../core/token-usage'
 import { agentLayerMode, canAgentCommunicate } from '../core/pure-engine'
 import {
   adobePlaceImage,
@@ -513,44 +517,23 @@ async function dispatchAgentTool(
 
     if (toolName === 'list_workspace_files') {
       const requestedDir = typeof args.directory === 'string' ? args.directory.trim() : ''
-      let allFiles: ReturnType<StorageManager['scanWorkspaceFiles']>
+      const query = workspaceFileQuery(args)
+      let roots = ws?.folders || []
       if (requestedDir) {
         const candidateDir = path.isAbsolute(requestedDir)
           ? requestedDir
           : path.resolve(ws?.primaryFolder || '', requestedDir)
         checkPathWithAudit(candidateDir, 'directory')
-        allFiles = ctx.storage.scanDirectoryFiles(candidateDir, 300)
-      } else {
-        allFiles = ctx.storage.scanWorkspaceFiles(ctx.workspaceId, 300)
+        roots = [candidateDir]
       }
-      const q = String(args.query || '').trim().toLowerCase()
-      const matched = (q
-        ? allFiles.filter(
-            (f) =>
-              f.name.toLowerCase().includes(q) || f.relativePath.toLowerCase().includes(q)
-          )
-        : allFiles
-      ).slice(0, 60)
-
-      output = {
-        ok: true,
-        summary: `${matched.length} files`,
-        payload: {
-          ok: true,
-          workspaceName: ws?.name || '',
-          directory: requestedDir || undefined,
-          totalMatched: matched.length,
-          files: matched.map((f) => {
-            const info = { name: f.name, relativePath: f.relativePath, ext: f.ext, sizeBytes: f.size }
-            if (!isOfficeDocFile(f.name)) return { ...info, path: f.path }
-            if (!ws?.primaryFolder) return info
-            const relative = path.relative(ws.primaryFolder, f.path)
-            return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
-              ? info
-              : { ...info, workspace_file: relative.split(path.sep).join('/') }
-          })
+      const page = await scanWorkspacePage(roots, query, ctx.signal)
+      output = workspaceFileResult(page, query.offset, ws?.name || '', requestedDir, file => {
+        if (!ws?.primaryFolder) return
+        const relative = path.relative(ws.primaryFolder, file)
+        if (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+          return relative.split(path.sep).join('/')
         }
-      }
+      })
     } else if (toolName === 'inspect_art_file') {
       const requested = String(args.file_path || '').trim()
       if (!requested) {
@@ -800,6 +783,7 @@ async function dispatchAgentTool(
               ctx.emitText({
                 ...imgEv,
                 type: imgEv.type,
+                imageToolCallId: toolCallId,
                 imageReceipt: imgEv.images?.at(-1)?.receipt,
                 requestId: ctx.requestId,
                 sessionId: ctx.sessionId,
@@ -909,6 +893,7 @@ async function dispatchAgentTool(
           agentId: activeAgentId,
           itemId: ctx.itemId,
           type: 'agent_image_generated',
+          imageToolCallId: toolCallId,
           generatedResult: {
             itemId: imgItemId,
             model: genParams.model,
@@ -1254,7 +1239,7 @@ async function dispatchAgentTool(
         ctx.subAgentManager.updateSubAgent(ctx.sessionId, sub.id, (prev) => ({
           ...prev,
           status: prev.status === 'stopped' ? 'stopped' : 'completed',
-          contextUsedTokens: subOutcome.usage.contextTokens ?? prev.contextUsedTokens,
+          contextUsedTokens: activeContextTokens(subOutcome.usage) ?? prev.contextUsedTokens,
           items: prev.items.map((it) =>
             it.id === assistantItemId
               ? {
@@ -1467,7 +1452,7 @@ async function dispatchAgentTool(
           ctx.subAgentManager.updateSubAgent(ctx.sessionId, targetId, (prev) => ({
             ...prev,
             status: prev.status === 'stopped' ? 'stopped' : 'completed',
-            contextUsedTokens: subOutcome.usage.contextTokens ?? prev.contextUsedTokens,
+            contextUsedTokens: activeContextTokens(subOutcome.usage) ?? prev.contextUsedTokens,
             items: prev.items.map((it) =>
               it.id === assistantItemId
                 ? {
@@ -1556,7 +1541,7 @@ async function dispatchAgentTool(
       output.outputLog ??
       (() => {
         try {
-          return JSON.stringify(output.payload, null, 2).slice(0, 12_000)
+          return toolOutputLog(output.payload)
         } catch {
           return output.summary
         }

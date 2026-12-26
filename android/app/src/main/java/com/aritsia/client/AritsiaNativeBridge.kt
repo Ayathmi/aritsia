@@ -42,10 +42,6 @@ class AritsiaNativeBridge(
     companion object {
         private const val TAG = "AritsiaNative"
         private const val KEYSTORE_ALIAS = "aritsia_api_secret_aes_key"
-        private val SUPPORTED_ART_EXTS = setOf(
-            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".psd", ".psb",
-            ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".pdf"
-        )
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -211,7 +207,16 @@ class AritsiaNativeBridge(
             "fs.listArtFiles" -> {
                 val rootDir = File(params.optString("rootDir"))
                 val maxFiles = params.optInt("maxFiles", 300).coerceIn(1, 2000)
-                listArtFiles(rootDir, maxFiles)
+                fileEntries(scanWorkspacePage(listOf(rootDir), "", 0, maxFiles, countAll = false))
+            }
+
+            "fs.listArtPage" -> {
+                val roots = params.getJSONArray("roots")
+                val page = scanWorkspacePage(
+                    List(roots.length()) { File(roots.getString(it)) },
+                    params.getString("query"), params.getLong("offset"), params.getInt("limit")
+                )
+                JSONObject().put("totalMatched", page.totalMatched).put("files", fileEntries(page))
             }
 
             // --- Native OkHttp Networking ---
@@ -368,40 +373,19 @@ class AritsiaNativeBridge(
         }
     }
 
-    private fun listArtFiles(rootDir: File, maxFiles: Int): JSONArray {
+    private fun fileEntries(page: WorkspaceFilePage): JSONArray {
         val out = JSONArray()
-        if (!rootDir.exists() || !rootDir.isDirectory) return out
-        val rootCanonical = rootDir.absolutePath.trimEnd('/')
-        val queue = ArrayDeque<File>()
-        queue.add(rootDir)
-
-        while (queue.isNotEmpty() && out.length() < maxFiles) {
-            val dir = queue.removeFirst()
-            val children = dir.listFiles() ?: continue
-            children.sortBy { it.name.lowercase() }
-            for (child in children) {
-                if (out.length() >= maxFiles) break
-                if (child.name.startsWith(".")) continue
-                if (child.isDirectory) {
-                    queue.add(child)
-                } else if (child.isFile) {
-                    val dot = child.name.lastIndexOf('.')
-                    val ext = if (dot >= 0) child.name.substring(dot).lowercase() else ""
-                    if (ext in SUPPORTED_ART_EXTS) {
-                        val abs = child.absolutePath
-                        val rel = abs.removePrefix(rootCanonical).trimStart('/')
-                        out.put(
-                            JSONObject()
-                                .put("path", abs)
-                                .put("name", child.name)
-                                .put("relativePath", rel)
-                                .put("ext", ext)
-                                .put("size", child.length())
-                                .put("mtimeMs", child.lastModified())
-                        )
-                    }
-                }
-            }
+        for ((root, file) in page.files) {
+            out.put(
+                JSONObject()
+                    .put("rootFolder", root.absolutePath)
+                    .put("path", file.absolutePath)
+                    .put("name", file.name)
+                    .put("relativePath", file.relativeTo(root).path)
+                    .put("ext", "." + file.extension.lowercase())
+                    .put("size", file.length())
+                    .put("mtimeMs", file.lastModified())
+            )
         }
         return out
     }

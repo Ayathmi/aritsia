@@ -323,6 +323,11 @@ export class TaskRun {
 
   get replaying() { return !!this.replay && this.firstRound === false }
 
+  checkpoint() {
+    return taskInstructions + '\n' + taskSummary(this.task) +
+      (this.clarification ? '\nUser clarification: ' + JSON.stringify(this.clarification) : '')
+  }
+
   async resume(signal: AbortSignal, execute: (c: Call) => Promise<string>) {
     if (this.signal !== signal || !this.firstRound) return ''
     this.firstRound = false
@@ -333,8 +338,7 @@ export class TaskRun {
       this.replay = undefined
     }
     if (!this.payload.taskRun && !this.task.plan) return ''
-    return taskInstructions + '\n' + taskSummary(this.task) +
-      (this.clarification ? '\nUser clarification: ' + JSON.stringify(this.clarification) : '') + (output ? '\nUser decision processed. Tool result: ' + output : '')
+    return this.checkpoint() + (output ? '\nUser decision processed. Tool result: ' + output : '')
   }
 
   async perform(signal: AbortSignal, agentId: string, call: Call, execute: () => Promise<{payload: Data}>): Promise<Data> {
@@ -398,8 +402,13 @@ export class TaskRun {
       try {
         const { payload } = await execute()
         if (op.pending) return this.deferred(op)
-        op.result = redactSensitiveText(String(payload.relativePath || payload.working_copy_id || payload.error ||
-          payload.summary || '')).slice(0, 250)
+        // The provider may accept fewer records on retry. Only the delivered
+        // result carries next_offset, never the pre-transport operation ledger.
+        const page = (Array.isArray(payload.files) || Array.isArray(payload.images)) && typeof payload.totalMatched === 'number'
+          ? JSON.stringify({ offset: payload.offset, totalMatched: payload.totalMatched })
+          : undefined
+        op.result = redactSensitiveText(String(page || payload.relativePath || payload.working_copy_id ||
+          payload.workingCopyId || payload.error || payload.summary || payload.answer || '')).slice(0, 250)
         if ((op as TaskOperation).state === 'running') op.state = payload.ok === false ?
           op.requestId && countImages(op) < requested ? 'unknown' : 'failed' : 'done'
         return payload

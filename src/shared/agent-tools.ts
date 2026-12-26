@@ -35,19 +35,21 @@ export const SAFE_AGENT_TOOL_SPECS: Record<string, ToolSchemaSpec> = {
   list_workspace_files: {
     name: 'list_workspace_files',
     description:
-      'Read-only: List supported art and Office document files (PSD, PNG, JPG, JPEG, WEBP, GIF, BMP, DOC, DOCX, XLS, XLSX, PPT, PPTX) inside the current workspace folders (or an optional external directory when in Unrestricted mode).',
+      'Read-only: List supported art, Office and PDF files recursively in workspace folders or an allowed directory. Results are paged in stable name order. For a complete inventory, repeat with the same query and directory and set offset to next_offset until it is absent. Pages may be shorter than limit.',
     parameters: {
       type: 'object',
       properties: {
         query: {
           type: 'string',
-          description: 'Optional case-insensitive filename substring filter.'
+          description: 'Optional case-insensitive substring of the filename or relative path. Filters all files before pagination.'
         },
         directory: {
           type: 'string',
           description:
             'Optional directory path to scan (workspace subdirectories, or any accessible local directory when in Unrestricted mode).'
-        }
+        },
+        offset: { type: 'integer', minimum: 0, description: 'Start at this matching file (zero-based). Use next_offset from the previous result.' },
+        limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum files in this page. Default 256.' }
       },
       additionalProperties: false
     }

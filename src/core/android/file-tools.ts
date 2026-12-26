@@ -1,4 +1,4 @@
-import type { ImageInspectResult, PsdInspectResult, Workspace, WorkspaceFileEntry } from '@shared/types'
+import type { ImageInspectResult, PsdInspectResult, Workspace } from '@shared/types'
 import { guessOfficeMimeType, isOfficeDocFile } from '@shared/models'
 import { isOfficeWriteTool } from '@shared/agent-tools'
 import { renderPdfOfficeScreenshotsAndroid } from '../android-pdf-screenshots'
@@ -7,6 +7,7 @@ import { invokeNative, type NativeEnvInfo } from '../native-protocol'
 import { executeOfficeAgentTool, isOfficeContentReadTool } from '../office-tools'
 import { extname, isPosixPathInsideRoots, isPosixToolPathAllowed, joinPath } from '../path-utils'
 import type { ToolAudit } from '../tool-audit'
+import { workspaceFileQuery, workspaceFileResult, type FilePage } from '../workspace-files'
 import { callPython } from './environment'
 import { ensureWorkspaceDirectories } from './workspaces'
 import type { ToolArgs, ToolContext, ToolResult } from './tool-context'
@@ -36,50 +37,20 @@ export async function inspectWorkspace(
     }
   }
   if (toolName === 'list_workspace_files') {
-    const allFiles: WorkspaceFileEntry[] = []
+    const query = workspaceFileQuery(args)
+    let roots = ws?.folders || []
     const requestedDir = typeof args.directory === 'string' ? args.directory.trim() : ''
     if (requestedDir) {
       const candidateDir = requestedDir.startsWith('/')
         ? requestedDir
         : joinPath(ws?.primaryFolder || env.storageRoot, requestedDir)
       checkPath(candidateDir, 'directory')
-      const list = await invokeNative<WorkspaceFileEntry[]>('fs.listArtFiles', {
-        rootDir: candidateDir,
-        maxFiles: 200
-      })
-      allFiles.push(...(list || []))
-    } else {
-      for (const folder of ws?.folders || []) {
-        const list = await invokeNative<WorkspaceFileEntry[]>('fs.listArtFiles', {
-          rootDir: folder,
-          maxFiles: 200
-        })
-        allFiles.push(...(list || []))
-      }
+      roots = [candidateDir]
     }
-    const q = String(args.query || '').trim().toLowerCase()
-    const matched = (q
-      ? allFiles.filter(
-          (f) => f.name.toLowerCase().includes(q) || f.relativePath.toLowerCase().includes(q)
-        )
-      : allFiles
-    ).slice(0, 60)
-    return {
-      ok: true,
-      summary: `${matched.length} files`,
-      payload: {
-        ok: true,
-        totalMatched: matched.length,
-        files: matched.map((file) => {
-          if (!isOfficeDocFile(file.name)) return file
-          const { path, rootFolder: _rootFolder, ...info } = file
-          const primary = ws?.primaryFolder?.replace(/\/$/, '')
-          return primary && path.startsWith(`${primary}/`)
-            ? { ...info, workspace_file: path.slice(primary.length + 1) }
-            : info
-        })
-      }
-    }
+    const page = await invokeNative<FilePage>('fs.listArtPage', { roots, ...query })
+    const primary = ws?.primaryFolder?.replace(/\/$/, '')
+    return workspaceFileResult(page, query.offset, ws?.name || '', requestedDir,
+      file => primary && file.startsWith(`${primary}/`) ? file.slice(primary.length + 1) : undefined)
   }
 
   const requested = String(args.file_path || '').trim()

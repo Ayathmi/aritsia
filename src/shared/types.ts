@@ -841,6 +841,8 @@ export interface TokenUsageInfo {
   contextSequence?: number
   /** Estimated shares of the most recent invocation, normalized to contextTokens. */
   contextBreakdown?: ContextBreakdown
+  /** Replayed window when a provider reports only a fraction of the model-visible input. */
+  replayedContext?: ContextBreakdown
   contextReduced?: boolean
   estimated?: boolean
   contextEstimated?: boolean
@@ -1074,6 +1076,8 @@ export interface TextStreamEvent {
     | 'error'
   delta?: string
   imageId?: string
+  /** Owning generate_image invocation within this assistant item, including partial deliveries. */
+  imageToolCallId?: string
   imageReceipt?: ImageReceipt
   images?: GeneratedImageItem[]
   imagePath?: string

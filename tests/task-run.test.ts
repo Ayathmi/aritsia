@@ -191,6 +191,22 @@ describe('saving live task quotas', () => {
 })
 
 describe('concurrent calls within a single provider turn', () => {
+  it('retains the last complete tool exchange and its continuation cursor across task batches', async () => {
+    const { run, turn } = setup({ taskPlan: { batchSize: 1 } })
+    const request = vi.fn()
+      .mockResolvedValueOnce(chat([{ id: 'page', name: 'list_workspace_files' }]))
+      .mockResolvedValueOnce(chat([{ id: 'next', name: 'list_workspace_files', args: { offset: 256 } }]))
+      .mockResolvedValueOnce(chat())
+    await runTextTurn({ ...turn, request, executeTool: async id => ({
+      payload: { ok: true, files: [{ name: id + '.png' }], offset: id === 'page' ? 0 : 256,
+        next_offset: id === 'page' ? 256 : undefined, totalMatched: 257 }
+    }) })
+    const messages = request.mock.calls[2][0].messages
+    expect(messages.slice(-4).map((m: {role: string}) => m.role)).toEqual(['assistant', 'tool', 'assistant', 'tool'])
+    expect(JSON.parse(messages.at(-3).content)).toMatchObject({ next_offset: 256 })
+    expect(JSON.parse(run.task.operations[0].result!)).toEqual({ offset: 0, totalMatched: 257 })
+    expect(messages.at(-1).content).toContain('next.png')
+  })
   it.each(['s', 'child'])('runs independent calls together and restores tool order on %s', async agentId => {
     const { turn } = setup()
     const child = new AbortController()

@@ -26,10 +26,11 @@ import { useAppStore } from '../../store/useAppStore'
 import { useAndroidPhoneLayout } from '../../utils/android-layout'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { MessageItem } from './MessageItem'
+import { VirtualTranscript } from './VirtualTranscript'
 import { RetryStatus } from './RetryStatus'
 import { GeneratedImageAlbum, type AlbumHandle } from './GeneratedImageAlbum'
 import { EmptyImageResult } from './GeneratedImageCard'
-import { albumDestination, collectAlbum, imageAttachment } from './image-album'
+import { albumDestination, conversationAlbum, imageAttachment, type AlbumEntry } from './image-album'
 import { Composer } from './Composer'
 import { AnchoredPopover } from '../ui/AnchoredPopover'
 import { SubAgentTreePopover } from './SubAgentTreePopover'
@@ -84,8 +85,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
     albumDestination(activeSubAgent?.mode, () => setActiveSubAgent(session.id, null)),
     [activeSubAgent?.mode, session.id, setActiveSubAgent])
   const pendingImages = timelineQueues[session.id]?.pendingImages
-  const { entries, messages } = React.useMemo(() =>
-    collectAlbum(visibleItems, pendingImages, activeSubAgent ? session.items : undefined),
+  const { entries, messages, toolEntries, liveEntries } = React.useMemo(() =>
+    conversationAlbum(visibleItems, pendingImages, activeSubAgent ? session.items : undefined),
     [visibleItems, pendingImages, session.items, activeSubAgent])
   const isCompacting = Boolean(compactingSessions[session.id])
 
@@ -130,11 +131,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
     return () => clearInterval(timer)
   }, [session.id])
 
-  const timelineEndRef = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    timelineEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [session.id, messages.length, activeSubAgent?.id, Boolean(entries.length), activeImageTask?.requestId])
+  const scope = session.id + '/' + (activeSubAgent?.id ?? '')
+  const imageCount = [...toolEntries.values()].reduce((sum, images) => sum + images.length, entries.length + liveEntries.length)
 
   // Global keyboard shortcut Ctrl/Cmd+Shift+C for "Extract as Image Prompt"
   useEffect(() => {
@@ -193,6 +191,19 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const openMaskEditorForImage = (img: GeneratedImageItem) => {
     setMaskTargetAttachment(imageAttachment(img))
   }
+
+  const renderAlbum = (images: AlbumEntry[] | undefined, inline: boolean) => images?.length ? (
+    <GeneratedImageAlbum key={activeSubAgent?.id ?? session.id} ref={inline ? undefined : album}
+      workspaceId={workspace.id} locale={locale} entries={images} inline={inline}
+      tools={{
+        destination,
+        onOpenMerge: (item, image) => setMergeTarget({ item, image }),
+        onEditGenerated: handleEditGenerated,
+        onMaskGenerated: openMaskEditorForImage,
+        onAnnotateGenerated: setAnnotateTarget
+      }}
+    />
+  ) : null
 
   const openMaskEditorForLatestRound = () => {
     // Prefer latest generated image in timeline, falling back to latest user image or original source
@@ -498,80 +509,63 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         </div>
       )}
 
-      {/* Unified Timeline Stream */}
-      <div className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-4 sm:py-6">
-        <div className="ag-transcript w-full max-w-[896px] mx-auto space-y-6 sm:space-y-8">
-          {visibleItems.length === 0 && !activeImageTask && (
-            <div className="py-12 sm:py-16 text-center space-y-3 animate-ag-fade-up">
-              <Sparkles className="size-6 mx-auto text-ag-secondary" aria-hidden="true" />
-              <h3 className="text-lg sm:text-xl font-medium text-ag-text [overflow-wrap:anywhere]">
-                {activeSubAgent ? activeSubAgent.title : session.title}
-              </h3>
-              <p className="text-[12.5px] sm:text-[13px] text-ag-secondary max-w-[460px] mx-auto leading-relaxed px-2">
-                {activeSubAgent?.role || t(locale, 'sessionEmptyHero')}
-              </p>
-            </div>
-          )}
+      <VirtualTranscript
+        key={scope}
+        scope={scope}
+        messages={messages}
+        imageActivity={`${activeImageTask?.requestId ?? ''}:${imageCount}`}
+        renderMessage={(item, part) => item.role === 'image_result' ? (
+          <EmptyImageResult item={item} locale={locale} destination={destination} />
+        ) : (
+          <MessageItem
+            item={item}
+            part={part}
+            compactFooter={isAndroidPhone}
+            onContextMenuText={(e, selectedText) =>
+              setCtxMenu({ x: e.clientX, y: e.clientY, text: selectedText })
+            }
+            onOpenImageLightbox={setLightboxPath}
+            renderGeneratedImages={item.isStreaming ? callId => renderAlbum(toolEntries.get(callId), true) : undefined}
+            onOpenOfficeDoc={setOfficeTargetAttachment}
+            onTogglePin={(itemId) => void togglePinMessage(session.id, itemId)}
+            onForkMessage={(itemId) => void forkSessionAtItem(session.id, itemId, activeSubAgent?.id)}
+          />
+        )}
+      >
+        {visibleItems.length === 0 && !activeImageTask && (
+          <div className="py-12 sm:py-16 text-center space-y-3 animate-ag-fade-up">
+            <Sparkles className="size-6 mx-auto text-ag-secondary" aria-hidden="true" />
+            <h3 className="text-lg sm:text-xl font-medium text-ag-text [overflow-wrap:anywhere]">
+              {activeSubAgent ? activeSubAgent.title : session.title}
+            </h3>
+            <p className="text-[12.5px] sm:text-[13px] text-ag-secondary max-w-[460px] mx-auto leading-relaxed px-2">
+              {activeSubAgent?.role || t(locale, 'sessionEmptyHero')}
+            </p>
+          </div>
+        )}
 
-          {messages.map((item) =>
-            item.role === 'image_result' ? (
-              <EmptyImageResult key={item.id} item={item} locale={locale} destination={destination} />
-            ) : (
-              <MessageItem
-                key={item.id}
-                item={item}
-                compactFooter={isAndroidPhone}
-                onContextMenuText={(e, selectedText) =>
-                  setCtxMenu({ x: e.clientX, y: e.clientY, text: selectedText })
-                }
-                onOpenImageLightbox={setLightboxPath}
-                onOpenOfficeDoc={setOfficeTargetAttachment}
-                onTogglePin={(itemId) => void togglePinMessage(session.id, itemId)}
-                onForkMessage={(itemId) => void forkSessionAtItem(session.id, itemId, activeSubAgent?.id)}
-              />
-            )
-          )}
-
-          {/* Active Image Generation Progress Card */}
-          {activeImageTask && (
-            <div className="space-y-3 py-2 [overflow-wrap:anywhere]">
-              <div role="status" className="flex flex-wrap gap-2 items-center justify-between">
-                <div className="flex items-center gap-2 text-[13px] text-ag-text">
-                  <Sparkles className="w-4 h-4 text-ag-accent animate-pulse" />
-                  <span>{activeImageTask.params.model}</span>
-                </div>
-                {!activeImageTask.retry && (
-                  <span className="text-[11.5px] text-ag-accent">
-                    {progressImages?.length
-                      ? locale === 'zh_CN' ? '已收到 ' + progressImages.length + ' 张图像' : progressImages.length + ' images received'
-                      : locale === 'zh_CN' ? '正在生成图像…' : 'Generating images…'}
-                  </span>
-                )}
+        {/* Active Image Generation Progress Card */}
+        {activeImageTask && (
+          <div className="space-y-3 py-2 [overflow-wrap:anywhere]">
+            <div role="status" className="flex flex-wrap gap-2 items-center justify-between">
+              <div className="flex items-center gap-2 text-[13px] text-ag-text">
+                <Sparkles className="w-4 h-4 text-ag-accent animate-pulse" />
+                <span>{activeImageTask.params.model}</span>
               </div>
-              {activeImageTask.retry && <RetryStatus locale={locale} retry={activeImageTask.retry} />}
+              {!activeImageTask.retry && (
+                <span className="text-[11.5px] text-ag-accent">
+                  {progressImages?.length
+                    ? locale === 'zh_CN' ? '已收到 ' + progressImages.length + ' 张图像' : progressImages.length + ' images received'
+                    : locale === 'zh_CN' ? '正在生成图像…' : 'Generating images…'}
+                </span>
+              )}
             </div>
-          )}
+            {activeImageTask.retry && <RetryStatus locale={locale} retry={activeImageTask.retry} />}
+          </div>
+        )}
 
-          {entries.length > 0 && (
-            <GeneratedImageAlbum
-              key={activeSubAgent?.id ?? session.id}
-              ref={album}
-              workspaceId={workspace.id}
-              locale={locale}
-              entries={entries}
-              tools={{
-                destination,
-                onOpenMerge: (item, image) => setMergeTarget({ item, image }),
-                onEditGenerated: handleEditGenerated,
-                onMaskGenerated: openMaskEditorForImage,
-                onAnnotateGenerated: setAnnotateTarget
-              }}
-            />
-          )}
-
-          <div ref={timelineEndRef} />
-        </div>
-      </div>
+        {entries.length ? renderAlbum(entries, false) : renderAlbum(liveEntries, true)}
+      </VirtualTranscript>
 
       <Composer
         session={session}

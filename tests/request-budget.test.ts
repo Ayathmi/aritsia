@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AttachmentItem, TextApiType, TimelineItem } from '../src/shared/types'
 import { prepareConversation } from '../src/core/conversation-prompt'
 import { analyzeNextContext, compactionDecision } from '../src/core/context-tokens'
-import { createDefaultSettings } from '../src/core/pure-engine'
+import { buildTranscriptForCompaction, createDefaultSettings } from '../src/core/pure-engine'
 import { boundToolOutput, fitRequest, isContextOverflow, wireBytes } from '../src/core/request-budget'
 import { loadTokenCounter } from '../src/core/tokenizer'
 import { contextTotal, measureRequest } from '../src/core/token-usage'
@@ -28,6 +28,44 @@ afterEach(() => vi.unstubAllGlobals())
 describe.each(protocols)('%s outbound context', protocol => {
   const settings = config(protocol)
   const key = protocol === 'gemini' ? 'contents' : protocol === 'responses' ? 'input' : 'messages'
+  it('replays user answers, older tool outcomes and file names without hidden reasoning or arbitrary logs', async () => {
+    const history: TimelineItem[] = [
+      item('first', 'Use an indigo night sky'),
+      { ...item('prior', '', 'assistant'), blocks: [
+        { id: 'q', type: 'ask', ask: { askId: 'q', question: 'Which frame?', options: [],
+          answer: 'frame 137', status: 'answered', createdAt: 1 } },
+        { id: 'answer', type: 'text', text: 'Substitute the background' }
+      ], toolCalls: [
+        { id: 'page', name: 'list_workspace_files', argsSummary: 'filter: sky', status: 'completed',
+          resultSummary: 'next_offset=256', outputLog: JSON.stringify({ files: [
+            { relativePath: 'Assets/sky.png', path: '/private/full/path.png' }
+          ] }) },
+        ...Array.from({ length: 18 }, (_, n) => ({ id: String(n), name: 'inspect_art_file',
+          status: 'completed' as const, argsSummary: 'layer-' + n, resultSummary: 'checked-' + n, outputLog: 'do not replay' }))
+      ] },
+      item('last', 'Continue')
+    ]
+    const request = await prepareConversation(history, model, settings, options, protocol, baseUrl)
+    const json = JSON.stringify(request.initialInput)
+    for (const text of ['indigo night sky', 'frame 137', 'Substitute the background', 'Assets/sky.png',
+      'next_offset=256', 'checked-0', 'checked-17', 'Continue']) expect(json).toContain(text)
+    expect(json).not.toMatch(/private\/full|do not replay/)
+    expect(json.indexOf('frame 137')).toBeLessThan(json.indexOf('[Tool activity]'))
+  })
+  it('retains text and tool outcomes stored only in interleaved blocks, including during compaction', async () => {
+    const history: TimelineItem[] = [item('u', 'inspect'), { ...item('a', '', 'assistant'), blocks: [
+      { id: 'b', type: 'text', text: 'Final artifact' },
+      { id: 'call', type: 'tool', toolCall: { id: 'call', name: 'inspect_art_file', status: 'completed',
+        argsSummary: 'art.png', resultSummary: 'indigo sky' } },
+      { id: 'r', type: 'reasoning', text: 'hidden reasoning' }
+    ] }, item('cur', 'resume')]
+    const request = await prepareConversation(history, model, settings, options, protocol, baseUrl)
+    for (const text of [JSON.stringify(request.initialInput), buildTranscriptForCompaction(history)]) {
+      expect(text).toContain('Final artifact')
+      expect(text).toContain('indigo sky')
+      expect(text).not.toContain('hidden reasoning')
+    }
+  })
   it('estimates the actual categories, sends current attachments and keeps older media by reference', async () => {
     const history: TimelineItem[] = [
       { ...item('u1', 'first'), attachments: [image('old')] },
@@ -107,9 +145,26 @@ it('rolls a large prior exchange into bounded requests and sends the original fo
   expect(history[1].content.length).toBeGreaterThan(200000)
 })
 
-it('keeps many tiny turns bounded without feeding the same active checkpoint back in', async () => {
+it('does not discard small turns just because the timeline passed 96 messages', async () => {
   const history = Array.from({ length: 110 }, (_, i) => item(String(i), 'hi', i % 2 ? 'assistant' : 'user'))
-  expect(await compactionDecision([...history, item('latest', 'next')], model, config(), options)).toBe('compact')
+  expect(await compactionDecision([...history, item('latest', 'next')], model, config(), options)).toBe('keep')
+})
+
+it('shortens older tool results before evicting the earlier user instruction or breaking any call pairs', () => {
+  const messages = [
+    { role: 'user', content: 'Use only navy' }, { role: 'assistant', content: 'Understood' },
+    { role: 'user', content: 'Continue' }, { role: 'assistant', tool_calls: [{ id: 'first' }] },
+    { role: 'tool', tool_call_id: 'first', content: JSON.stringify({ ok: true, text: 'large '.repeat(3000) }) },
+    { role: 'assistant', tool_calls: [{ id: 'second' }] },
+    { role: 'tool', tool_call_id: 'second', content: '{"ok":true,"text":"Keep the latest result"}' }
+  ]
+  const fitted = fitRequest({ messages }, model, s => s.length, 8192, 3, 5)
+  const input = fitted.request.messages as {content: string}[]
+  expect(input).toHaveLength(7)
+  expect(input[0]).toEqual(messages[0])
+  expect(JSON.parse(input[4].content)).toMatchObject({ ok: true, truncated: true })
+  expect(input.slice(-2)).toEqual(messages.slice(-2))
+  expect(fitted.over).toBe(false)
 })
 
 it('keeps the latest signed Gemini call and all siblings under context pressure', () => {

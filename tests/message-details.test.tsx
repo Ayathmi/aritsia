@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createDefaultSettings } from '../src/core/pure-engine'
 import { MessageItem } from '../src/renderer/components/Chat/MessageItem'
 import { GeneratedImageAlbum } from '../src/renderer/components/Chat/GeneratedImageAlbum'
-import { collectAlbum } from '../src/renderer/components/Chat/image-album'
+import { conversationAlbum, type AlbumEntry } from '../src/renderer/components/Chat/image-album'
 import type { TimelineItem, ToolCallRecord } from '../src/shared/types'
 
 const state = { settings: createDefaultSettings(''), queuedDecisions: [] as string[] }
@@ -22,11 +22,14 @@ afterEach(() => vi.unstubAllGlobals())
 
 function renderMessage(fields: Partial<TimelineItem>) {
   const item: TimelineItem = { id: 'msg', role: 'assistant', mode: 'text', createdAt: 1, content: '', ...fields }
-  const { entries } = collectAlbum([item])
+  const { entries, liveEntries, toolEntries } = conversationAlbum([item])
+  const render = (images: AlbumEntry[] | undefined, inline: boolean) => images?.length
+    ? <GeneratedImageAlbum entries={images} inline={inline} workspaceId="w" locale={state.settings.locale} />
+    : null
   return renderToStaticMarkup(<>
-    <MessageItem item={item} compactFooter onContextMenuText={vi.fn()} onOpenImageLightbox={vi.fn()} />
-    {!!entries.length && <GeneratedImageAlbum entries={entries} workspaceId="w"
-      locale={state.settings.locale} />}
+    <MessageItem item={item} compactFooter onContextMenuText={vi.fn()} onOpenImageLightbox={vi.fn()}
+      renderGeneratedImages={id => render(toolEntries.get(id), true)} />
+    {entries.length ? render(entries, false) : render(liveEntries, true)}
   </>)
 }
 
@@ -52,7 +55,24 @@ it('collapses live reasoning and tool previews without hiding replies, generated
   })
   expect(html.match(/aria-expanded="false"/g)).toHaveLength(2)
   expect(html).not.toMatch(/private reasoning|tool-preview.png|file args|file output/)
-  for (const content of ['visible answer', 'confirm action', 'generated.png']) expect(html).toContain(content)
+  for (const content of ['visible answer', 'confirm action', 'aria-label="生成图像"']) expect(html).toContain(content)
+  expect(html).not.toContain('生成相册')
+})
+
+it('shows live image strips directly inside collapsed generation rows and moves them into one final album', () => {
+  const blocks: TimelineItem['blocks'] = [
+    { type: 'tool', id: 'gen', toolCall: { ...toolCall, name: 'generate_image', previewImages: ['done.png'] } },
+    { type: 'text', id: 'text', text: 'more text' }
+  ]
+  const live = renderMessage({ isStreaming: true, blocks })
+  expect(live).toContain('aria-expanded="false"')
+  expect(live).not.toMatch(/生成相册|file output/)
+  expect(live.indexOf('自动调用图像生成')).toBeGreaterThan(0)
+  expect(live.indexOf('aria-label="生成图像"')).toBeGreaterThan(live.indexOf('自动调用图像生成'))
+  expect(live.indexOf('aria-label="生成图像"')).toBeLessThan(live.indexOf('more text'))
+  const final = renderMessage({ isStreaming: false, blocks })
+  expect(final).toContain('aria-label="生成相册"')
+  expect(final).not.toContain('aria-label="生成图像"')
 })
 
 it('honors the preference for old messages and compression checkpoints', () => {

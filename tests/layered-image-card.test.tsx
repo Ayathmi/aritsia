@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { GeneratedImageItem, TimelineItem } from '../src/shared/types'
-import { collectAlbum } from '../src/renderer/components/Chat/image-album'
+import { collectAlbum, layerLabel } from '../src/renderer/components/Chat/image-album'
 import { GeneratedImageAlbum } from '../src/renderer/components/Chat/GeneratedImageAlbum'
 import { GeneratedImageCard } from '../src/renderer/components/Chat/GeneratedImageCard'
 
@@ -36,12 +36,13 @@ it('distinguishes an ordinary image from missing layers and missing SVGs', () =>
 })
 
 it('labels PNG layers in output order and restarts numbering for the next set', () => {
-  const html = card(['a', 'b'].flatMap((groupId) => [0, 1, 2].map((index) => ({
+  const images = ['a', 'b'].flatMap((groupId) => [0, 1, 2].map((index) => ({
     id: groupId + index, path: groupId + index + '.png', geminiLayer: { groupId, index, count: 3 }
-  }))))
-  expect(html).toContain('第 1 组 · 图层 1/3 · 从底层到顶层')
-  expect(html).toContain('alt="第 2 组 · 图层 1/3"')
-  expect(html).toContain('alt="第 2 组 · 图层 3/3"')
+  })))
+  expect(card(images)).toContain('第 1 组 · 图层 1/3 · 从底层到顶层')
+  const { entries } = collectAlbum([{ id: 'layers', role: 'image_result', mode: 'image', content: '', createdAt: 0, images }])
+  expect(layerLabel(entries[3], 'zh_CN')).toBe('第 2 组 · 图层 1/3')
+  expect(layerLabel(entries[5], 'zh_CN')).toBe('第 2 组 · 图层 3/3')
 })
 
 it('renders the saved file, original error and receipt together on a partial failure', () => {

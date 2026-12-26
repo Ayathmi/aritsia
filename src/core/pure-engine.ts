@@ -1,4 +1,5 @@
 import { buildGeneratedImageContext } from './generated-image-tools'
+import { assistantText, assistantTools } from './conversation-memory'
 /**
  * Platform-agnostic pure TypeScript engine shared between Electron Desktop and Android WebView.
  * Contains zero Node.js or Electron imports.
@@ -228,15 +229,17 @@ export function buildTranscriptForCompaction(items: TimelineItem[]): string {
     }
     const roleTag = it.role.toUpperCase()
     const parts: string[] = []
-    if (it.content?.trim()) parts.push(it.content.trim())
+    const text = it.role === 'assistant' ? assistantText(it) : it.content
+    if (text?.trim()) parts.push(text.trim())
     if (it.imageParams?.prompt && it.imageParams.prompt !== it.content) parts.push(it.imageParams.prompt)
     if (it.attachments && it.attachments.length > 0) {
       parts.push(`Attachments: ${it.attachments
         .map((a) => `[${a.kind} attachment id=${a.id}] ${a.name}`).join(', ')}`)
     }
-    if (it.toolCalls && it.toolCalls.length > 0) {
+    const tools = assistantTools(it)
+    if (tools.length > 0) {
       parts.push(
-        `Tools: ${it.toolCalls
+        `Tools: ${tools
           .map(
             (tc) => isOfficeToolHistory(tc)
               ? formatOfficeToolHistory(tc)

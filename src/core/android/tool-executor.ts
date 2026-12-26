@@ -1,4 +1,5 @@
 import type { AritsiaBridge } from '@shared/bridge-types'
+import { toolOutputLog } from '../request-budget'
 import { getAllowedToolNames, isOfficeAgentTool, parseToolArguments } from '@shared/agent-tools'
 import type { Workspace } from '@shared/types'
 import type { GeneratedImageContext } from '../generated-image-tools'
@@ -135,7 +136,7 @@ export function createToolExecutor({
       const endedAt = Date.now()
       const exitCode = ok ? 0 : 1
       const finalResult = ok ? `运行成功 (退出码 0)` : `运行失败 (退出码 1): ${summary}`
-      const outputLog = JSON.stringify(payload, null, 2).slice(0, 12_000)
+      const outputLog = toolOutputLog(payload)
 
       await appendTraceEvent(ctx.sessionId, {
         id: `tr_tl_${endedAt}_${Math.random().toString(36).slice(2, 5)}`,

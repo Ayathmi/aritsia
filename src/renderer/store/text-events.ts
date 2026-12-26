@@ -1,4 +1,5 @@
 import { replaceTask } from '@shared/agent-task'
+import { activeContextTokens } from '../../core/token-usage'
 import type { TextEventsSlice, GetAppState, SetAppState } from './app-state'
 import { t } from '@shared/i18n'
 import type { TimelineItem } from '@shared/types'
@@ -46,7 +47,7 @@ export function createTextEventsSlice(set: SetAppState, get: GetAppState, saves:
         const local = owner?.items.find(item => item.id === ev.itemId)?.usage
         const usage = latestUsage(local, ev.usage)
         if (usage !== ev.usage) {
-          if (ev.type === 'usage') return
+          if (ev.type === 'usage' && usage === local) return
           ev = { ...ev, usage }
         }
       }
@@ -86,7 +87,7 @@ export function createTextEventsSlice(set: SetAppState, get: GetAppState, saves:
       // Per-step usage & speed update (Item #10: includes thinking steps, abort, and network error)
       if (ev.type === 'usage' && ev.usage) {
         const nextUsage = ev.usage
-        const contextTokens = nextUsage.contextTokens
+        const contextTokens = activeContextTokens(nextUsage)
         const nextSpeed = ev.tokensPerSecond ?? nextUsage.tokensPerSecond
         set((prev) => ({
           sessions: prev.sessions.map((s) => {

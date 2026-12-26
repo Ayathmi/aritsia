@@ -14,6 +14,18 @@ const item = (id: string, content: string, role: TimelineItem['role'] = 'user'):
 const response = (content: string) => ({ choices: [{ message: { content } }] })
 
 describe('rolling conversation checkpoints', () => {
+  it('retains a short complete tail and restores the original objective after a lossy forced summary', async () => {
+    const items = [
+      item('u1', 'Use celadon for the shield'), item('a1', 'draft '.repeat(15000), 'assistant'),
+      item('u2', 'Add a stripe'), item('a2', 'Done in layer 3', 'assistant'), item('u3', 'Continue')
+    ]
+    const summary = await runContextCompaction({ ...options, items, force: true }, async ({ body }) => {
+      expect(body).not.toMatch(/Add a stripe|Done in layer 3|Continue/)
+      return response('A shield has been drawn.')
+    })
+    expect(summary?.summary).toContain('Use celadon for the shield')
+    expect(summary?.beforeItemId).toBe('u2')
+  })
   it('retains whole recent turns and always keeps the latest user request out of a forced summary', async () => {
     const items = [
       item('u1', 'one'), item('a1', 'first', 'assistant'), item('u2', 'two'),

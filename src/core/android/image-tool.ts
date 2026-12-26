@@ -70,6 +70,7 @@ export function createImageTool(
           emitText({
             ...imgEv,
             type: imgEv.type,
+            imageToolCallId: callId,
             imageReceipt: imgEv.images?.at(-1)?.receipt,
             requestId: ctx.requestId,
             sessionId: ctx.sessionId,
@@ -107,6 +108,7 @@ export function createImageTool(
       agentId: ctx.agentId,
       itemId: ctx.itemId,
       type: 'agent_image_generated',
+      imageToolCallId: callId,
       generatedResult: {
         itemId: imageItemId,
         model: imgParams.model,

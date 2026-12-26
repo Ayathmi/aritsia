@@ -4,6 +4,7 @@ import { OFFICE_EDITING_GUIDES } from '../shared/office-editing-guide'
 import { wrapUntrustedContent } from '../shared/security'
 import type { AttachmentItem, OfficeDocInfo, OfficeRenderResult, TimelineItem, ToolCallRecord } from '../shared/types'
 import { resolveGeneratedImage, resolveWorkspaceImage, type GeneratedImageContext } from './generated-image-tools'
+import { officeInspection, officeReadPage } from './office-read-output'
 
 export function isOfficeContentReadTool(toolName: string): boolean {
   return toolName !== 'get_office_editing_guide' && OFFICE_READ_TOOLS.some((name) => name === toolName)
@@ -290,18 +291,11 @@ export async function executeOfficeAgentTool(
       selector: args.selector,
       limit: args.limit
     })
-    const content = JSON.stringify(result)
-    const limit = 24_000
+    const offset = (args.selector as { offset?: number } | undefined)?.offset ?? 0
     return {
       ok: true,
       summary: 'Read Office structure',
-      payload: {
-        ok: true,
-        structure: wrapUntrustedContent('office_document', 'Requested document region', content.slice(0, limit)),
-        truncated: content.length > limit,
-        next_offset: content.length <= limit ? result.next_offset : undefined,
-        ...(content.length > limit ? { note: 'Read a smaller range or use a lower limit for the same selector.' } : {})
-      }
+      payload: officeReadPage(result, offset)
     }
   }
 
@@ -311,20 +305,10 @@ export async function executeOfficeAgentTool(
       isPdf ? 'inspect_pdf_document' : 'inspect_office_doc',
       isPdf ? { file_path: source } : { file_path: source, render_preview: false }
     )
-    const { path: _path, previewPath: _previewPath, summaryText, ...metadata } = document
     return {
       ok: true,
       summary: `${document.format.toUpperCase()} · ${document.pageCount}`,
-      payload: {
-        ok: true,
-        name: document.name,
-        format: document.format,
-        category: document.category,
-        pageCount: document.pageCount,
-        legacy: document.legacy,
-        summaryText: wrapUntrustedContent('office_document', document.name, summaryText),
-        structure: wrapUntrustedContent('office_document', document.name, JSON.stringify(metadata).slice(0, 18000))
-      }
+      payload: officeInspection(document)
     }
   }
 

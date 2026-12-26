@@ -1,6 +1,7 @@
 import type { TextStreamEvent } from '@shared/types'
 import type { SetAppState } from './app-state'
 import { latestUsage } from './conversation-items'
+import { activeContextTokens } from '../../core/token-usage'
 
 // Host trace and subagent lifecycle notifications may precede a renderer-owned text task.
 export function applyAgentNotification(set: SetAppState, ev: TextStreamEvent) {
@@ -39,7 +40,7 @@ export function applyAgentNotification(set: SetAppState, ev: TextStreamEvent) {
               })
               let contextUsedTokens = incoming.contextUsedTokens
               for (let i = mergedItems.length - 1; i >= 0; i--) {
-                const tokens = mergedItems[i].usage?.contextTokens
+                const tokens = activeContextTokens(mergedItems[i].usage)
                 if (tokens) { contextUsedTokens = tokens; break }
               }
               return { ...incoming, contextUsedTokens, items: mergedItems }

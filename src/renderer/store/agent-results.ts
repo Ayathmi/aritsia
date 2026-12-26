@@ -1,9 +1,28 @@
-import type { GeneratedImageItem, Session, TextStreamEvent, TimelineItem } from '@shared/types'
+import type { GeneratedImageItem, Session, TextStreamEvent, TimelineItem, ToolCallRecord } from '@shared/types'
 import { createInitialQueueState, enqueueImageResult } from '@shared/timelineQueue'
 import { t } from '@shared/i18n'
 import type { AppState, SetAppState } from './app-state'
 import { updateItemsForAgent } from './conversation-items'
 import { mergeLiveImages, removeFinishedImages } from './live-images'
+
+// Stream previews into the matching tool row. A final delivery replaces only
+// that invocation's provisional files, even when a sibling finishes first.
+function withToolImages(item: TimelineItem, ev: TextStreamEvent) {
+  const id = ev.imageToolCallId
+  if (!id) return item
+  const update = (call: ToolCallRecord) => {
+    if (call.id !== id || call.name !== 'generate_image') return call
+    const paths = ev.generatedResult ? ev.generatedResult.images.map(image => image.path)
+      : [...new Set([...(call.previewImages ?? []), ...(ev.images ?? []).map(image => image.path),
+          ...(ev.imagePath ? [ev.imagePath] : [])])]
+    return { ...call, previewImages: paths }
+  }
+  return {
+    ...item, toolCalls: item.toolCalls?.map(update),
+    blocks: item.blocks?.map(block => block.type === 'tool' && block.toolCall.id === id
+      ? { ...block, toolCall: update(block.toolCall) } : block)
+  }
+}
 
 // Process model-produced media and goal updates after the router has matched the request.
 export function applyAgentResult(set: SetAppState, st: AppState, session: Session, ev: TextStreamEvent) {
@@ -96,7 +115,7 @@ export function applyAgentResult(set: SetAppState, st: AppState, session: Sessio
     const updatedSess = updateItemsForAgent({ ...session, items: nextItems }, ev.agentId, (items) =>
       items.map((it) =>
         it.id === ev.itemId
-          ? { ...it, retry: undefined, liveImages: removeFinishedImages(it.liveImages, gr.images) }
+          ? { ...withToolImages(it, ev), retry: undefined, liveImages: removeFinishedImages(it.liveImages, gr.images) }
           : it
       )
     )
@@ -120,7 +139,7 @@ export function applyAgentResult(set: SetAppState, st: AppState, session: Sessio
       items.map((it) =>
         it.id === ev.itemId
           ? {
-              ...it,
+              ...withToolImages(it, ev),
               retry: undefined,
               liveImages: mergeLiveImages(it.liveImages, ev)
             }

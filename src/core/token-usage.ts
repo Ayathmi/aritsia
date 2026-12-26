@@ -43,6 +43,20 @@ export function rememberImageSize<T extends object>(part: T, source: { width?: n
 
 export const contextTotal = (value: ContextBreakdown) => value.conversation + value.tools + value.other
 
+/** Billing totals, server usage for the last call and the active window are different measurements. */
+export function activeContextTokens(usage?: TokenUsageInfo) {
+  return usage?.replayedContext ? contextTotal(usage.replayedContext) : usage?.contextTokens
+}
+
+/** Compare against the full request, including the part addressed by previous_response_id.
+ * Allow ordinary tokenizer differences. Never carry a high-water mark across actual compaction. */
+export function replayedContext(input: ContextBreakdown, reported: number | undefined,
+  visible: number, calls: number, reasoning: number, output: number) {
+  const full = contextTotal(input)
+  if (reported == null || full - reported < Math.max(64, full / 3)) return
+  return measureStep(input, full, visible, calls, reasoning, output)
+}
+
 /** Classify the actual protocol payload; wire-only base64, IDs and options are not prompt text. */
 export function measureRequest(body: Data, model: string, count: Counter): ContextBreakdown {
   const usage = { conversation: 0, tools: 0, other: 3 }

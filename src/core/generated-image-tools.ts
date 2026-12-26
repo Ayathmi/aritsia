@@ -95,7 +95,8 @@ export async function executeGeneratedImageTool(toolName: string, args: Record<s
     return {
       ok: true,
       summary: `${all.length} generated image(s) in this conversation`,
-      payload: { ok: true, images, next_offset: offset + images.length < all.length ? offset + images.length : undefined }
+      payload: { ok: true, offset, totalMatched: all.length, images,
+        next_offset: offset + images.length < all.length ? offset + images.length : undefined }
     }
   }
 

@@ -4,7 +4,7 @@ import { getModelContextLimit, resolveModelProfile } from '@shared/models'
 import { UNTRUSTED_CONTENT_SYSTEM_RULE } from '@shared/security'
 import type { AppSettings, ControlMode, IterationGoal, McpToolInfo, TextApiType, TimelineItem, Workspace } from '@shared/types'
 import { buildGeneratedImageContext } from './generated-image-tools'
-import { buildOfficeWorkingCopyContext } from './office-tools'
+import { assistantMemory } from './conversation-memory'
 import { buildOfficeAttachmentContextText, getActiveContextSlice, isLocalOnlyAttachment } from './pure-engine'
 import { geminiEndpoint, prepareGeminiTurn } from './gemini'
 import { omitEmbeddedMedia } from './request-budget'
@@ -77,6 +77,10 @@ export async function prepareConversation(
     return parts
   }
   for (const item of active) {
+    if (item.role === 'assistant') {
+      append('assistant', assistantMemory(item, recent.includes(item) || !!item.pinned))
+      continue
+    }
     const content = item === current ? item.content.trim() : omitEmbeddedMedia(item.content.trim())
     if (item.compactionSummary) {
       append('system', '[Compacted Earlier Conversation Summary]\n' + item.compactionSummary.summary)
@@ -95,11 +99,6 @@ export async function prepareConversation(
         : ''
       if (item === current) currentUserIndex = messages.length
       append('user', [content, office, refs].filter(Boolean).join('\n\n'), parts)
-    } else if (item.role === 'assistant') {
-      const actions = item.toolCalls?.slice(-12).map(t =>
-        [t.name, t.status, (t.resultSummary || t.error || '').slice(0, 240)].filter(Boolean).join(' ')).join('\n')
-      append('assistant', [content, buildOfficeWorkingCopyContext(item), buildGeneratedImageContext(item),
-        actions && '[Tool activity]\n' + actions].filter(Boolean).join('\n\n'))
     } else if (item.role === 'image_result' && item.images?.length) {
       const tag = item.iterationRound ? ' (Iteration Round ' + item.iterationRound + ')' : ''
       const text = '[Generated image' + tag + ' in timeline with prompt: "' +

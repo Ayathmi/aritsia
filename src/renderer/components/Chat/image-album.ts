@@ -19,6 +19,13 @@ export function albumKeyStep(event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrl
   return event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
 }
 
+/** Half-open range of tiles intersecting the horizontal viewport, excluding gutters. */
+export function visibleThumbnails(count: number, offset: number, width: number, size: number, stride: number) {
+  if (!width || !size || !stride) return { first: 0, last: 0 }
+  const first = Math.max(0, Math.floor((offset + stride - size) / stride))
+  return { first, last: Math.min(count, Math.ceil((offset + width) / stride)) }
+}
+
 export interface AlbumDestination {
   attachToMain?: () => void
   generateInMain?: () => void
@@ -46,6 +53,13 @@ export function layerLabel(entry: AlbumEntry, locale: Locale) {
   if (!layer) return ''
   const position = t(locale, 'layerPosition', { index: layer.index + 1, count: layer.count })
   return entry.group ? t(locale, 'layerSet', { number: entry.group }) + ' · ' + position : position
+}
+
+function imageCalls(item: TimelineItem) {
+  const calls = item.blocks?.length
+    ? item.blocks.flatMap(block => block.type === 'tool' ? [block.toolCall] : [])
+    : item.toolCalls ?? []
+  return calls.filter(call => call.name === 'generate_image')
 }
 
 // In-flight previews can move from an assistant to the queue and finally to an image_result.
@@ -87,11 +101,7 @@ export function collectAlbum(items: TimelineItem[], queued: TimelineItem[] = [],
     }
     // Child agents refer to root results by file path. Older sessions sometimes
     // have just the tool preview; non-generation tool previews stay in the log.
-    const calls = item.blocks?.length
-      ? item.blocks.flatMap(block => block.type === 'tool' ? [block.toolCall] : [])
-      : item.toolCalls
-    for (const call of calls ?? []) {
-      if (call.name !== 'generate_image') continue
+    for (const call of imageCalls(item)) {
       for (const path of call.previewImages ?? []) {
         if (!entries.has(path)) entries.set(path, known.get(path) ?? {
           item, image: { id: path, path }, prompt: userPrompt
@@ -101,4 +111,36 @@ export function collectAlbum(items: TimelineItem[], queued: TimelineItem[] = [],
   }
 
   return { entries: [...entries.values()], messages }
+}
+
+// The queue can flush at a reasoning boundary, before the assistant finishes.
+// Keep the current turn's results in their tool rows until the turn itself closes.
+export function conversationAlbum(items: TimelineItem[], queued?: TimelineItem[], rootResults?: TimelineItem[]) {
+  const { entries, messages } = collectAlbum(items, queued, rootResults)
+  const toolEntries = new Map<string, AlbumEntry[]>()
+  const liveEntries: AlbumEntry[] = []
+  const active = items.find(item => item.role === 'assistant' && item.isStreaming)
+  const manual = items.find(item => item.role === 'image_result' && item.isStreaming)
+  if (!active && !manual) return { entries, messages, liveEntries, toolEntries }
+
+  const byPath = new Map(entries.map(entry => [entry.image.path, entry]))
+  function claim(images: string[], target: AlbumEntry[]) {
+    for (const path of images) {
+      const entry = byPath.get(path)
+      if (entry) {
+        target.push(entry)
+        byPath.delete(path)
+      }
+    }
+  }
+  if (active) {
+    for (const call of imageCalls(active)) {
+      const rows: AlbumEntry[] = []
+      claim(call.previewImages ?? [], rows)
+      if (rows.length) toolEntries.set(call.id, rows)
+    }
+    claim([...(active.images ?? []), ...(active.liveImages ?? [])].map(image => image.path), liveEntries)
+  }
+  if (manual) claim((manual.images ?? []).map(image => image.path), liveEntries)
+  return { entries: [], messages, liveEntries, toolEntries }
 }

@@ -40,6 +40,19 @@ interface BatchRun {
   requestId: string | null
 }
 
+const BatchThumbnail = React.memo(function BatchThumbnail({ path, name }: { path: string; name: string }) {
+  const tile = useRef<HTMLSpanElement>(null)
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting))
+    observer.observe(tile.current!)
+    return () => observer.disconnect()
+  }, [])
+  return <span ref={tile} className="size-10 shrink-0 overflow-hidden rounded-lg bg-checkerboard">
+    {visible && <img src={window.aritsia.toFileUrl(path)} alt={name} className="size-full object-cover" />}
+  </span>
+})
+
 function stopBatch(run: BatchRun | null): void {
   if (!run || run.cancelled) return
   run.cancelled = true
@@ -287,11 +300,7 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
               className="py-2 flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <img
-                  src={window.aritsia.toFileUrl(it.outputPaths?.[0] || it.attachment.path)}
-                  alt={it.attachment.name}
-                  className="w-10 h-10 rounded-lg object-cover bg-checkerboard shrink-0"
-                />
+                <BatchThumbnail path={it.outputPaths?.[0] || it.attachment.path} name={it.attachment.name} />
                 <div className="min-w-0">
                   <div className="text-sm text-ag-text truncate">{it.attachment.name}</div>
                   {it.retry ? <RetryStatus locale={locale} retry={it.retry} /> : (

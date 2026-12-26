@@ -1,6 +1,7 @@
 import { attenuateSubAgentMode } from '@shared/capability-policy'
 import { taskLimits } from '@shared/task-limits'
 import { shareTask } from '../task-run'
+import { activeContextTokens } from '../token-usage'
 import type { GeneratedImageItem, SubAgentMode, SubAgentSession, TimelineItem, Workspace } from '@shared/types'
 import { requestRelay } from '@shared/model-vendors'
 import { canAgentCommunicate, getAgentDepth } from '../pure-engine'
@@ -147,7 +148,7 @@ export function createSubAgentTools(
         ...current,
         subAgents: current.subAgents?.map(x => x.id !== subId || x.status !== 'running' ? x : {
           ...x, status: 'completed', updatedAt: Date.now(),
-          contextUsedTokens: outcome.usage.contextTokens ?? x.contextUsedTokens,
+          contextUsedTokens: activeContextTokens(outcome.usage) ?? x.contextUsedTokens,
           items: x.items.map(item => item.id !== assistantItemId ? item : {
             ...item, content: outcome.text, reasoning: outcome.reasoning,
             images: [...childToolCtx.generatedImages.values()],
