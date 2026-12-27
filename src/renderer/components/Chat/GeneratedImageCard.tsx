@@ -13,6 +13,7 @@ import { layerLabel, type AlbumDestination, type AlbumEntry } from './image-albu
 import { AlbumImageActions } from './AlbumImageActions'
 
 export interface AlbumTools {
+  promptActions?: (item: TimelineItem, close: () => void) => React.ReactNode
   destination?: AlbumDestination
   onOpenMerge: (item: TimelineItem, image: GeneratedImageItem) => void
   onEditGenerated: (image: GeneratedImageItem) => void
@@ -66,7 +67,9 @@ export function ImageProblem({ item, locale }: { item: TimelineItem; locale: Loc
 }
 
 // Failed requests without files have no thumbnail to select.
-export function EmptyImageResult({ item, locale, destination }: { item: TimelineItem; locale: Locale; destination?: AlbumDestination }) {
+export function EmptyImageResult({ item, locale, destination, children }: {
+  item: TimelineItem; locale: Locale; destination?: AlbumDestination; children?: React.ReactNode
+}) {
   return (
     <section className="space-y-2 text-sm [overflow-wrap:anywhere]">
       <ImageProblem item={item} locale={locale} />
@@ -74,7 +77,7 @@ export function EmptyImageResult({ item, locale, destination }: { item: Timeline
         <summary className="cursor-pointer text-ag-secondary">{item.model} · {locale === 'zh_CN' ? '提示词' : 'Prompt'}</summary>
         <p className="mt-2 whitespace-pre-wrap select-text">{item.imageParams?.prompt || item.content}</p>
       </details>
-      <div className="flex flex-wrap gap-1"><RetryActions item={item} locale={locale} destination={destination} /></div>
+      <div className="flex flex-wrap gap-1">{children}<RetryActions item={item} locale={locale} destination={destination} /></div>
     </section>
   )
 }
@@ -163,6 +166,7 @@ export function GeneratedImageCard({ entry, workspaceId, tools, close, onOpenLig
           </button>
         )}
         {tools && <>
+          {tools.promptActions?.(item, close)}
           <button type="button" className="ag-toolbar-action" onClick={() => { close(); tools.onMaskGenerated(image) }}>
             <Crop size={15} />{t(locale, 'drawMaskScopeBtn')}
           </button>

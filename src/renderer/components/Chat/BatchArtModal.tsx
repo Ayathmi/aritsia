@@ -40,7 +40,7 @@ interface BatchRun {
   requestId: string | null
 }
 
-const BatchThumbnail = React.memo(function BatchThumbnail({ path, name }: { path: string; name: string }) {
+const BatchThumbnail = React.memo(function BatchThumbnail({ path, output, name }: { path: string; output?: string; name: string }) {
   const tile = useRef<HTMLSpanElement>(null)
   const [visible, setVisible] = useState(false)
   useEffect(() => {
@@ -49,7 +49,8 @@ const BatchThumbnail = React.memo(function BatchThumbnail({ path, name }: { path
     return () => observer.disconnect()
   }, [])
   return <span ref={tile} className="size-10 shrink-0 overflow-hidden rounded-lg bg-checkerboard">
-    {visible && <img src={window.aritsia.toFileUrl(path)} alt={name} className="size-full object-cover" />}
+    {visible && <img src={output ? window.aritsia.toFileUrl(output, 'thumbnail') : window.aritsia.toFileUrl(path)}
+      decoding="async" alt={name} className="size-full object-cover" />}
   </span>
 })
 
@@ -300,7 +301,7 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
               className="py-2 flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <BatchThumbnail path={it.outputPaths?.[0] || it.attachment.path} name={it.attachment.name} />
+                <BatchThumbnail path={it.attachment.path} output={it.outputPaths?.[0]} name={it.attachment.name} />
                 <div className="min-w-0">
                   <div className="text-sm text-ag-text truncate">{it.attachment.name}</div>
                   {it.retry ? <RetryStatus locale={locale} retry={it.retry} /> : (

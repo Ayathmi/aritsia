@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { ContextBreakdown, Session, SubAgentSession, TimelineItem, Workspace } from '@shared/types'
-import { analyzeNextContext } from '../../../core/context-tokens'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { AppSettings, ContextBreakdown, ControlMode, IterationGoal, Session, SubAgentSession, TimelineItem, Workspace } from '@shared/types'
+import { allAnswerItems } from '@shared/answer-versions'
+import { analyzeConversationContext, analyzeNextContext } from '../../../core/context-tokens'
 import { latestCheckpointIndex } from '../../../core/pure-engine'
 import { activeContextTokens, contextTotal } from '../../../core/token-usage'
 import { useAppStore } from '../../store/useAppStore'
@@ -53,30 +54,79 @@ export function useContextUsage(
   const mode = session.controlMode || settings.controlMode || 'read_only'
   const goal = !subAgent && (mode === 'accelerate' || mode === 'unrestricted') ? session.iterationGoal : null
   const latest = invocationUsage(owner.items, model, running, activeItemId)
+  const checkpointId = owner.items[latestCheckpointIndex(owner.items)]?.id
+  const scope = JSON.stringify([workspace.id, session.id, owner.id, model, providerId, reasoningEffort, mode, checkpointId,
+    Object.keys(owner.answerVersions ?? {})])
+  const context = useMemo(() => ({ workspace, settings, model, providerId, reasoningEffort, mode, goal, checkpointId, scope }),
+    [workspace, settings, model, providerId, reasoningEffort, mode, goal, checkpointId, scope])
+  const history = useSampledHistory(owner.items, running, scope)
+  const current = useReading(context, history, false)
   const canProject = !running && subAgent?.mode !== 'instant'
-  const checkpointId = canProject ? owner.items[latestCheckpointIndex(owner.items)]?.id : undefined
-  // A draft is a different request. Keep the measured window in the toolbar until
-  // the user changes the route or compacts the active history.
-  const projecting = canProject && (!latest || latest.model !== model ||
-    (latest.providerId != null && latest.providerId !== providerId) || latest.checkpointId !== checkpointId)
-  const previewNeeded = canProject && (projecting || open)
-  const prompt = useAppStore(s => previewNeeded && s.composerMode === 'text' ? s.composerPrompt.trim() : '')
-  const attachments = useAppStore(s => previewNeeded && s.composerMode === 'text' ? s.composerAttachments : undefined)
+  const prompt = useAppStore(s => canProject && open && s.composerMode === 'text' ? s.composerPrompt.trim() : '')
+  const attachments = useAppStore(s => canProject && open && s.composerMode === 'text' ? s.composerAttachments : undefined)
+  const draft = useMemo(() => {
+    if (!open || !canProject) return
+    const item: TimelineItem = { role: 'user', mode: 'text', id: 'draft', createdAt: 0, content: prompt, attachments }
+    return prompt || attachments?.length ? [...owner.items, item] : owner.items
+  }, [open, canProject, owner.items, prompt, attachments])
+  const next = useReading(context, draft, true)
+  const spent = useMemo(() => open ? sessionUsage(session, subAgent) : undefined,
+    [open, session.items, session.answerVersions, session.subAgents, subAgent])
+  return { current, latest, projected: canProject ? next : undefined, running, spent }
+}
 
-  // Identity includes the exact timeline, draft and route. Never show a late estimate for a different input.
-  const request = useMemo(() => {
-    if (!previewNeeded) return
-    const draft: TimelineItem = {
-      role: 'user', mode: 'text', id: 'draft', createdAt: 0, content: prompt, attachments
+// Fold once per assistant reply. A reply's counters already include every tool
+// continuation. Compaction and switching answer versions never undo those calls.
+export function sessionUsage(session: Session, subAgent: SubAgentSession | null) {
+  const totals = { inputTokens: 0, outputTokens: 0, totalTokens: 0, estimated: false }
+  const owners = subAgent ? [subAgent] : [session, ...(session.subAgents ?? [])]
+  for (const owner of owners) {
+    for (const item of allAnswerItems(owner)) {
+      const usage = item.usage
+      if (item.role !== 'assistant' || !usage) continue
+      totals.inputTokens += usage.inputTokens
+      totals.outputTokens += usage.outputTokens
+      totals.totalTokens += usage.totalTokens
+      totals.estimated ||= !!usage.estimated
     }
-    const items = prompt || attachments?.length ? [...owner.items, draft] : owner.items
-    return { key: Symbol(), items, workspace, settings, model, providerId, reasoningEffort, mode, goal }
-  }, [previewNeeded, owner.items, workspace, settings, model, providerId, reasoningEffort, mode, goal, prompt, attachments])
-  const [preview, setPreview] = useState<{ key: symbol; reading: ContextReading }>()
+  }
+  return totals
+}
 
+// Follow a long stream at a bounded rate, including when no gap between
+// deltas is long enough for a debounce timer. Always measure the final history.
+function useSampledHistory(items: TimelineItem[], running: boolean, scope: string) {
+  const latest = useRef(items)
+  const [sample, setSample] = useState({ items, scope })
+  useEffect(() => { latest.current = items }, [items])
   useEffect(() => {
-    if (!request) return
-    const { key, items, model, settings, workspace, providerId, reasoningEffort, mode, goal } = request
+    if (!running) return
+    setSample({ items: latest.current, scope })
+    const timer = setInterval(() => {
+      setSample(previous => previous.items === latest.current ? previous : { items: latest.current, scope })
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [running, scope])
+  return running && sample.scope === scope ? sample.items : items
+}
+
+interface MeterContext {
+  settings: AppSettings
+  workspace: Workspace
+  model: string
+  providerId?: string
+  reasoningEffort?: string
+  mode: ControlMode
+  goal?: IterationGoal | null
+  scope: string
+  checkpointId?: string
+}
+
+function useReading(context: MeterContext, items: TimelineItem[] | undefined, preview: boolean): ContextReading {
+  const [result, setResult] = useState<{ scope: string; items: TimelineItem[]; reading: ContextReading }>()
+  useEffect(() => {
+    if (!items) return
+    const { scope, model, settings, workspace, providerId, reasoningEffort, mode, goal, checkpointId } = context
     let cancelled = false
     const timer = setTimeout(async () => {
       try {
@@ -84,26 +134,25 @@ export function useContextUsage(
         const servers = platform !== 'android' && mode !== 'read_only' && mode !== 'fill_prompt' && settings.mcpServers.some(s => s.enabled)
           ? await window.aritsia.mcp.listStates() : []
         if (cancelled) return
-        const breakdown = await analyzeNextContext(items, model, settings, {
+        const analyze = preview ? analyzeNextContext : analyzeConversationContext
+        const breakdown = await analyze(items, model, settings, {
           workspace, providerId, reasoningEffort, controlMode: mode, activeGoal: goal?.status === 'ended' ? null : goal,
           enableAdobeTools: platform === 'win32' || platform === 'darwin', allowSubAgents: true,
           mcpTools: servers.flatMap(server => server.connected ? server.tools : [])
         })
-        const tokens = contextTotal(breakdown)
-        if (!cancelled) setPreview({ key, reading: { model, tokens, breakdown, estimated: true } })
+        if (!cancelled) setResult({ scope, items, reading: {
+          model, checkpointId, tokens: contextTotal(breakdown), breakdown, estimated: true
+        } })
       } catch (error) {
         if (cancelled) return
         console.error('Context analysis failed', error)
-        setPreview({ key, reading: { model, estimated: true, unavailable: true } })
+        setResult({ scope, items, reading: { model, estimated: true, unavailable: true } })
       }
-    }, 180)
+    }, preview ? 180 : 60)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [request])
+  }, [context, items, preview])
 
-  const projected = canProject ? (request && preview?.key === request.key ? preview.reading :
-    { model, estimated: true }) : undefined
-  const current: ContextReading = (projecting ? projected : latest) ?? {
-    model, estimated: projecting, unavailable: !projecting && !running
-  }
-  return { current, latest, projected, projecting, running }
+  // Never replace a session estimate with one invocation's usage sample.
+  return result?.scope === context.scope && (!preview || result.items === items)
+    ? result.reading : { model: context.model, estimated: true }
 }

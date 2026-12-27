@@ -27,6 +27,13 @@ export function applyAgentNotification(set: SetAppState, ev: TextStreamEvent) {
         const nextSubs = exists
           ? subs.map((x) => {
               if (x.id !== incoming.id) return x
+              if (incoming.activationCount < x.activationCount) return x
+              // A delayed host snapshot may refer to a now-hidden answer.
+              // Only the renderer can switch the active conversation branch.
+              if (x.answerVersions) {
+                const received = new Set(incoming.items.map(item => item.id))
+                if (x.items.some(item => x.answerVersions![item.id] && !received.has(item.id))) return x
+              }
               // Lifecycle snapshots can be captured before a usage event reaches the renderer.
               const localItems = new Map(x.items.map(item => [item.id, item]))
               const mergedItems = incoming.items.map((incItem) => {
@@ -43,7 +50,8 @@ export function applyAgentNotification(set: SetAppState, ev: TextStreamEvent) {
                 const tokens = activeContextTokens(mergedItems[i].usage)
                 if (tokens) { contextUsedTokens = tokens; break }
               }
-              return { ...incoming, contextUsedTokens, items: mergedItems }
+              return { ...incoming, answerVersions: x.answerVersions ?? incoming.answerVersions,
+                contextUsedTokens, items: mergedItems }
             })
           : [...subs, incoming]
         return { ...s, subAgents: nextSubs }

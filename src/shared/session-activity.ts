@@ -1,12 +1,18 @@
 import type { Session, SubAgentSession, TimelineItem } from './types'
+import { hiddenAnswers } from './answer-versions'
 
 function withMissing<T extends { id: string }>(incoming: T[], existing: T[]): T[] {
   const ids = new Set(incoming.map((entry) => entry.id))
   return incoming.concat(existing.filter((entry) => !ids.has(entry.id)))
 }
 
-function keepStopNotices(incoming: TimelineItem[], existing: TimelineItem[]) {
-  return withMissing(incoming, existing.filter((item) => item.role === 'system' && item.id.startsWith('msg_sys_stop_')))
+// The renderer intentionally moved these records into an inactive answer.
+// Do not append them as missing host activity after saving or reloading.
+function activeItems(owner: Session | SubAgentSession, existing: TimelineItem[]) {
+  if (!owner.answerVersions) return existing
+  const hidden = new Set<string>()
+  for (const branch of hiddenAnswers(owner)) for (const item of branch.items) hidden.add(item.id)
+  return existing.filter(item => !hidden.has(item.id))
 }
 
 function mergeSubAgent(current: SubAgentSession, incoming: SubAgentSession): SubAgentSession {
@@ -34,7 +40,7 @@ function mergeSubAgent(current: SubAgentSession, incoming: SubAgentSession): Sub
     ...incoming,
     status: closed ? current.status : incoming.status,
     updatedAt: Math.max(incoming.updatedAt, current.updatedAt),
-    items: withMissing(items, current.items)
+    items: withMissing(items, activeItems(incoming, current.items))
   }
 }
 
@@ -48,6 +54,10 @@ export function mergeSessionActivity(current: Session | undefined, incoming: Ses
     subs.set(sub.id, prior ? mergeSubAgent(prior, sub) : sub)
   }
   const taskById = new Map(current.agentTasks?.map(t => [t.id, t]))
+  const hiddenTasks = new Set<string>()
+  for (const owner of [incoming, ...subs.values()]) {
+    for (const branch of hiddenAnswers(owner)) for (const task of branch.tasks ?? []) hiddenTasks.add(task.id)
+  }
   const tasks = incoming.agentTasks?.map(t => {
     const prior = taskById.get(t.id)
     return prior && (prior.updatedAt > t.updatedAt || prior.status === 'stopped' || prior.status === 'completed')
@@ -55,9 +65,10 @@ export function mergeSessionActivity(current: Session | undefined, incoming: Ses
   })
   return {
     ...incoming,
-    items: keepStopNotices(incoming.items, current.items),
+    items: withMissing(incoming.items, activeItems(incoming, current.items.filter(item =>
+      item.role === 'system' && item.id.startsWith('msg_sys_stop_')))),
     subAgents: [...subs.values()],
     traceEvents: withMissing(current.traceEvents || [], incoming.traceEvents || []),
-    agentTasks: current.agentTasks ? withMissing(tasks || [], current.agentTasks) : tasks
+    agentTasks: current.agentTasks ? withMissing(tasks || [], current.agentTasks.filter(t => !hiddenTasks.has(t.id))) : tasks
   }
 }

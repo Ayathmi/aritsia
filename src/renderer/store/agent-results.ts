@@ -83,6 +83,7 @@ export function applyAgentResult(set: SetAppState, st: AppState, session: Sessio
     const imageItem: TimelineItem = {
       id: gr.itemId,
       role: 'image_result',
+      imageOrigin: 'tool',
       mode: 'image',
       createdAt: Date.now(),
       model: gr.model,

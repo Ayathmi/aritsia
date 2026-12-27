@@ -83,6 +83,9 @@ export function pythonCommandResources(
   canonicalize: (file: string) => string = (file) => file
 ): string[] {
   const resources = new Set<string>()
+  // A visible strip may contain many 4K originals. Leave the other worker
+  // slots free for live generation and editing while decoding the strip.
+  if (method === 'render_album_thumbnail') resources.add('album-thumbnail')
   const addFile = (value: unknown) => {
     if (typeof value !== 'string' || !value) return
     const file = canonicalize(value).replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '').toLowerCase()

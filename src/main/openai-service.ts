@@ -7,6 +7,7 @@ import type { ToolRejectionHandler } from '../core/tool-audit'
 import { modelTrace, NetworkTrace } from '../core/network-trace'
 import { HISTORY_IMAGE_BYTES, prepareConversation } from '../core/conversation-prompt'
 import { taskFor } from '../core/task-run'
+import { iterateSseEvents } from './sse'
 import fs from 'fs'
 import path from 'path'
 import type {
@@ -83,58 +84,6 @@ async function parseErrorResponse(res: Response, trace?: NetworkTrace): Promise<
     // raw text
   }
   return redactSensitiveText(`HTTP ${res.status}: ${text.slice(0, 400)}`)
-}
-
-async function* iterateSseEvents(
-  body: ReadableStream<Uint8Array>,
-  signal?: AbortSignal,
-  drainSignal?: AbortSignal
-): AsyncGenerator<{ event?: string; data: string }> {
-  const reader = body.getReader()
-  const decoder = new TextDecoder('utf-8')
-  let buffer = ''
-  let reachedEof = false
-  const finishDrain = () => { void reader.cancel().catch(() => {}) }
-  drainSignal?.addEventListener('abort', finishDrain, { once: true })
-
-  const parseBlock = (block: string): TextSseEvent | undefined => {
-    let event: string | undefined
-    const data: string[] = []
-    for (const line of block.split(/\r\n|\r|\n/)) {
-      if (line.startsWith('event:')) event = line.slice(6).trim()
-      if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
-    }
-    return data.length ? { event, data: data.join('\n') } : undefined
-  }
-
-  try {
-    while (true) {
-      if (signal?.aborted) break
-      const { value, done } = await reader.read()
-      if (done) {
-        reachedEof = true
-        buffer += decoder.decode()
-        const last = parseBlock(buffer)
-        if (last) yield last
-        break
-      }
-      buffer += decoder.decode(value, { stream: true })
-
-      let sepIdx: number
-      while ((sepIdx = buffer.search(/\r?\n\r?\n/)) !== -1) {
-        const rawBlock = buffer.slice(0, sepIdx)
-        const match = buffer.slice(sepIdx).match(/^\r?\n\r?\n/)
-        buffer = buffer.slice(sepIdx + (match ? match[0].length : 2))
-
-        const event = parseBlock(rawBlock)
-        if (event) yield event
-      }
-    }
-  } finally {
-    drainSignal?.removeEventListener('abort', finishDrain)
-    if (!reachedEof) void reader.cancel().catch(() => {})
-    reader.releaseLock()
-  }
 }
 
 export { type ProviderHealthCheckResult } from '@shared/provider-check'
@@ -332,20 +281,19 @@ async function fetchTextStream(
   return undefined
 }
 
-function saveBase64Image(
+async function saveBase64Image(
   b64: string,
   destDir: string,
   prefix = 'gen',
   fallbackMime?: string
-): string {
-  fs.mkdirSync(destDir, { recursive: true })
+): Promise<string> {
+  await fs.promises.mkdir(destDir, { recursive: true })
   const parsed = parseBase64ImageData(b64, fallbackMime)
-  const buf = Buffer.from(parsed.base64, 'base64')
   const filePath = path.join(
     destDir,
     `${prefix}_${crypto.randomUUID()}.${parsed.ext}`
   )
-  fs.writeFileSync(filePath, buf)
+  await fs.promises.writeFile(filePath, parsed.base64, 'base64')
   return filePath
 }
 
@@ -356,9 +304,9 @@ async function downloadImageToFile(
   const res = await fetch(url, { signal })
   if (!res.ok) throw new HttpRequestError(res.status, `Failed to download generated image: HTTP ${res.status}`)
   const arr = await res.arrayBuffer()
-  fs.mkdirSync(destDir, { recursive: true })
+  await fs.promises.mkdir(destDir, { recursive: true })
   const filePath = path.join(destDir, fileName)
-  fs.writeFileSync(filePath, Buffer.from(arr))
+  await fs.promises.writeFile(filePath, Buffer.from(arr))
   return filePath
 }
 
@@ -729,9 +677,9 @@ async function executeGeminiImageGeneration(
     return res.text()
   }, async (fileName, source) => {
     if ('url' in source) return req.trace.download(source.url, () => downloadImageToFile(source.url, generatedDir, signal, fileName))
-    fs.mkdirSync(generatedDir, { recursive: true })
+    await fs.promises.mkdir(generatedDir, { recursive: true })
     const filePath = path.join(generatedDir, fileName)
-    fs.writeFileSync(filePath, Buffer.from(source.base64, 'base64'))
+    await fs.promises.writeFile(filePath, source.base64, 'base64')
     return filePath
   })
 }

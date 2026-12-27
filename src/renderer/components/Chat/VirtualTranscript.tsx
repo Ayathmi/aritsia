@@ -1,6 +1,7 @@
-import React, { createContext, useCallback, useContext, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import React, { createContext, useCallback, useContext, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { TimelineItem } from '@shared/types'
+import { TranscriptNavigator } from './TranscriptNavigator'
 import {
   readingPosition, readingTop, transcriptRows, transcriptWindow, type MessagePart, type ReadingPosition
 } from './transcript'
@@ -33,7 +34,12 @@ export function useRowValue<K extends keyof RowValues>(key: K, initial: RowValue
   }] as const
 }
 
+export interface TranscriptHandle {
+  latest: () => void
+}
+
 interface Props {
+  ref?: React.Ref<TranscriptHandle>
   scope: string
   messages: TimelineItem[]
   imageActivity: string
@@ -42,7 +48,7 @@ interface Props {
 }
 
 /** The message window and the album share a single vertical scrollbar. */
-export function VirtualTranscript({ scope, messages, imageActivity, renderMessage, children }: Props) {
+export function VirtualTranscript({ ref, scope, messages, imageActivity, renderMessage, children }: Props) {
   const viewport = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -59,7 +65,7 @@ export function VirtualTranscript({ scope, messages, imageActivity, renderMessag
     return { ...saved, position: { ...saved.position, atEnd: saved.position.atEnd && saved.activity === activity } }
   })
   const [revision, measure] = useReducer(n => n + 1, 0)
-  const [, redraw] = useReducer(n => n + 1, 0)
+  const [scrollRevision, redraw] = useReducer(n => n + 1, 0)
   const rows = useMemo(() => transcriptRows(messages, view.sizes), [messages, view, revision])
   const top = readingTop(rows, view.position, view.height)
   const { from, to, before, after } = transcriptWindow(rows, top, view.height)
@@ -95,7 +101,7 @@ export function VirtualTranscript({ scope, messages, imageActivity, renderMessag
     applied.current = el.scrollTop
     capture()
     view.activity = activity
-  }, [rows, from, to, top, activity])
+  }, [rows, from, to, top, activity, scrollRevision])
 
   useLayoutEffect(() => {
     const el = viewport.current!
@@ -133,6 +139,17 @@ export function VirtualTranscript({ scope, messages, imageActivity, renderMessag
 
   const [catchUp] = useState(() => view.activity !== activity)
   const stop = () => cancelAnimationFrame(frame.current)
+  const latest = useCallback(() => {
+    cancelAnimationFrame(frame.current)
+    view.position = { offset: 0, atEnd: true }
+    redraw()
+  }, [view])
+  useImperativeHandle(ref, () => ({ latest }), [latest])
+  function jump(index: number) {
+    stop()
+    view.position = { key: rows[index].key, index, offset: 0, atEnd: false }
+    redraw()
+  }
   useLayoutEffect(() => {
     const el = viewport.current!
     views.delete(scope)
@@ -159,21 +176,24 @@ export function VirtualTranscript({ scope, messages, imageActivity, renderMessag
   }, [scope, view, catchUp])
 
   return (
-    <div ref={viewport} onScroll={onScroll} onWheel={stop} onPointerDown={stop} onKeyDown={stop}
-      className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-4 sm:py-6 [overflow-anchor:none]">
-      <div ref={content} className="ag-transcript w-full max-w-[896px] mx-auto">
-        <div ref={list} style={{ paddingTop: before, paddingBottom: after }}>
-          {rows.slice(from, to).map(({ key, item, part }) => (
-            <div key={key} ref={observeRow} data-transcript-row={key}
-              className={part && !part.last ? 'pb-2' : 'pb-6 sm:pb-8'}>
-              <RowContext.Provider value={{ key, overrides: view.overrides }}>
-                {renderMessage(item, part)}
-              </RowContext.Provider>
-            </div>
-          ))}
+    <div className="ag-transcript-frame">
+      <div ref={viewport} onScroll={onScroll} onWheel={stop} onPointerDown={stop} onKeyDown={stop}
+        className="ag-transcript-scroll">
+        <div ref={content} className="ag-transcript w-full max-w-[896px] mx-auto">
+          <div ref={list} style={{ paddingTop: before, paddingBottom: after }}>
+            {rows.slice(from, to).map(({ key, item, part }, i) => (
+              <div key={key} ref={observeRow} data-transcript-row={key} data-row-index={from + i}
+                className={part && !part.last ? 'pb-2' : 'pb-6 sm:pb-8'}>
+                <RowContext.Provider value={{ key, overrides: view.overrides }}>
+                  {renderMessage(item, part)}
+                </RowContext.Provider>
+              </div>
+            ))}
+          </div>
+          <div className="space-y-6 sm:space-y-8">{children}</div>
         </div>
-        <div className="space-y-6 sm:space-y-8">{children}</div>
       </div>
+      {rows.length > 0 && <TranscriptNavigator rows={rows} viewport={viewport} list={list} jump={jump} latest={latest} />}
     </div>
   )
 }

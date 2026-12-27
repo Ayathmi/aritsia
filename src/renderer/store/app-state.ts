@@ -87,6 +87,7 @@ export interface SessionsSlice {
     entry: { mode: 'save_as' | 'overwrite' | 'export_png'; outputPath: string }
   ) => Promise<void>
   togglePinMessage: (sessionId: string, itemId: string) => Promise<void>
+  selectAnswer: (sessionId: string, itemId: string, page: number) => Promise<void>
 }
 
 export interface NavigationSlice {
@@ -148,13 +149,20 @@ export interface TextRequestSlice {
   resumeTask: (id: string, decision?: import('@shared/agent-task').TaskDecision, acknowledgeUnknown?: string[]) => Promise<void>
   stopTask: (id: string) => Promise<void>
   flushTaskDecision: (id: string) => void
-  sendTextMessage: (overrideText?: string, overrideAttachments?: AttachmentItem[], options?: { fillPrompt?: boolean; taskPlan?: import('@shared/agent-task').TaskPlan; resume?: import('@shared/agent-task').TaskResume }) => Promise<void>
+  sendTextMessage: (overrideText?: string, overrideAttachments?: AttachmentItem[], options?: {
+    fillPrompt?: boolean
+    editItemId?: string
+    taskPlan?: import('@shared/agent-task').TaskPlan
+    resume?: import('@shared/agent-task').TaskResume
+  }) => Promise<void>
 }
 
 export interface ImageRequestSlice {
   activeImageTasks: Record<string, ActiveImageTask>
   sendImageGeneration: (override?: {
+    editItemId?: string
     prompt?: string
+    negativePrompt?: string
     geminiLayerMode?: ImageGenerationParams['geminiLayerMode']
     attachments?: AttachmentItem[]
     originPromptItemId?: string

@@ -26,7 +26,8 @@ import { useAppStore } from '../../store/useAppStore'
 import { useAndroidPhoneLayout } from '../../utils/android-layout'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { MessageItem } from './MessageItem'
-import { VirtualTranscript } from './VirtualTranscript'
+import { VirtualTranscript, type TranscriptHandle } from './VirtualTranscript'
+import { useAnswerEditing } from './AnswerEditing'
 import { RetryStatus } from './RetryStatus'
 import { GeneratedImageAlbum, type AlbumHandle } from './GeneratedImageAlbum'
 import { EmptyImageResult } from './GeneratedImageCard'
@@ -81,6 +82,10 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
   const activeImageTask = activeSubAgent ? undefined : activeImageTasks[session.id]
   const progressImages = activeImageTask?.liveImages
   const album = useRef<AlbumHandle>(null)
+  const transcript = useRef<TranscriptHandle>(null)
+  const answers = useAnswerEditing(session, activeSubAgent, locale, () => {
+    requestAnimationFrame(() => transcript.current?.latest())
+  })
   const destination = React.useMemo(() =>
     albumDestination(activeSubAgent?.mode, () => setActiveSubAgent(session.id, null)),
     [activeSubAgent?.mode, session.id, setActiveSubAgent])
@@ -196,6 +201,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
     <GeneratedImageAlbum key={activeSubAgent?.id ?? session.id} ref={inline ? undefined : album}
       workspaceId={workspace.id} locale={locale} entries={images} inline={inline}
       tools={{
+        promptActions: answers.actions,
         destination,
         onOpenMerge: (item, image) => setMergeTarget({ item, image }),
         onEditGenerated: handleEditGenerated,
@@ -510,16 +516,20 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       )}
 
       <VirtualTranscript
+        ref={transcript}
         key={scope}
         scope={scope}
         messages={messages}
         imageActivity={`${activeImageTask?.requestId ?? ''}:${imageCount}`}
         renderMessage={(item, part) => item.role === 'image_result' ? (
-          <EmptyImageResult item={item} locale={locale} destination={destination} />
+          <EmptyImageResult item={item} locale={locale} destination={destination}>
+            {answers.previousPages(item)}
+          </EmptyImageResult>
         ) : (
           <MessageItem
             item={item}
             part={part}
+            userActions={item.role === 'user' ? answers.actions(item) : undefined}
             compactFooter={isAndroidPhone}
             onContextMenuText={(e, selectedText) =>
               setCtxMenu({ x: e.clientX, y: e.clientY, text: selectedText })
@@ -565,8 +575,10 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         )}
 
         {entries.length ? renderAlbum(entries, false) : renderAlbum(liveEntries, true)}
+        {answers.footer}
       </VirtualTranscript>
 
+      {answers.editor}
       <Composer
         session={session}
         workspaceId={workspace.id}

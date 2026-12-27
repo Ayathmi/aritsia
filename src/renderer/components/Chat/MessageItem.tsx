@@ -40,6 +40,7 @@ import { useRowValue } from './VirtualTranscript'
 
 interface MessageItemProps {
   item: TimelineItem
+  userActions?: React.ReactNode
   part?: MessagePart
   renderGeneratedImages?: (callId: string) => React.ReactNode
   compactFooter: boolean
@@ -362,6 +363,7 @@ const CompactionCheckpointCard: React.FC<{
 
 export const MessageItem: React.FC<MessageItemProps> = ({
   item,
+  userActions,
   part,
   renderGeneratedImages,
   compactFooter,
@@ -417,6 +419,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             {timestamp.toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' })}
           </time>
         )}
+        {userActions}
         {onForkMessage && !item.isStreaming && (
           <button type="button" aria-label={forkLabel} title={forkLabel} className="ag-message-action"
             onClick={() => onForkMessage(item.id)}>

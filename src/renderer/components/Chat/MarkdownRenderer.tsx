@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef } from 'react'
 import DOMPurify from 'dompurify'
 import 'katex/dist/katex.min.css'
 import type { Locale } from '@shared/types'
-import { renderFullMarkdownToHtml } from '@shared/markdown'
+import { markdownCodeSource, renderFullMarkdownToHtml } from '@shared/markdown'
 import { useAppStore } from '../../store/useAppStore'
 import { captureChatContentPng, copyChatImage } from '../../utils/chat-content-image'
 
@@ -107,8 +107,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     if (copyBtn) {
       e.preventDefault()
       e.stopPropagation()
-      const code = copyBtn.closest('.ag-code-block')!.querySelector('pre code')!
-      void navigator.clipboard.writeText(code.textContent).then(
+      const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>('button[data-copy-code]')
+      const source = markdownCodeSource(text, Array.from(buttons).indexOf(copyBtn))
+      if (source === undefined) {
+        showToast(zh ? '无法复制代码' : 'Could not copy the code')
+        return
+      }
+      void navigator.clipboard.writeText(source).then(
         () => showToast(zh ? '已复制代码' : 'Code copied'),
         () => showToast(zh ? '无法复制代码' : 'Could not copy the code')
       )

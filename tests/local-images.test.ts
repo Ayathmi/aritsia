@@ -104,8 +104,16 @@ describe.each(['desktop', 'android'])('local image engines on %s', host => {
       seen.push(route.searchParams.get('filename')!)
       return 'file'
     })
+    // The fake clock controls polling. Real asynchronous disk writes complete
+    // independently, so wait for the persisted frame before advancing history.
+    const firstImage = new Promise<void>(resolve => {
+      request.emit = event => {
+        events.push(event)
+        if (event.type === 'partial_image') resolve()
+      }
+    })
     const task = generate(request)
-    await vi.advanceTimersByTimeAsync(5)
+    await Promise.race([firstImage, task])
     expect(events.at(-1)?.images?.[0].receipt).toMatchObject({ event: 'comfyui.executed', stage: 'final', index: 1 })
     await vi.advanceTimersByTimeAsync(1200)
     expect((await task).map(image => image.receipt?.event)).toEqual(['comfyui.executed', 'comfyui.history'])

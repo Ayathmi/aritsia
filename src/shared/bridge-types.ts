@@ -55,7 +55,7 @@ export interface ModeApproval {
 export interface AritsiaBridge {
   platform: AritsiaPlatform
   getPathForFile: (file: File) => string
-  toFileUrl: (absPath: string) => string
+  toFileUrl: (absPath: string, variant?: 'thumbnail') => string
 
   window: {
     minimize: () => Promise<void>

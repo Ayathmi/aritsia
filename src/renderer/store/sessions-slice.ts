@@ -1,8 +1,10 @@
 import type { SessionsSlice, GetAppState, SetAppState } from './app-state'
 import { recoverInterruptedSession } from '@shared/session-recovery'
+import { changeAnswer } from '@shared/answer-versions'
 import type { Session } from '@shared/types'
 import type { ComposerDrafts } from './composer-drafts'
 import { saveSessionUpdate } from './conversation-items'
+import { canChangeAnswer } from './request-context'
 
 export function createSessionsSlice(set: SetAppState, get: GetAppState, drafts: ComposerDrafts): SessionsSlice {
   return {
@@ -165,6 +167,19 @@ export function createSessionsSlice(set: SetAppState, get: GetAppState, drafts: 
       }))
       st.showToast(locale === 'zh_CN' ? `已从此处分支出新对话：${forkTitle}` : `Forked conversation: ${forkTitle}`)
       return saved
+    },
+
+    selectAnswer: async (sessionId, itemId, page) => {
+      const st = get()
+      const session = st.sessions.find(s => s.id === sessionId)
+      if (!session || !canChangeAnswer(st, session)) return
+      const agentId = st.activeAgentBySession[sessionId]
+      const owner = agentId ? session.subAgents?.find(sub => sub.id === agentId) : session
+      if (!owner) return
+      const next = changeAnswer(session, owner, itemId, { select: page })
+      if (!next) return
+      set({ sessions: st.sessions.map(s => s.id === sessionId ? next : s) })
+      await window.aritsia.session.save(next)
     },
 
     togglePinMessage: async (sessionId, itemId) => {

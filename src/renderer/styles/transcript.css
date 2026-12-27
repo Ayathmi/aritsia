@@ -1,0 +1,95 @@
+.ag-transcript-frame {
+  --rail-width: 34px;
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  container-type: size;
+}
+
+.ag-transcript-scroll {
+  height: 100%;
+  overflow-y: auto;
+  overflow-anchor: none;
+  padding: 24px;
+}
+
+.ag-transcript-scroll:has(+ .ag-transcript-nav) {
+  padding-left: calc(var(--rail-width) + 10px);
+}
+
+@container (min-width: 984px) {
+  .ag-transcript-scroll:has(+ .ag-transcript-nav) { padding-right: calc(var(--rail-width) + 10px); }
+}
+
+.ag-transcript-nav {
+  --mark-height: 18px;
+  --arrow-height: 30px;
+  position: absolute;
+  inset-block: 8px;
+  left: 4px;
+  width: var(--rail-width);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  pointer-events: none;
+  color: rgb(var(--ag-muted-rgb));
+}
+
+.ag-transcript-track {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+}
+
+.ag-transcript-nav button {
+  pointer-events: auto;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: var(--arrow-height);
+  border-radius: 999px;
+  outline-offset: -2px;
+}
+
+.ag-transcript-nav button:disabled { opacity: .35; }
+.ag-transcript-nav .ag-transcript-mark { height: var(--mark-height); }
+.ag-transcript-mark::before, .ag-transcript-latest::before {
+  content: '';
+  border-radius: 999px;
+  background: currentColor;
+}
+.ag-transcript-mark::before {
+  width: 18px;
+  height: 2px;
+  opacity: .6;
+}
+.ag-transcript-mark[data-short]::before { width: 9px; }
+.ag-transcript-mark[data-visible]::before {
+  background: rgb(var(--ag-accent-rgb));
+  height: 3px;
+  opacity: 1;
+}
+.ag-transcript-latest::before { width: 7px; height: 7px; }
+.ag-transcript-nav button:enabled:is(:hover, :focus-visible) {
+  color: rgb(var(--ag-accent-rgb));
+  background: rgb(var(--ag-accent-rgb) / .11);
+}
+
+@media (pointer: coarse), (max-width: 639px) {
+  .ag-transcript-nav {
+    --mark-height: 26px;
+    --arrow-height: 34px;
+    left: 0;
+  }
+}
+
+@container (max-width: 639px) {
+  .ag-transcript-scroll { padding: 16px; }
+  .ag-transcript-scroll:has(+ .ag-transcript-nav) { padding-left: 38px; }
+}
+
+@container (max-height: 150px) {
+  .ag-transcript-nav { display: none; }
+  .ag-transcript-scroll:has(+ .ag-transcript-nav) { padding-left: 16px; }
+}

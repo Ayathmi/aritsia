@@ -47,7 +47,7 @@ import {
   OFFICE_WRITE_TOOLS,
   SAFE_AGENT_TOOL_SPECS
 } from '../src/shared/agent-tools'
-import { renderFullMarkdownToHtml } from '../src/shared/markdown'
+import { markdownCodeSource, renderFullMarkdownToHtml } from '../src/shared/markdown'
 import {
   buildShellPreviewCommand,
   getDefaultMcpShell,
@@ -1398,6 +1398,15 @@ describe('2024+ multi-vendor text model context auto-fill & app interruption rec
       working_copy_id: copyId,
       operations: [{ action: 'add_image', image_attachment_id: 'C:\\Other\\Image.png' }]
     }, context)).rejects.toThrow(/supported image attachment/)
+  })
+
+  it('copies the original Markdown code by block, including whitespace, literals and unfinished fences', () => {
+    const source = '  <p onclick="fn()">&lt; $x$</p>  \r\n\tconst name = "@@ARITSIA_MATH_0@@"\r\n'
+    const text = '$x$\r\n\r\n~~~html\r\n' + source + '\r\n~~~\r\n\r\n> ~~~ts\r\n> let b = 2\r\n> ~~~\r\n\r\n~~~js\r\nunfinished'
+    expect(markdownCodeSource(text, 0)).toBe(source)
+    expect(markdownCodeSource(text, 1)).toBe('let b = 2')
+    expect(markdownCodeSource(text, 2)).toBe('unfinished')
+    expect(markdownCodeSource(text, 3)).toBeUndefined()
   })
 
   it('keeps event handler names and source whitespace intact in copyable code', () => {

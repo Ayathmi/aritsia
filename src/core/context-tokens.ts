@@ -45,6 +45,14 @@ async function projection(items: TimelineItem[], model: string, settings: AppSet
   return { body, initialInput, currentUserIndex, contextLimit, count: await loadTokenCounter(model) }
 }
 
+/** The retained conversation ends at the latest reply. It excludes drafts and
+ * hidden answer versions, and includes the last checkpoint in place of its source.
+ * A one-off transport reduction must not erase history from this measurement. */
+export async function analyzeConversationContext(items: TimelineItem[], model: string, settings: AppSettings, options: PromptOptions) {
+  const { body, count } = await projection(items, model, settings, options)
+  return measureRequest(body, model, count)
+}
+
 export async function analyzeNextContext(items: TimelineItem[], model: string, settings: AppSettings, options: PromptOptions) {
   const { body, initialInput, currentUserIndex, count, contextLimit } = await projection(items, model, settings, options)
   return fitRequest(body, model, count, contextLimit, initialInput.length, initialInput.length, { currentUserIndex }).breakdown

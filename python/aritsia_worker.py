@@ -64,6 +64,7 @@ METHODS: Dict[str, Callable[..., Any]] = {
     "restore_psd_backup": psd_engine.restore_psd_backup,
     "create_sample_psd": psd_engine.create_sample_psd,
     "inspect_image": image_engine.inspect_image,
+    "render_album_thumbnail": image_engine.render_album_thumbnail,
     "disassemble_gif": image_engine.disassemble_gif,
     "reassemble_gif": image_engine.reassemble_gif,
     "analyze_gif_continuity": image_engine.analyze_gif_continuity,

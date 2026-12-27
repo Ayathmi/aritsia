@@ -32,12 +32,12 @@ export function createHost(): AndroidHost {
   return {
     platform: 'android',
     getPathForFile: (_file: File): string => '',
-    toFileUrl: (absPath: string): string => {
+    toFileUrl: (absPath, variant) => {
       if (!absPath) return ''
       if (absPath.startsWith('http://') || absPath.startsWith('https://') || absPath.startsWith('data:')) {
         return absPath
       }
-      return `https://appassets.androidplatform.net/local-file?path=${encodeURIComponent(absPath)}`
+      return `https://appassets.androidplatform.net/local-file?path=${encodeURIComponent(absPath)}${variant === 'thumbnail' ? '&thumbnail=1' : ''}`
     },
 
     window: {

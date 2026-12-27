@@ -4,8 +4,9 @@ import { requestRelay } from '@shared/model-vendors'
 import { t } from '@shared/i18n'
 import type { Session, TimelineItem, ControlMode } from '@shared/types'
 import { createInitialQueueState } from '@shared/timelineQueue'
+import { changeAnswer, lastSentMessage } from '@shared/answer-versions'
 import {
-  captureOriginalSourceAttachments, findPrimaryPsd, imageDefaults, selectedImageConfig, sessionForSend, summarizeTitle, withMessage
+  canChangeAnswer, captureOriginalSourceAttachments, findPrimaryPsd, imageDefaults, selectedImageConfig, sessionForSend, summarizeTitle, withMessage
 } from './request-context'
 
 export function createTextRequestSlice(set: SetAppState, get: GetAppState): TextRequestSlice {
@@ -19,14 +20,26 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
 
       const resume = options?.resume
       const prior = resume?.task
-      const session = prior ? st.sessions.find(s => s.id === prior.sessionId) : sessionForSend(st, st.settings)
-      if (!session) return
-
+      const current = prior ? st.sessions.find(s => s.id === prior.sessionId) : sessionForSend(st, st.settings)
+      if (!current) return
+      const activeSubId = prior ? prior.agentId === current.id ? null : prior.agentId : st.activeAgentBySession[current.id] || null
+      const now = Date.now()
+      const userId = `msg_u_${now}_${Math.random().toString(36).slice(2, 6)}`
+      let session = current
+      let original: TimelineItem | undefined
+      if (options?.editItemId) {
+        if (prior || !canChangeAnswer(st, current)) return
+        const owner = activeSubId ? current.subAgents?.find(s => s.id === activeSubId) : current
+        if (!owner) return
+        original = lastSentMessage(owner.items)
+        if (original?.id !== options.editItemId || original.role !== 'user') return
+        const edited = changeAnswer(current, owner, original.id, { edit: userId })
+        if (!edited) return
+        session = edited
+      }
       const promptText = (overrideText ?? st.composerPrompt).trim()
-      const attachments = overrideAttachments ?? st.composerAttachments
+      const attachments = original ? original.attachments ?? [] : overrideAttachments ?? st.composerAttachments
       if (!prior && !promptText && attachments.length === 0) return
-
-      const activeSubId = prior ? prior.agentId === session.id ? null : prior.agentId : st.activeAgentBySession[session.id] || null
       const activeSub = activeSubId
         ? (session.subAgents || []).find((sub) => sub.id === activeSubId) || null
         : null
@@ -59,9 +72,11 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
         return
       }
 
-      const now = Date.now()
+      const fillPrompt = original ? original.fillPrompt : options?.fillPrompt
       const userItem: TimelineItem = {
-        id: `msg_u_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        id: userId,
+        ...(fillPrompt && { fillPrompt: true }),
+        ...(original?.pinned && { pinned: true }),
         role: 'user',
         mode: 'text',
         createdAt: now,
@@ -84,7 +99,7 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
       }
 
       const sessionMode = session.controlMode || st.settings.controlMode || 'read_only'
-      const effectiveControlMode: ControlMode = options?.fillPrompt ? 'fill_prompt' : sessionMode
+      const effectiveControlMode: ControlMode = fillPrompt ? 'fill_prompt' : sessionMode
       const supportsGoalMode =
         effectiveControlMode === 'accelerate' || effectiveControlMode === 'unrestricted'
       const nextGoal =
@@ -154,8 +169,8 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
       set((prev) => ({
         sessions: withMessage(prev.sessions, updatedSession),
         activeSessionId: prior ? prev.activeSessionId : session.id,
-        composerPrompt: prior || overrideText !== undefined ? prev.composerPrompt : '',
-        composerAttachments: prior || overrideAttachments !== undefined ? prev.composerAttachments : [],
+        composerPrompt: prior || original || overrideText !== undefined ? prev.composerPrompt : '',
+        composerAttachments: prior || original || overrideAttachments !== undefined ? prev.composerAttachments : [],
         activeTextTasks: {
           ...prev.activeTextTasks,
           [taskKey]: {
@@ -165,7 +180,8 @@ export function createTextRequestSlice(set: SetAppState, get: GetAppState): Text
             liveTokensPerSecond: 0
           }
         },
-        timelineQueues: {
+        // A child completion does not drain the main conversation's image queue.
+        timelineQueues: activeSub ? prev.timelineQueues : {
           ...prev.timelineQueues,
           [session.id]: {
             ...(prev.timelineQueues[session.id] || createInitialQueueState()),

@@ -2,6 +2,15 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.29
+
+- Parse streaming image responses incrementally and save images asynchronously to keep the desktop window responsive during generation.
+- Render long replies in smaller sections. Use the paged conversation navigator to locate messages and tool calls, highlight visible sections and jump to the latest reply.
+- Load cached thumbnails in image galleries on desktop and Android. Open the original image for detail views.
+- Copy code directly from the Markdown source to preserve whitespace and literal characters.
+- Edit the latest message or image prompt, switch between saved answers and continue from the selected version.
+- Track active conversation context and cumulative token usage separately from individual model calls and draft estimates.
+
 ## v1.0.28
 
 - Estimate the active context from the full request when a provider reports only a small fraction of the input. Keep billing counters separate.

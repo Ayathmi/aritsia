@@ -105,6 +105,7 @@ export type SubAgentMode = 'continuable' | 'instant'
 export type SubAgentStatus = 'idle' | 'running' | 'completed' | 'stopped' | 'error'
 
 export interface SubAgentSession {
+  answerVersions?: import('./answer-versions').AnswerVersions
   id: string
   rootSessionId: string
   parentId: string // Either rootSessionId or another SubAgentSession.id
@@ -915,6 +916,10 @@ export interface TimelineItem {
   model?: string
   relayVendor?: RelayVendor
   content: string
+  /** The prompt was submitted via the composer to fill the image prompt. */
+  fillPrompt?: boolean
+  /** Agent-created image results have prompts too, but are not user messages. */
+  imageOrigin?: 'user' | 'tool'
   reasoning?: string
   isReasoningActive?: boolean
   isStreaming?: boolean
@@ -954,6 +959,7 @@ export interface TimelineItem {
 }
 
 export interface Session {
+  answerVersions?: import('./answer-versions').AnswerVersions
   agentTasks?: import('./agent-task').AgentTask[]
   id: string
   workspaceId: string

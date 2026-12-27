@@ -12,12 +12,47 @@ import hashlib
 import io
 import os
 import struct
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageSequence, PngImagePlugin
+from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageSequence, PngImagePlugin
 import security_limits
+
+
+def render_album_thumbnail(storage_root: str, source: str) -> str:
+    """Cache a small, orientation-correct preview without passing image bytes through RPC."""
+    root = Path(storage_root).resolve(strict=True)
+    original = Path(source).resolve(strict=True)
+    if not any(original.is_relative_to(root / folder) for folder in ("generated", "cache")):
+        raise ValueError("Album images must be inside the app's generation or cache directory.")
+    if not original.is_file() or original.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}:
+        raise ValueError("Unsupported album image.")
+    cache = root / "cache" / "album-thumbnails"
+    if cache.resolve() != cache:
+        raise ValueError("Invalid thumbnail cache directory.")
+    cache.mkdir(parents=True, exist_ok=True)
+    stat = original.stat()
+    version = f"256:{original}:{stat.st_mtime_ns}:{stat.st_size}"
+    target = cache / (hashlib.sha256(version.encode()).hexdigest() + ".png")
+    if not target.is_symlink() and target.is_file():
+        return str(target)
+
+    security_limits.validate_file_size(str(original), security_limits.MAX_IMAGE_FILE_BYTES, "Image")
+    with Image.open(original, formats=("PNG", "JPEG", "WEBP", "GIF", "BMP")) as image:
+        security_limits.validate_image_dimensions(*image.size)
+        image.thumbnail((256, 256), Image.Resampling.LANCZOS)
+        preview = ImageOps.exif_transpose(image).convert("RGBA")
+        preview.info.clear()
+    with tempfile.NamedTemporaryFile(dir=cache, delete=False) as temp:
+        temporary = Path(temp.name)
+    try:
+        preview.save(temporary, format="PNG", compress_level=3)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return str(target)
 
 
 def _read_png_ihdr(file_path: str) -> Optional[Dict[str, Any]]:

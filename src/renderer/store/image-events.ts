@@ -44,6 +44,7 @@ export function createImageEventsSlice(set: SetAppState, get: GetAppState): Imag
         const imageItem: TimelineItem = {
           id: ev.itemId,
           role: 'image_result',
+          imageOrigin: 'user',
           mode: 'image',
           createdAt: Date.now(),
           model: activeTask?.params.model,
@@ -92,11 +93,12 @@ export function createImageEventsSlice(set: SetAppState, get: GetAppState): Imag
         const aborted = ev.error === 'ABORTED'
         const placeholder = session.items.find((it) => it.id === ev.itemId)
         const images = ev.images?.length ? ev.images : placeholder?.images
-        const errItem: TimelineItem | null = aborted && !images?.length
+        const errItem: TimelineItem | null = aborted && !images?.length && !session.answerVersions?.[ev.itemId]
           ? null
           : {
               id: ev.itemId,
               role: 'image_result',
+              imageOrigin: 'user',
               mode: 'image',
               createdAt: Date.now(),
               model: activeTask?.params.model,

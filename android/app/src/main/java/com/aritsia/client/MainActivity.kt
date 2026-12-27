@@ -71,6 +71,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var httpClient: NativeHttpClient
     private lateinit var pythonBridge: PythonBridge
     private lateinit var nativeBridge: AritsiaNativeBridge
+    private val albumThumbnails = AlbumThumbnails()
     private var lastImeVisible = false
     private var lastInsetTopDp = 0f
     private var lastInsetBottomDp = 0f
@@ -173,7 +174,7 @@ class MainActivity : AppCompatActivity() {
             ): WebResourceResponse? {
                 val uri = request.url
                 if (uri.host == "appassets.androidplatform.net" && uri.path == "/local-file") {
-                    return serveLocalFile(uri.getQueryParameter("path"))
+                    return serveLocalFile(uri.getQueryParameter("path"), uri.getQueryParameter("thumbnail") == "1")
                 }
                 return assetLoader.shouldInterceptRequest(uri)
             }
@@ -421,13 +422,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun serveLocalFile(rawPath: String?): WebResourceResponse {
+    private fun serveLocalFile(rawPath: String?, thumbnail: Boolean): WebResourceResponse {
         if (rawPath.isNullOrBlank()) {
             return WebResourceResponse("text/plain", "utf-8", 400, "Bad Request", emptyMap(), null)
         }
         return try {
             val target = File(rawPath).canonicalFile
-            val allowedRoots = listOfNotNull(
+            val allowedRoots = if (thumbnail) listOf(
+                File(filesDir.canonicalFile, "aritsia/generated").path,
+                File(cacheDir.canonicalFile, "aritsia_cache").path
+            ) else listOfNotNull(
                 filesDir.canonicalPath,
                 cacheDir.canonicalPath,
                 getExternalFilesDir(null)?.canonicalPath
@@ -435,16 +439,18 @@ class MainActivity : AppCompatActivity() {
             val insideAllowed = allowedRoots.any { root ->
                 target.path == root || target.path.startsWith("$root${File.separator}")
             }
-            if (!insideAllowed || !target.exists() || !target.isFile) {
+            if (!insideAllowed || !target.exists() || !target.isFile ||
+                (thumbnail && target.extension.lowercase() !in DIRECT_IMAGE_EXTS)) {
                 Log.w(TAG, "Blocked or missing local-file request: ${target.path}")
                 return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), null)
             }
-            val mime = guessMimeType(target.name)
+            val mime = if (thumbnail) "image/png" else guessMimeType(target.name)
             val headers = mapOf(
                 "Access-Control-Allow-Origin" to "*",
                 "Cache-Control" to "no-store"
             )
-            WebResourceResponse(mime, null, 200, "OK", headers, FileInputStream(target))
+            val stream = if (thumbnail) albumThumbnails.read(target).inputStream() else FileInputStream(target)
+            WebResourceResponse(mime, null, 200, "OK", headers, stream)
         } catch (e: Exception) {
             Log.e(TAG, "serveLocalFile error: ${e.message}")
             WebResourceResponse("text/plain", "utf-8", 500, "Error", emptyMap(), null)

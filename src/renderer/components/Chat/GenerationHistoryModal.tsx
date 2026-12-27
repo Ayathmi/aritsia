@@ -234,7 +234,8 @@ export const GenerationHistoryModal: React.FC<GenerationHistoryModalProps> = ({
                     {thumb && (
                       <div className="size-14 sm:size-20 rounded-xl bg-checkerboard overflow-hidden shrink-0">
                         <img
-                          src={window.aritsia.toFileUrl(thumb)}
+                          src={window.aritsia.toFileUrl(thumb, 'thumbnail')}
+                          decoding="async" loading="lazy"
                           alt="Output"
                           className="w-full h-full object-cover"
                         />

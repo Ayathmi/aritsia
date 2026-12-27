@@ -2,7 +2,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { Session, SubAgentSession, TimelineItem, Workspace } from '../src/shared/types'
 import { ContextDetails, ContextMeter } from '../src/renderer/components/Chat/ContextMeter'
-import { invocationUsage } from '../src/renderer/components/Chat/useContextUsage'
+import { invocationUsage, sessionUsage } from '../src/renderer/components/Chat/useContextUsage'
+import { analyzeConversationContext, analyzeNextContext } from '../src/core/context-tokens'
+import { createDefaultSettings } from '../src/core/pure-engine'
+import { contextTotal } from '../src/core/token-usage'
 
 const state = {
   settings: { locale: 'zh_CN', modelProfiles: { chat: { contextLength: 10000 } } },
@@ -54,38 +57,62 @@ describe('Context meter', () => {
     expect(invocationUsage([{ ...message, isStreaming: true }], 'chat', true)?.tokens).toBe(1000)
     const child = { id: 'child', items: [waiting], mode: 'continuable', status: 'running' } as SubAgentSession
     const html = renderToStaticMarkup(<ContextMeter workspace={workspace} session={session} subAgent={child} />)
-    expect(html).toContain('当前调用 …')
+    expect(html).toContain('会话 …')
     expect(html).not.toContain('10%')
   })
 
-  it('keeps the measured window in the toolbar after the request ends, even while editing a draft', () => {
-    const meter = (activeItemId?: string) => renderToStaticMarkup(
-      <ContextMeter workspace={workspace} session={session} subAgent={null} activeItemId={activeItemId} />
-    )
-    expect(meter(message.id)).toContain('当前调用 10%')
-    expect(meter()).toContain('最近调用 10%')
-    expect(meter()).not.toContain('下次请求')
-    expect(meter()).not.toContain('41,000')
+  it('never initializes the session meter from the latest call or lifetime spending', () => {
+    for (const activeItemId of [message.id, undefined]) {
+      const html = renderToStaticMarkup(
+        <ContextMeter workspace={workspace} session={session} subAgent={null} activeItemId={activeItemId} />
+      )
+      expect(html).toContain('会话 …')
+      expect(html).not.toMatch(/10%|最近调用|下次请求|41,000/)
+    }
   })
 
-  it('distinguishes the selected route and the checkpoint used by the last invocation', () => {
-    const render = (items: TimelineItem[], provider = 'primary', model = 'chat') => renderToStaticMarkup(
-      <ContextMeter workspace={workspace} subAgent={null}
-        session={{ ...session, selectedTextProviderId: provider, selectedTextModel: model, items }} />
-    )
-    const checkpoint: TimelineItem = {
-      id: 'cmp', role: 'system', mode: 'text', content: 'summary', createdAt: 3,
-      compactionSummary: { summary: 'summary', compactedCount: 8, beforeItemId: message.id, estimatedSavedTokens: 100 }
-    }
-    const measured = { ...message, usage: { ...message.usage!, contextModel: 'chat', contextProviderId: 'primary' } }
-    expect(render([measured])).toContain('最近调用 10%')
-    expect(render([measured], 'backup')).toContain('下次请求')
-    expect(render([measured], 'primary', 'other')).toContain('下次请求')
-    expect(render([checkpoint, measured])).toContain('下次请求')
-    const after = { ...measured, usage: { ...measured.usage, contextCheckpointId: checkpoint.id, contextTokens: 500 } }
-    expect(render([checkpoint, after])).toContain('最近调用 5%')
-    expect(render([after, { ...waiting, error: 'busy', isStreaming: false }])).toContain('下次请求')
-    expect(render([measured, { ...waiting, error: 'busy', isStreaming: false }])).toContain('最近调用 10%')
+  const checkpoint: TimelineItem = {
+    id: 'cmp', role: 'system', mode: 'text', content: 'summary', createdAt: 3,
+    compactionSummary: { summary: 'summary', compactedCount: 8, beforeItemId: 'followup', estimatedSavedTokens: 100 }
+  }
+  const tiny = { ...message, id: 'tiny', content: 'continue', usage: { contextTokens: 12,
+    inputTokens: 10, outputTokens: 2, totalTokens: 12, reasoningTokens: 0 } }
+  const followup = { ...tiny, role: 'user' as const, id: 'followup', usage: undefined }
+
+  it.each(['chat_completions', 'responses', 'gemini'] as const)(
+    'rebuilds the active %s conversation and drops earlier material only at a checkpoint', async apiType => {
+      const settings = createDefaultSettings('/test')
+      settings.textApi.apiType = apiType
+      const first = [{ ...followup, id: 'origin', content: 'Keep the palette. '.repeat(1500) }, message]
+      const history = [...first, followup, tiny]
+      const analyze = async (items: TimelineItem[]) =>
+        contextTotal(await analyzeConversationContext(items, 'chat', settings, {}))
+      const previous = await analyze(first)
+      const current = await analyze(history)
+      expect(current).toBeGreaterThan(previous)
+      expect(invocationUsage(history, 'chat', false)?.tokens).toBe(12)
+      const compacted = await analyze([...first, checkpoint, followup, tiny])
+      expect(compacted).toBeLessThan(previous)
+      expect(compacted).toBe(await analyze([checkpoint, followup, tiny]))
+      expect(current).toBe(await analyze(JSON.parse(JSON.stringify(history))))
+    })
+
+  it('keeps active context independent of one reduced outbound request', async () => {
+    const settings = createDefaultSettings('/test')
+    const items = [{ ...followup, id: 'older', content: '材料'.repeat(94000) }, message, followup]
+    const ledger = await analyzeConversationContext(items, 'chat', settings, {})
+    const next = await analyzeNextContext(items, 'chat', settings, {})
+    expect(ledger.conversation).toBeGreaterThan(next.conversation)
+  })
+
+  it('counts all replies once across checkpoints, hidden revisions and child agents', () => {
+    const sub = { id: 'sub', items: [{ ...tiny, id: 'child' }] } as SubAgentSession
+    const root = { ...session, items: [message, checkpoint, followup, tiny],
+      answerVersions: { followup: { selected: 1, others: [
+        { items: [message, { ...tiny, id: 'alternative' }], contextUsedTokens: 1 }
+      ] } }, subAgents: [sub] }
+    expect(sessionUsage(root, null)).toEqual({ inputTokens: 39030, outputTokens: 2006, totalTokens: 41036, estimated: true })
+    expect(sessionUsage(root, sub)).toEqual({ inputTokens: 10, outputTokens: 2, totalTokens: 12, estimated: false })
   })
 
   it('reports a smaller subsequent request and uses the actual model on failover', () => {

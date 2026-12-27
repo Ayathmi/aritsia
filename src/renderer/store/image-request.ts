@@ -1,8 +1,9 @@
 import type { ImageRequestSlice, GetAppState, SetAppState } from './app-state'
 import { requestRelay } from '@shared/model-vendors'
+import { changeAnswer, lastSentMessage } from '@shared/answer-versions'
 import type { Session, TimelineItem, ImageGenerationParams, AttachmentItem } from '@shared/types'
 import {
-  captureOriginalSourceAttachments, findPrimaryPsd, imageDefaults, selectedImageConfig, sessionForSend, summarizeTitle, withMessage
+  canChangeAnswer, captureOriginalSourceAttachments, findPrimaryPsd, imageDefaults, selectedImageConfig, sessionForSend, summarizeTitle, withMessage
 } from './request-context'
 
 export function createImageRequestSlice(set: SetAppState, get: GetAppState): ImageRequestSlice {
@@ -13,12 +14,22 @@ export function createImageRequestSlice(set: SetAppState, get: GetAppState): Ima
       const st = get()
       if (!st.settings) return
 
-      const session = sessionForSend(st, st.settings)
-      if (!session) return
-      if (get().activeImageTasks[session.id]) return
+      const current = sessionForSend(st, st.settings)
+      if (!current || st.activeImageTasks[current.id]) return
+      const itemId = 'msg_img_' + crypto.randomUUID()
+      let session = current
+      let original: TimelineItem | undefined
+      if (override?.editItemId) {
+        if (st.activeAgentBySession[current.id] || !canChangeAnswer(st, current)) return
+        original = lastSentMessage(current.items)
+        if (original?.id !== override.editItemId || original.role !== 'image_result' || !original.imageParams) return
+        const edited = changeAnswer(current, current, original.id, { edit: itemId })
+        if (!edited) return
+        session = edited
+      }
 
       const promptText = (override?.prompt ?? st.composerPrompt).trim()
-      const attachments = override?.attachments ?? st.composerAttachments
+      const attachments = original?.imageParams?.attachments ?? override?.attachments ?? st.composerAttachments
       if (!promptText) {
         st.showToast(
           st.settings.locale === 'zh_CN' ? '请输入图像生成提示词' : 'Please enter an image prompt'
@@ -42,7 +53,7 @@ export function createImageRequestSlice(set: SetAppState, get: GetAppState): Ima
       }
 
       // Find latest user text message ID as origin prompt for "Re-analyze (Step d)" retry
-      let originPromptItemId = override?.originPromptItemId
+      let originPromptItemId = original?.originPromptItemId ?? override?.originPromptItemId
       if (!originPromptItemId) {
         for (let i = session.items.length - 1; i >= 0; i--) {
           if (session.items[i].role === 'user' && session.items[i].mode === 'text') {
@@ -52,12 +63,16 @@ export function createImageRequestSlice(set: SetAppState, get: GetAppState): Ima
         }
       }
 
-      const sourcePsdPath = override?.sourcePsdPath || findPrimaryPsd(attachments, session.primaryPsdPath)
+      const sourcePsdPath = original?.sourcePsdPath || override?.sourcePsdPath || findPrimaryPsd(attachments, session.primaryPsdPath)
       const now = Date.now()
       const requestId = 'req_img_' + crypto.randomUUID()
-      const itemId = 'msg_img_' + crypto.randomUUID()
-
-      const genParams: ImageGenerationParams = {
+      const previous = original?.imageParams
+      const genParams: ImageGenerationParams = previous ? {
+        ...previous, model, prompt: promptText,
+        negativePrompt: (override?.negativePrompt ?? previous.negativePrompt)?.trim() || undefined,
+        seed: nanoBanana3 ? undefined : previous.seed,
+        geminiLayerMode: nanoBanana3 ? previous.geminiLayerMode : undefined
+      } : {
         model,
         prompt: promptText,
         negativePrompt: st.imageNegativePrompt.trim() || undefined,
@@ -69,6 +84,7 @@ export function createImageRequestSlice(set: SetAppState, get: GetAppState): Ima
       const imagePlaceholder: TimelineItem = {
         id: itemId,
         role: 'image_result',
+        imageOrigin: 'user',
         mode: 'image',
         createdAt: now,
         model,

@@ -4,14 +4,13 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
-  net,
   protocol,
   session as electronSession,
   shell,
   Tray
 } from 'electron'
 import path from 'path'
-import { pathToFileURL } from 'url'
+import { localAssetHandler } from './local-assets'
 import { isSafeExternalUrl } from '@shared/security'
 import { StorageManager } from './storage'
 import { UsageStore } from './usage-store'
@@ -275,21 +274,11 @@ if (!gotLock) {
       callback({ responseHeaders: details.responseHeaders })
     })
 
-    // aritsia-file://local?path=<encodedAbsolutePath>
-    protocol.handle('aritsia-file', (request) => {
-      const urlObj = new URL(request.url)
-      const filePath = urlObj.searchParams.get('path')
-      if (!filePath || filePath.includes('\0')) {
-        return new Response('Missing or invalid path', { status: 400 })
-      }
-      const fileUrl = pathToFileURL(path.resolve(filePath)).toString()
-      return net.fetch(fileUrl)
-    })
-
     const storage = new StorageManager()
     const usageStore = new UsageStore(() => storage.getUsageFilePath())
     const auditLog = new AuditLogManager(() => storage.getAuditLogPath())
     pythonRuntime = new PythonRuntimeManager()
+    protocol.handle('aritsia-file', localAssetHandler(storage, pythonRuntime))
     mcpManager = new McpClientManager()
     let refreshTrayMenu: (() => void) | null = null
     const subAgentManager = new SubAgentManager(

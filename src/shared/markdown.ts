@@ -229,6 +229,16 @@ function createMarkdownParser(copyLabel: string): Marked {
 const parserZh = createMarkdownParser('复制')
 const parserEn = createMarkdownParser('Copy')
 
+// Read code from the message before math substitution, highlighting and HTML
+// sanitization. Resolve on click so long answers don't store a second copy in the DOM.
+export function markdownCodeSource(markdown: string, index: number): string | undefined {
+  let source: string | undefined
+  parserEn.walkTokens(parserEn.lexer(markdown), token => {
+    if (token.type === 'code' && index-- === 0) source = token.text
+  })
+  return markdown.includes('\r\n') ? source?.replaceAll('\n', '\r\n') : source
+}
+
 export function renderFullMarkdownToHtml(
   rawText: string,
   options?: { streaming?: boolean; locale?: Locale }

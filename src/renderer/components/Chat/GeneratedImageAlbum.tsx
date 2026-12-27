@@ -111,7 +111,7 @@ const Thumbnail = memo(function Thumbnail({ path, label, index, zh, preview, war
       className="app-no-drag absolute top-0 size-[var(--tile)] overflow-hidden rounded-xl bg-checkerboard outline-offset-[-2px] transition-opacity hover:opacity-85"
       onClick={() => select(path)} {...events(path)}
       style={{ left: `calc(${index} * (var(--tile) + var(--gap)))` }}>
-      <img src={window.aritsia.toFileUrl(path)} alt={label}
+      <img src={window.aritsia.toFileUrl(path, 'thumbnail')} alt={label}
         decoding="async" loading="lazy" draggable={false} className="size-full select-none object-cover" />
       <span className="absolute inset-x-0 bottom-0 flex items-center gap-1 bg-gradient-to-t from-black/75 px-2 pb-1 pt-4 text-xs tabular-nums text-white">
         {index + 1}

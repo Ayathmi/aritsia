@@ -37,9 +37,9 @@ export const aritsiaApi: AritsiaBridge = {
   },
 
   // Safe local asset URL builder for <img> & Canvas
-  toFileUrl: (absPath: string): string => {
+  toFileUrl: (absPath, variant) => {
     if (!absPath) return ''
-    return `aritsia-file://local?path=${encodeURIComponent(absPath)}`
+    return `aritsia-file://local?path=${encodeURIComponent(absPath)}${variant === 'thumbnail' ? '&thumbnail=1' : ''}`
   },
 
   // Window Controls

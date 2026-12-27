@@ -29,13 +29,15 @@ interface DetailsProps {
   limit: number
   defaultLimit: boolean
   projecting: boolean
+  conversation?: boolean
 }
 
-export function ContextDetails({ locale, reading, limit, defaultLimit, projecting }: DetailsProps) {
+export function ContextDetails({ locale, reading, limit, defaultLimit, projecting, conversation }: DetailsProps) {
   const zh = locale === 'zh_CN'
   const { tokens, breakdown, estimated } = reading
   const format = (n: number) => n.toLocaleString(zh ? 'zh-CN' : 'en-US')
-  const source = projecting ? zh ? '预计输入' : 'Projected input'
+  const source = conversation ? zh ? '会话上下文估算' : 'Estimated conversation context'
+    : projecting ? zh ? '预计输入' : 'Projected input'
     : estimated ? zh ? '估算输入与输出' : 'Estimated input + output'
       : zh ? '服务商计量 · 输入与输出' : 'Reported input + output'
   return (
@@ -103,8 +105,8 @@ export function ContextMeter({ workspace, session, subAgent, activeItemId }: Con
   const { locale, modelProfiles, compactionThresholdPercent } = useAppStore(s => s.settings)!
   const anchor = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
-  const [showNext, setShowNext] = useState<boolean>()
-  const { current, latest: measured, projected, projecting, running } =
+  const [tab, setTab] = useState<'conversation' | 'latest' | 'next'>('conversation')
+  const { current, latest: measured, projected, running, spent } =
     useContextUsage(workspace, session, subAgent, activeItemId, open)
   const zh = locale === 'zh_CN'
   const limit = getModelContextLimit(current.model, modelProfiles)
@@ -115,8 +117,9 @@ export function ContextMeter({ workspace, session, subAgent, activeItemId }: Con
   const value = contextLabel(current, limit)
   const next = zh ? '下次请求' : 'Next request'
   const latest = running ? zh ? '当前调用' : 'Current call' : zh ? '最近调用' : 'Last call'
-  const reading = measured && projected ? ((showNext ?? projecting) ? projected : measured) : current
-  const preview = reading === projected
+  const reading = (tab === 'latest' ? measured : tab === 'next' ? projected : current) ?? current
+  const conversation = zh ? '会话' : 'Session'
+  const number = (n: number) => n.toLocaleString(zh ? 'zh-CN' : 'en-US')
   return (
     <>
       <button
@@ -124,10 +127,10 @@ export function ContextMeter({ workspace, session, subAgent, activeItemId }: Con
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`${label} · ${projecting ? next : latest} ${value}`}
-        title={`${label} · ${projecting ? next : latest} ${current.tokens?.toLocaleString() ?? value} / ${limit.toLocaleString()}`}
+        aria-label={`${label} · ${conversation} ${value}`}
+        title={`${label} · ${conversation} ${current.tokens == null ? value : '≈' + number(current.tokens)} / ${number(limit)}`}
         className="ag-toolbar-action tabular-nums"
-        onClick={() => { setShowNext(undefined); setOpen(!open) }}
+        onClick={() => { setTab('conversation'); setOpen(!open) }}
       >
         <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden>
           <circle cx="10" cy="10" r="8" className="text-ag-muted opacity-30" />
@@ -141,23 +144,35 @@ export function ContextMeter({ workspace, session, subAgent, activeItemId }: Con
         <AnchoredPopover anchorRef={anchor} label={zh ? '上下文分析' : 'Context analysis'}
           align="end" width={356} maxHeight={440} onClose={() => setOpen(false)}
           className="space-y-3 overflow-y-auto p-4">
-          {measured && projected ? (
-            <div className="md-segmented w-full" role="group" aria-label={label}>
-              <button type="button" className="flex-1" aria-pressed={!preview} onClick={() => setShowNext(false)}>
-                {latest}
-              </button>
-              <button type="button" className="flex-1" aria-pressed={preview} onClick={() => setShowNext(true)}>
-                {next}
-              </button>
-            </div>
-          ) : <div className="font-medium">{projecting ? next : latest}</div>}
+          <div className="md-segmented w-full" role="group" aria-label={label}>
+            <button type="button" className="flex-1" aria-pressed={reading === current} onClick={() => setTab('conversation')}>
+              {conversation}
+            </button>
+            {measured && <button type="button" className="flex-1" aria-pressed={reading === measured} onClick={() => setTab('latest')}>
+              {latest}
+            </button>}
+            {projected && <button type="button" className="flex-1" aria-pressed={reading === projected} onClick={() => setTab('next')}>
+              {next}
+            </button>}
+          </div>
           <ContextDetails
             locale={locale}
             reading={reading}
             limit={getModelContextLimit(reading.model, modelProfiles)}
             defaultLimit={!modelProfiles?.[reading.model]?.contextLength && !lookupKnownTextModelContextLength(reading.model)}
-            projecting={preview}
+            projecting={reading === projected}
+            conversation={reading === current}
           />
+          {spent && <div className="space-y-1 border-t border-ag-border pt-3 text-sm tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span>{zh ? '会话累计消耗' : 'Total session usage'}</span>
+              <span className="font-medium">{spent.estimated && '≈'}{number(spent.totalTokens)} tokens</span>
+            </div>
+            <div className="flex flex-wrap justify-between gap-1 text-xs text-ag-secondary">
+              <span>{zh ? '输入' : 'Input'} {number(spent.inputTokens)}</span>
+              <span>{zh ? '输出' : 'Output'} {number(spent.outputTokens)}</span>
+            </div>
+          </div>}
         </AnchoredPopover>
       )}
     </>

@@ -3,6 +3,12 @@ import { supportsGeminiLayers } from '../../core/pure-engine'
 import type { AppState } from './app-state'
 import { startChat, type ModelChoice } from './composer-drafts'
 
+export function canChangeAnswer(state: Pick<AppState, 'activeTextTasks' | 'activeImageTasks' | 'compactingSessions'>, session: Session) {
+  return !state.activeImageTasks[session.id] && !state.compactingSessions[session.id] &&
+    !Object.values(state.activeTextTasks).some(task => task.sessionId === session.id) &&
+    !session.subAgents?.some(agent => agent.status === 'running')
+}
+
 export function selectedImageConfig(settings: AppSettings, selection: ModelChoice, agent?: ModelChoice | null) {
   const imageModel = agent?.selectedImageModel || selection.selectedImageModel || settings.defaultImageModel
   const imageProviderId = agent?.selectedImageProviderId || selection.selectedImageProviderId || settings.defaultImageProviderId
