@@ -2,7 +2,8 @@ import { ipcMain } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import type { AttachmentItem, ImageInspectResult, OfficeDocInfo, PsdInspectResult } from '@shared/types'
-import { guessOfficeMimeType, isOfficeDocFile } from '@shared/models'
+import { guessOfficeMimeType, isMarkdownFile, isOfficeDocFile } from '@shared/models'
+import { checkMarkdownSize, makeMarkdownAttachment } from '../../core/markdown-file'
 import type { IpcServices } from './services'
 
 export function registerInspectionHandlers(
@@ -15,6 +16,14 @@ export function registerInspectionHandlers(
       const ext = path.extname(absPath).toLowerCase()
       const name = path.basename(absPath)
       const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+
+      if (isMarkdownFile(absPath)) {
+        const { locale } = storage.getSettings()
+        const stat = await fs.promises.stat(absPath)
+        if (!stat.isFile()) throw new Error(locale === 'zh_CN' ? '请选择 Markdown 文件' : 'Select a Markdown file.')
+        checkMarkdownSize(stat.size, locale)
+        return makeMarkdownAttachment(id, name, absPath, await fs.promises.readFile(absPath), locale)
+      }
 
       if (ext === '.psd' || ext === '.psb') {
         const psdInfo = await python.call<PsdInspectResult>('inspect_psd', {

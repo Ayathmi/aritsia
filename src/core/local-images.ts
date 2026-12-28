@@ -1,6 +1,6 @@
 import type { GeneratedImageItem, ImageGenerationParams } from '@shared/types'
 import type { DeliveryMode, ImageDelivery } from './image-delivery'
-import { isLocalOnlyAttachment } from './pure-engine'
+import { isImageAttachment } from './pure-engine'
 
 export interface LocalImageRequest {
   params: ImageGenerationParams
@@ -57,7 +57,7 @@ export async function generateSdWebUi(req: LocalImageRequest, baseUrl: string, i
   if (params.model && params.model !== 'sd-webui-active-model') {
     body.override_settings = { sd_model_checkpoint: params.model }
   }
-  const ref = params.attachments.find((attachment) => !isLocalOnlyAttachment(attachment))
+  const ref = params.attachments.find(isImageAttachment)
   if (ref) {
     const selection = ref.selection
     const masked = selection?.submissionMode === 'inpaint_mask'

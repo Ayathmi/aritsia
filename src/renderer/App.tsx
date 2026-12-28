@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { AttachmentItem } from '@shared/types'
-import { isSupportedArtFile } from '@shared/models'
+import { t } from '@shared/i18n'
+import { inspectAttachments } from './components/Chat/attachment-import'
 import { onNativeEvent } from '@core/native-protocol'
 import { useAppStore } from './store/useAppStore'
 import { TitleBar } from './components/TitleBar'
@@ -114,23 +114,19 @@ export const App: React.FC = () => {
     })
     const offShared = window.aritsia.window.onSharedFiles
       ? window.aritsia.window.onSharedFiles(async (paths) => {
-          const valid = (paths || []).filter((p) => p && isSupportedArtFile(p))
-          if (valid.length === 0) return
+          if (!paths.length) return
           try {
-            const inspected: AttachmentItem[] = []
-            for (const p of valid) {
-              inspected.push(await window.aritsia.art.inspectFile(p))
-            }
+            const loc = useAppStore.getState().settings?.locale ?? 'zh_CN'
+            const inspected = await inspectAttachments(paths, loc)
             if (inspected.length > 0) {
               addAttachments(inspected)
               setMainView('workspace')
-              const loc = useAppStore.getState().settings?.locale ?? 'zh_CN'
               showToast(
                 loc === 'zh_CN'
                   ? `已从系统分享导入 ${inspected.length} 个文件`
                   : `Imported ${inspected.length} shared file(s)`
               )
-            }
+            } else showToast(t(loc, 'unsupportedAttachment'))
           } catch (err) {
             showToast(err instanceof Error ? err.message : String(err))
           }

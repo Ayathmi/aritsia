@@ -10,7 +10,8 @@ const sensitive = /^(?:authorization|proxyauthorization|cookie|setcookie|passwor
 const cut = (text: string, limit: number) => text.length > limit ? text.slice(0, limit) + '… [truncated]' : text
 
 export function auditText(input: string, redactPaths = true): string {
-  return redactSensitiveText(input, { redactPaths })
+  const text = input.replace(/<untrusted_external_data source="markdown_document"[^>]*>[\s\S]*?(?:<\/untrusted_external_data>|$)/g, '[Markdown attachment omitted]')
+  return redactSensitiveText(text, { redactPaths })
     .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')
     .replace(/([?&][\w.-]+=)[^&\s"']+/g, '$1[REDACTED]')
     .replace(/(\b(?:bearer|basic)\s+)[^\s,"']+/gi, '$1[REDACTED]')

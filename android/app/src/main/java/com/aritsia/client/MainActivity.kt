@@ -60,10 +60,6 @@ class MainActivity : AppCompatActivity() {
         // Same screen short-side breakpoint as renderer/utils/android-layout.ts.
         private const val TABLET_MIN_DP = 540
         private val DIRECT_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
-        private val SUPPORTED_EXTS = setOf(
-            "png", "jpg", "jpeg", "webp", "gif", "bmp", "psd",
-            "doc", "docx", "xls", "xlsx", "ppt", "pptx"
-        )
     }
 
     private lateinit var webView: WebView
@@ -459,6 +455,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun guessMimeType(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase()
+        if (ext in markdownExtensions) return "text/markdown"
         return when (ext) {
             "png" -> "image/png"
             "jpg", "jpeg" -> "image/jpeg"
@@ -584,10 +581,12 @@ class MainActivity : AppCompatActivity() {
             var copied = 0
             treeDoc?.listFiles()?.forEach { child ->
                 if (copied >= 100) return@forEach
+                if (!child.isFile) return@forEach
                 val childName = child.name ?: return@forEach
                 val ext = childName.substringAfterLast('.', "").lowercase()
-                if (child.isFile && ext in SUPPORTED_EXTS) {
-                    val dest = File(localWsDir, sanitizeFileName(childName))
+                val markdown = markdownFileName(childName, if (ext in supportedArtExtensions) null else child.type)
+                if (ext in supportedArtExtensions || markdown != null) {
+                    val dest = File(localWsDir, markdown ?: sanitizeFileName(childName))
                     try {
                         contentResolver.openInputStream(child.uri)?.use { input ->
                             FileOutputStream(dest).use { output -> input.copyTo(output) }
@@ -773,10 +772,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun copyContentUriToImport(uri: Uri, fallbackName: String? = null): String? {
         return try {
-            val rawName = fallbackName ?: queryDisplayName(uri) ?: "imported_${System.currentTimeMillis()}.png"
-            val cleanName = sanitizeFileName(rawName)
+            val rawName = fallbackName ?: queryDisplayName(uri)
+            val ext = rawName.orEmpty().substringAfterLast('.', "").lowercase()
+            val markdown = markdownFileName(rawName, if (ext in supportedArtExtensions) null else contentResolver.getType(uri))
             val importsDir = File(filesDir, "aritsia/imports").apply { mkdirs() }
-            val dest = File(importsDir, "${System.currentTimeMillis()}_$cleanName")
+            val dest = if (markdown != null) {
+                require(uri.scheme == "content") { "Select a document from a content provider" }
+                // Isolate repeated imports without adding a timestamp to the name sent to the model.
+                val directory = java.nio.file.Files.createTempDirectory(importsDir.toPath(), "markdown_")
+                File(directory.toFile(), markdown)
+            } else {
+                val cleanName = sanitizeFileName(rawName ?: "imported_${System.currentTimeMillis()}.png")
+                File(importsDir, "${System.currentTimeMillis()}_$cleanName")
+            }
             contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(dest).use { output -> input.copyTo(output) }
             } ?: return null

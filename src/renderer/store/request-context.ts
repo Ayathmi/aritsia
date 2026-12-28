@@ -47,13 +47,19 @@ export function summarizeTitle(prompt: string, attachments: AttachmentItem[], _k
   return 'Session'
 }
 
+export function isImageReference(attachment: AttachmentItem): boolean {
+  return attachment.kind !== 'markdown' && attachment.kind !== 'office'
+}
+
 export function captureOriginalSourceAttachments(
   existing: AttachmentItem[] | undefined,
   incoming: AttachmentItem[]
 ): AttachmentItem[] | undefined {
-  if (existing && existing.length > 0) return existing
-  if (incoming.length === 0) return existing
-  return incoming.map((att) => ({
+  const originals = existing?.filter(isImageReference)
+  if (originals?.length) return originals
+  const images = incoming.filter(isImageReference)
+  if (!images.length) return originals
+  return images.map((att) => ({
     ...att,
     selection: undefined,
     selectionMaskDataUrl: undefined,

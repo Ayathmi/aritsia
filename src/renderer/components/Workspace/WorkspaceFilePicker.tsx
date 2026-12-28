@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Search, X, FileImage, Layers, RefreshCw, FileText, FileSpreadsheet, Presentation } from 'lucide-react'
 import type { WorkspaceFileEntry } from '@shared/types'
+import { isMarkdownFile } from '@shared/models'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 
@@ -116,6 +117,8 @@ export const WorkspaceFilePicker: React.FC<WorkspaceFilePickerProps> = ({
                   />
                   {isPsd ? (
                     <Layers className="w-4 h-4 text-ag-accent shrink-0" />
+                  ) : isMarkdownFile(f.name) ? (
+                    <FileText className="w-4 h-4 text-ag-accent shrink-0" />
                   ) : isWord ? (
                     <FileText className="w-4 h-4 text-sky-400 shrink-0" />
                   ) : isExcel ? (

@@ -23,6 +23,7 @@ import { getActiveContextSlice } from '../../../core/pure-engine'
 import { ContextMeter } from './ContextMeter'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
+import { isImageReference } from '../../store/request-context'
 import { useAndroidPhoneLayout } from '../../utils/android-layout'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { MessageItem } from './MessageItem'
@@ -220,7 +221,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
         return
       }
     }
-    const orig = session.originalSourceAttachments?.[0]
+    const orig = session.originalSourceAttachments?.find(isImageReference)
     if (orig) {
       setMaskTargetAttachment({
         ...orig,
@@ -229,7 +230,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({ workspace, s
       return
     }
     for (let i = session.items.length - 1; i >= 0; i--) {
-      const att = session.items[i].attachments?.[0]
+      const att = session.items[i].attachments?.find(isImageReference)
       if (att) {
         setMaskTargetAttachment({ ...att, id: `att_mask_${Date.now()}` })
         return

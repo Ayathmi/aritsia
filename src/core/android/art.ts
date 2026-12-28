@@ -2,7 +2,8 @@ import type { AritsiaBridge } from '@shared/bridge-types'
 import type {
   AttachmentItem, GifDisassembleResult, ImageInspectResult, OfficeDocInfo, OfficeRenderResult, PsdInspectResult
 } from '@shared/types'
-import { guessOfficeMimeType, isOfficeDocFile } from '@shared/models'
+import { guessOfficeMimeType, isMarkdownFile, isOfficeDocFile } from '@shared/models'
+import { checkMarkdownSize, makeMarkdownAttachment } from '../markdown-file'
 import { renderPdfOfficeScreenshotsAndroid } from '../android-pdf-screenshots'
 import { invokeNative } from '../native-protocol'
 import { officeMaxPages } from '../office-tools'
@@ -12,12 +13,23 @@ import { callPython, type GetEnv } from './environment'
 export function createArt(getEnv: GetEnv, loadSettings: AritsiaBridge['settings']['get']): AritsiaBridge['art'] {
   return {
     inspectFile: async (filePath: string): Promise<AttachmentItem> => {
-      const env = await getEnv()
       const settings = await loadSettings()
       const ext = extname(filePath).toLowerCase()
       const name = basename(filePath)
       const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
 
+      if (isMarkdownFile(filePath)) {
+        const source = { path: filePath }
+        checkMarkdownSize(await invokeNative<number>('fs.fileSize', source), settings.locale)
+        // readText would replace malformed bytes before the shared decoder can
+        // validate them and cannot distinguish UTF-16 documents.
+        const binary = atob(await invokeNative<string>('fs.readBase64', source))
+        const bytes = new Uint8Array(binary.length)
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+        return makeMarkdownAttachment(id, name, filePath, bytes, settings.locale)
+      }
+
+      const env = await getEnv()
       if (ext === '.psd' || ext === '.psb') {
         const psdInfo = await callPython<PsdInspectResult>('inspect_psd', {
           psd_path: filePath,

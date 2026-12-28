@@ -795,7 +795,7 @@ export interface OfficeRenderResult {
 
 export interface AttachmentItem {
   id: string
-  kind: 'image' | 'psd' | 'psd_layer' | 'gif_frame' | 'selection' | 'office'
+  kind: 'image' | 'psd' | 'psd_layer' | 'gif_frame' | 'selection' | 'office' | 'markdown'
   name: string
   path: string
   sourcePath: string
@@ -817,6 +817,8 @@ export interface AttachmentItem {
   originPsdPath?: string
   /** Parsed Office document metadata & read-only scene data for doc/docx/xls/xlsx/ppt/pptx */
   officeInfo?: OfficeDocInfo
+  /** Markdown source captured at attachment time. Replies and edits reuse this snapshot. */
+  markdownText?: string
   selection?: SelectionExtractInfo
   selectionMaskDataUrl?: string
   selectionDraftOptions?: {

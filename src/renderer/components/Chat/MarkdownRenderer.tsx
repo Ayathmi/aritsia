@@ -18,7 +18,7 @@ const DOMPURIFY_CONFIG = {
 interface MarkdownRendererProps {
   text: string
   streaming?: boolean
-  variant?: 'reply' | 'reasoning'
+  variant?: 'reply' | 'reasoning' | 'attachment'
   locale?: Locale
   onContextMenu?: (e: React.MouseEvent) => void
 }
@@ -46,8 +46,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   const showToast = useAppStore((s) => s.showToast)
   const zh = locale === 'zh_CN'
   const html = useMemo(
-    () => DOMPurify.sanitize(renderFullMarkdownToHtml(text, { streaming, locale }), DOMPURIFY_CONFIG),
-    [text, streaming, locale]
+    () => DOMPurify.sanitize(renderFullMarkdownToHtml(text, { streaming, locale, localPreview: variant === 'attachment' }), DOMPURIFY_CONFIG),
+    [text, streaming, locale, variant]
   )
 
   useLayoutEffect(() => {

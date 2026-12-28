@@ -4,6 +4,7 @@ import type { AttachmentItem, GeneratedImageItem, GeminiLayerMode, RetryProgress
 import { useAppStore } from '../../store/useAppStore'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { t } from '@shared/i18n'
+import { isMarkdownFile } from '@shared/models'
 import { ChatDialog } from './ChatDialog'
 import { RetryStatus } from './RetryStatus'
 import { retryProgress } from '../../store/retry-progress'
@@ -120,7 +121,9 @@ export const BatchArtModal: React.FC<BatchArtModalProps> = ({
     const paths = await window.aritsia.dialog.pickArtFiles()
     if (!paths || paths.length === 0) return
     const next: BatchItemState[] = []
+    if (paths.some(isMarkdownFile)) showToast(t(locale, 'markdownTextOnly'))
     for (const p of paths) {
+      if (isMarkdownFile(p)) continue
       try {
         const att = await window.aritsia.art.inspectFile(p)
         if (att.kind === 'image' || att.kind === 'psd_layer' || att.kind === 'gif_frame') {

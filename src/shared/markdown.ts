@@ -161,7 +161,7 @@ function preprocessMathToPlaceholders(source: string): {
   return { processed: text, placeholders }
 }
 
-function createMarkdownParser(copyLabel: string): Marked {
+function createMarkdownParser(copyLabel: string, localPreview = false): Marked {
   const parser = new Marked({
     gfm: true,
     breaks: true
@@ -202,6 +202,7 @@ function createMarkdownParser(copyLabel: string): Marked {
         return `<div class="ag-table-wrap"><table>${headerHtml}<tbody>${bodyRows}</tbody></table></div>`
       },
       link({ href, title, tokens }) {
+        if (localPreview) return this.parser.parseInline(tokens)
         const safeUrl = sanitizeUrlProtocol(href || '', ['https:', 'http:', 'mailto:'])
         const safeHref = safeUrl ? escapeMarkdownHtml(safeUrl) : '#'
         const titleAttr = title ? ` title="${escapeMarkdownHtml(title)}"` : ''
@@ -209,6 +210,7 @@ function createMarkdownParser(copyLabel: string): Marked {
         return `<a href="${safeHref}"${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`
       },
       image({ href, title, text }) {
+        if (localPreview) return `<span class="text-ag-secondary">[${escapeMarkdownHtml(text || 'Image')}]</span>`
         const safeUrl = sanitizeUrlProtocol(href || '', ['https:', 'http:'])
         if (!safeUrl) {
           return `<span class="text-xs opacity-60">[blocked image: ${escapeMarkdownHtml(text || '')}]</span>`
@@ -228,6 +230,9 @@ function createMarkdownParser(copyLabel: string): Marked {
 
 const parserZh = createMarkdownParser('复制')
 const parserEn = createMarkdownParser('Copy')
+// Prevent attachment previews from contacting linked servers, even during HTML sanitization.
+const previewZh = createMarkdownParser('复制', true)
+const previewEn = createMarkdownParser('Copy', true)
 
 // Read code from the message before math substitution, highlighting and HTML
 // sanitization. Resolve on click so long answers don't store a second copy in the DOM.
@@ -241,14 +246,16 @@ export function markdownCodeSource(markdown: string, index: number): string | un
 
 export function renderFullMarkdownToHtml(
   rawText: string,
-  options?: { streaming?: boolean; locale?: Locale }
+  options?: { streaming?: boolean; locale?: Locale; localPreview?: boolean }
 ): string {
   if (!rawText) return ''
   const streaming = Boolean(options?.streaming)
   const locale = options?.locale ?? 'zh_CN'
   const prepared = streaming ? balanceStreamingFences(rawText) : rawText
   const { processed, placeholders } = preprocessMathToPlaceholders(prepared)
-  const parser = locale === 'zh_CN' ? parserZh : parserEn
+  const parser = options?.localPreview
+    ? locale === 'zh_CN' ? previewZh : previewEn
+    : locale === 'zh_CN' ? parserZh : parserEn
   let html = parser.parse(processed) as string
   if (placeholders.size > 0) {
     html = html.replace(/@@ARITSIA_MATH_\d+@@/g, (key) => placeholders.get(key) ?? key)

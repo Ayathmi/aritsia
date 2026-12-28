@@ -5,6 +5,7 @@ import type { NetworkRecorder } from '@shared/request-audit'
 import type { AskQuestionState, TextStreamEvent } from '@shared/types'
 import { resolveGeneratedImage, resolveWorkspaceImage, type GeneratedImageContext } from './generated-image-tools'
 import { reviewOfficeSources } from './office-tools'
+import { isImageAttachment } from './pure-engine'
 import { reviewAction, type ReviewTarget, type ReviewContext, type ReviewTransport, type ReviewUsage } from './assisted-review'
 import { taskFor, taskGrant, hasLateDecision } from './task-run'
 import type { ToolAudit } from './tool-audit'
@@ -40,9 +41,9 @@ async function sourceVersions(target: ReviewTarget, files: GeneratedImageContext
       for (const id of args.reference_image_ids) paths.add(resolveGeneratedImage(id, files).path)
     }
     if (args.use_source_images ?? args.use_latest_attachments ?? !paths.size) {
-      const user = [...files.history].reverse().find(item => item.role === 'user' && item.attachments?.some(a => a.kind !== 'office' && a.kind !== 'psd'))
+      const user = [...files.history].reverse().find(item => item.role === 'user' && item.attachments?.some(isImageAttachment))
       for (const att of user?.attachments || []) {
-        if (att.kind !== 'office' && att.kind !== 'psd') paths.add(att.selection?.extractedPath || att.path)
+        if (isImageAttachment(att)) paths.add(att.selection?.extractedPath || att.path)
       }
     }
   }

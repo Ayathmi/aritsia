@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Film, Play, Pause, Download, Loader2, Check, Activity, Replace } from 'lucide-react'
 import type { AttachmentItem, GifDisassembleResult } from '@shared/types'
 import { t } from '@shared/i18n'
+import { isMarkdownFile } from '@shared/models'
 import { useAppStore } from '../../store/useAppStore'
 import { MenuSelect } from '../ui/MenuSelect'
 import { NumberInput } from '../ui/NumberInput'
@@ -117,6 +118,10 @@ export const GifFrameModal: React.FC<GifFrameModalProps> = ({
   const handleReplaceFrame = async (frameIndex: number) => {
     const picked = await window.aritsia.dialog.pickArtFiles()
     if (picked && picked[0]) {
+      if (isMarkdownFile(picked[0])) {
+        showToast(t(locale, 'markdownTextOnly'))
+        return
+      }
       setReplaceMap((prev) => ({ ...prev, [frameIndex]: picked[0] }))
       showToast(
         locale === 'zh_CN'

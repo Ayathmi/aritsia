@@ -1,5 +1,5 @@
 import type { ImageInspectResult, PsdInspectResult, Workspace } from '@shared/types'
-import { guessOfficeMimeType, isOfficeDocFile } from '@shared/models'
+import { guessOfficeMimeType, isMarkdownFile, isOfficeDocFile } from '@shared/models'
 import { isOfficeWriteTool } from '@shared/agent-tools'
 import { renderPdfOfficeScreenshotsAndroid } from '../android-pdf-screenshots'
 import { executeGeneratedImageTool, type GeneratedImageContext } from '../generated-image-tools'
@@ -66,6 +66,9 @@ export async function inspectWorkspace(
       thumb_dir: env.cacheDir
     }, ctx.signal)
     return { ok: true, summary: `PSD ${psd.width}×${psd.height} (${psd.layerCount} layers)`, payload: { ok: true, format: 'PSD', ...psd } }
+  }
+  if (isMarkdownFile(candidate)) {
+    throw new Error('Ask the user to attach the Markdown file to a text message.')
   }
   if (isOfficeDocFile(candidate)) {
     throw new Error('Use inspect_office_doc for Office and PDF documents when Office tools are enabled.')

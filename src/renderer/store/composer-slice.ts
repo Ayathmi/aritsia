@@ -1,6 +1,7 @@
 import type { ComposerSlice, GetAppState, SetAppState } from './app-state'
 import { t } from '@shared/i18n'
 import { emptyComposer } from './composer-drafts'
+import { captureOriginalSourceAttachments, isImageReference } from './request-context'
 
 export function createComposerSlice(set: SetAppState, get: GetAppState): ComposerSlice {
   return {
@@ -26,17 +27,12 @@ export function createComposerSlice(set: SetAppState, get: GetAppState): Compose
       const st = get()
       const sess = st.sessions.find((s) => s.id === sessionId)
       if (!sess) return
-      let originals = sess.originalSourceAttachments || []
+      let originals = sess.originalSourceAttachments?.filter(isImageReference) ?? []
       if (originals.length === 0) {
         for (const it of sess.items) {
           if (it.role === 'user' && it.attachments && it.attachments.length > 0) {
-            originals = it.attachments.map((att) => ({
-              ...att,
-              selection: undefined,
-              selectionMaskDataUrl: undefined,
-              selectionDraftOptions: undefined
-            }))
-            break
+            originals = captureOriginalSourceAttachments(undefined, it.attachments) ?? []
+            if (originals.length) break
           }
         }
       }

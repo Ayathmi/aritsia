@@ -29,7 +29,7 @@ import type {
 } from '@shared/types'
 import { getAllowedToolNames, isOfficeAgentTool, isOfficeWriteTool, parseToolArguments } from '@shared/agent-tools'
 import { attenuateSubAgentMode, evaluateToolAuthorization } from '@shared/capability-policy'
-import { isOfficeDocFile } from '@shared/models'
+import { isMarkdownFile, isOfficeDocFile } from '@shared/models'
 import { redactSensitiveText, wrapUntrustedContent } from '@shared/security'
 import { executeOfficeAgentTool, isOfficeContentReadTool } from '../core/office-tools'
 import { describeGeneratedImage, executeGeneratedImageTool, resolveImageEditReferences, type GeneratedImageContext } from '../core/generated-image-tools'
@@ -43,7 +43,8 @@ import { ToolAudit, rejectedToolAudit } from '../core/tool-audit'
 import type { SubAgentManager } from './subagent-manager'
 import { taskFor, imageRequestId, shareTask, hasLateDecision, awaitQuestion } from '../core/task-run'
 import { activeContextTokens } from '../core/token-usage'
-import { agentLayerMode, canAgentCommunicate } from '../core/pure-engine'
+import { agentLayerMode, canAgentCommunicate, isImageAttachment } from '../core/pure-engine'
+import { hasMarkdownInput } from '../core/markdown-input'
 import {
   adobePlaceImage,
   adobeScreenshot,
@@ -236,7 +237,7 @@ function collectLatestReferenceAttachments(history: TimelineItem[]): AttachmentI
   for (let i = history.length - 1; i >= 0; i--) {
     const it = history[i]
     if (it.role === 'user' && it.attachments && it.attachments.length > 0) {
-      const sendable = it.attachments.filter((att) => att.kind !== 'psd' && att.kind !== 'office')
+      const sendable = it.attachments.filter(isImageAttachment)
       if (sendable.length > 0) return sendable
     }
   }
@@ -375,6 +376,7 @@ async function dispatchAgentTool(
   const wsForPolicy = ctx.storage.getWorkspace(ctx.workspaceId)
 
   // S04 / S05 / S07: Deterministic authorization & circuit-breaker check independent of LLM
+  const externalInput = ctx.taintedByUntrustedData || hasMarkdownInput(ctx.history)
   const authDecision = evaluateToolAuthorization({
     toolName,
     controlMode: ctx.controlMode,
@@ -383,7 +385,7 @@ async function dispatchAgentTool(
     mcpServer: mcpMeta?.server,
     mcpRawToolName: mcpMeta?.rawName,
     workspaceAllowedMcpTools: wsForPolicy?.allowedMcpTools,
-    taintedByUntrustedData: ctx.taintedByUntrustedData || (
+    taintedByUntrustedData: externalInput || (
       isOfficeWriteTool(toolName) &&
       (ctx.officeAttachmentHistory || ctx.history)
         .some((item) => item.attachments?.some((attachment) => attachment.kind === 'office'))
@@ -435,7 +437,7 @@ async function dispatchAgentTool(
       ctx, callId: toolCallId, audit, rawCommand, emit: ctx.emitText, network: ctx.auditLog,
       reason: authDecision.reason, files: imageContext, usage: (entry) => ctx.usageStore.record(entry),
       target: {
-        name: toolName, args, script: finalScript, externalInput: ctx.taintedByUntrustedData,
+        name: toolName, args, script: finalScript, externalInput,
         server: mcpMeta && { name: mcpMeta.server.name, tool: mcpMeta.rawName, trust: mcpMeta.server.trustLevel } || undefined
       },
       resourceState: async () => {
@@ -576,6 +578,8 @@ async function dispatchAgentTool(
             }))
           }
         }
+      } else if (isMarkdownFile(candidatePath)) {
+        throw new Error('Ask the user to attach the Markdown file to a text message.')
       } else if (isOfficeDocFile(candidatePath)) {
         throw new Error('Use inspect_office_doc for Office and PDF documents when Office tools are enabled.')
       } else {

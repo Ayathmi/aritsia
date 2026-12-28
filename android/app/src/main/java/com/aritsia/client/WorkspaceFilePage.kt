@@ -3,10 +3,23 @@ package com.aritsia.client
 import java.io.File
 import java.nio.file.Files
 
-private val supportedArtExtensions = setOf(
+internal val markdownExtensions = setOf("md", "markdown", "mdown", "mkd")
+internal val supportedArtExtensions = markdownExtensions + setOf(
     "png", "jpg", "jpeg", "webp", "gif", "bmp", "psd", "psb",
     "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf"
 )
+
+// Document providers can label Markdown as plain text, or omit the extension
+// and supply a Markdown MIME type. Preserve Unicode and spaces in the basename.
+internal fun markdownFileName(name: String?, mime: String?): String? {
+    val base = name.orEmpty().substringAfterLast('/').substringAfterLast('\\').replace('\u0000', '_')
+    if (base.substringAfterLast('.', "").lowercase() in markdownExtensions) return base
+    return when (mime?.substringBefore(';')?.trim()?.lowercase()) {
+        "text/markdown", "text/x-markdown", "application/markdown", "application/x-markdown" ->
+            base.ifBlank { "document" } + ".md"
+        else -> null
+    }
+}
 
 internal data class WorkspaceFilePage(val totalMatched: Long, val files: List<Pair<File, File>>)
 

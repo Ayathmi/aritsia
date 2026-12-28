@@ -3,7 +3,7 @@ import { finalImageCount, toolImages } from '../image-delivery'
 import { incompleteImageResult } from '../generated-image-tools'
 import type { AttachmentItem } from '@shared/types'
 import { describeGeneratedImage, resolveImageEditReferences, type GeneratedImageContext } from '../generated-image-tools'
-import { agentLayerMode, isLocalOnlyAttachment } from '../pure-engine'
+import { agentLayerMode, isImageAttachment } from '../pure-engine'
 import { readImageDimensions } from './environment'
 import type { ModelRequests } from './model-requests'
 import type { Tasks } from './tasks'
@@ -29,7 +29,7 @@ export function createImageTool(
       for (let i = ctx.history.length - 1; i >= 0; i--) {
         const it = ctx.history[i]
         if (it.role === 'user' && it.attachments && it.attachments.length > 0) {
-          const sendable = it.attachments.filter((a) => !isLocalOnlyAttachment(a))
+          const sendable = it.attachments.filter(isImageAttachment)
           if (sendable.length > 0) {
             refAtts = sendable
             break

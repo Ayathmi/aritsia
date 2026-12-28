@@ -1,5 +1,6 @@
 import type { ContextBreakdown, TokenUsageInfo } from '@shared/types'
 import type { Counter } from './tokenizer'
+import { markdownSource } from './markdown-input'
 
 type Data = Record<string, unknown>
 
@@ -75,7 +76,10 @@ export function measureRequest(body: Data, model: string, count: Counter): Conte
       return
     }
     const part = value as Data
-    if (part.image_url || part.inlineData || part.fileData || part.type === 'image_generation_call') {
+    const document = markdownSource(part)
+    if (document) {
+      usage.conversation += count(document.text)
+    } else if (part.image_url || part.inlineData || part.fileData || part.type === 'image_generation_call') {
       const dimensions = sizes.get(part)
       usage.other += estimateImageTokens(model, dimensions?.width, dimensions?.height,
         String(part.detail ?? (part.image_url as Data)?.detail ?? 'auto'))

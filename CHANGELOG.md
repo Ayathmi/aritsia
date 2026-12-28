@@ -2,6 +2,11 @@
 
 All notable changes to **Aritsia** are documented in this file.
 
+## v1.0.30
+
+- Attach and preview Markdown files in text conversations on desktop and Android. Each attachment keeps the selected text, including tables and fenced code, even if the source file changes.
+- Send Markdown as a file with OpenAI Responses, an inline text document with Gemini, or a named text part with Chat Completions. Compatible gateways that explicitly reject document parts receive the text instead.
+
 ## v1.0.29
 
 - Parse streaming image responses incrementally and save images asynchronously to keep the desktop window responsive during generation.

@@ -68,6 +68,7 @@ function messageParts(content: unknown): Data[] {
   if (typeof content === 'string') return [{ text: content }]
   return (content as Data[]).map((part) => {
     if (part.type === 'text') return { text: part.text }
+    if (part.inlineData) return part
     const url = (part.image_url as { url: string }).url
     const comma = url.indexOf(',')
     return rememberImageSize({ inlineData: { mimeType: url.slice(5, url.indexOf(';')), data: url.slice(comma + 1) } }, part)

@@ -449,6 +449,13 @@ export const SUPPORTED_IMAGE_EXTENSIONS = [
   '.gif'
 ] as const
 
+export const SUPPORTED_MARKDOWN_EXTENSIONS = ['.md', '.markdown', '.mdown', '.mkd'] as const
+
+export function isMarkdownFile(filePath: string): boolean {
+  const name = filePath.toLowerCase()
+  return SUPPORTED_MARKDOWN_EXTENSIONS.some(ext => name.endsWith(ext))
+}
+
 export const SUPPORTED_OFFICE_EXTENSIONS = [
   '.doc',
   '.docx',
@@ -486,6 +493,7 @@ export function isSupportedArtFile(filePath: string): boolean {
   const lower = (filePath || '').toLowerCase()
   return (
     SUPPORTED_IMAGE_EXTENSIONS.some((ext) => lower.endsWith(ext)) ||
-    SUPPORTED_OFFICE_EXTENSIONS.some((ext) => lower.endsWith(ext))
+    SUPPORTED_OFFICE_EXTENSIONS.some((ext) => lower.endsWith(ext)) ||
+    isMarkdownFile(lower)
   )
 }

@@ -5,7 +5,7 @@ import { contextTotal, estimateImageTokens, measureRequest } from './token-usage
 import { buildGeneratedImageContext } from './generated-image-tools'
 import { assistantMemory } from './conversation-memory'
 import {
-  buildOfficeAttachmentContextText, getActiveContextSlice, isLocalOnlyAttachment, resolveEffectiveTextConfig, shouldAutoCompact
+  buildOfficeAttachmentContextText, getActiveContextSlice, isImageAttachment, resolveEffectiveTextConfig, shouldAutoCompact
 } from './pure-engine'
 import { loadTokenCounter, type Counter } from './tokenizer'
 
@@ -20,7 +20,8 @@ export function estimateTimelineTokens(items: TimelineItem[], count: Counter, mo
     } else if (item.role === 'user' && item.mode === 'text') {
       total += 4 + count(omitEmbeddedMedia(item.content.trim())) + count(buildOfficeAttachmentContextText(item.attachments))
       for (const a of item.attachments ?? []) {
-        if (!isLocalOnlyAttachment(a)) total += estimateImageTokens(model, a.width, a.height)
+        if (a.kind === 'markdown' && a.markdownText) total += count(a.markdownText)
+        if (isImageAttachment(a)) total += estimateImageTokens(model, a.width, a.height)
       }
     } else if (item.role === 'assistant') {
       const text = assistantMemory(item, false)

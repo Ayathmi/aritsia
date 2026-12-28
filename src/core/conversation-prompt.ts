@@ -5,7 +5,8 @@ import { UNTRUSTED_CONTENT_SYSTEM_RULE } from '@shared/security'
 import type { AppSettings, ControlMode, IterationGoal, McpToolInfo, TextApiType, TimelineItem, Workspace } from '@shared/types'
 import { buildGeneratedImageContext } from './generated-image-tools'
 import { assistantMemory } from './conversation-memory'
-import { buildOfficeAttachmentContextText, getActiveContextSlice, isLocalOnlyAttachment } from './pure-engine'
+import { markdownParts } from './markdown-input'
+import { buildOfficeAttachmentContextText, getActiveContextSlice, isImageAttachment } from './pure-engine'
 import { geminiEndpoint, prepareGeminiTurn } from './gemini'
 import { omitEmbeddedMedia } from './request-budget'
 import { rememberImageSize } from './token-usage'
@@ -39,13 +40,13 @@ export async function prepareConversation(
   ].join('\n\n')
   const responses = protocol === 'responses'
   const messages: Data[] = []
-  const append = (role: 'system' | 'user' | 'assistant', text: string, images: Data[] = []) => {
-    if (!text && !images.length) return
+  const append = (role: 'system' | 'user' | 'assistant', text: string, parts: Data[] = []) => {
+    if (!text && !parts.length) return
     if (responses) {
       const content: Data[] = text ? [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }] : []
-      messages.push({ role: role === 'system' ? 'developer' : role, content: [...content, ...images] })
+      messages.push({ role: role === 'system' ? 'developer' : role, content: [...content, ...parts] })
     } else {
-      const content = images.length ? [...(text ? [{ type: 'text', text }] : []), ...images] : text
+      const content = parts.length ? [...(text ? [{ type: 'text', text }] : []), ...parts] : text
       messages.push({ role, content })
     }
   }
@@ -58,9 +59,9 @@ export async function prepareConversation(
   const keep = Math.max(2, settings.compactionStrategy?.keepRecentTurns ?? 6)
   const recent = active.slice(-keep)
   // Keep at most one optional visual reference. Always send explicitly attached current images.
-  const historical = settings.compactionStrategy?.preserveImages && !current?.attachments?.some(a => !isLocalOnlyAttachment(a))
+  const historical = settings.compactionStrategy?.preserveImages && !current?.attachments?.some(isImageAttachment)
     ? recent.slice().reverse().find(it => it !== current && (it.role === 'image_result' && it.images?.length ||
-      it.role === 'user' && it.mode === 'text' && it.attachments?.some(a => !isLocalOnlyAttachment(a))))
+      it.role === 'user' && it.mode === 'text' && it.attachments?.some(isImageAttachment)))
     : undefined
   let offloaded = false
   const imageParts = async (sources: ImageSource[], item: TimelineItem) => {
@@ -88,17 +89,18 @@ export async function prepareConversation(
       append('system', content)
     } else if (item.role === 'user' && item.mode === 'text') {
       const attachments = item.attachments ?? []
-      const sources = attachments.filter(a => !isLocalOnlyAttachment(a))
+      const sources = attachments.filter(isImageAttachment)
         .map(a => ({ path: a.selection?.extractedPath || a.path, width: a.width, height: a.height }))
       const parts = await imageParts(sources, item)
       const office = item === current || recent.includes(item) || item.pinned
         ? buildOfficeAttachmentContextText(attachments)
         : attachments.filter(a => a.kind === 'office').map(a => '[office attachment id=' + a.id + '] ' + a.name).join('\n')
       const refs = item !== current && sources.length > parts.length
-        ? '[Earlier image attachments: ' + attachments.filter(a => !isLocalOnlyAttachment(a)).map(a => a.name).join(', ') + ']'
+        ? '[Earlier image attachments: ' + attachments.filter(isImageAttachment).map(a => a.name).join(', ') + ']'
         : ''
       if (item === current) currentUserIndex = messages.length
-      append('user', [content, office, refs].filter(Boolean).join('\n\n'), parts)
+      append('user', [content, office, refs].filter(Boolean).join('\n\n'),
+        [...markdownParts(attachments, protocol, item === current, settings.locale), ...parts])
     } else if (item.role === 'image_result' && item.images?.length) {
       const tag = item.iterationRound ? ' (Iteration Round ' + item.iterationRound + ')' : ''
       const text = '[Generated image' + tag + ' in timeline with prompt: "' +

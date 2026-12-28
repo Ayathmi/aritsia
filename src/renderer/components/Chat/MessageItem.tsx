@@ -33,6 +33,7 @@ import { t, type TranslationKey } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { VendorIcon } from '../ui/VendorIcon'
 import { MarkdownRenderer } from './MarkdownRenderer'
+import { MarkdownAttachment } from './MarkdownAttachment'
 import { ChatImageActions } from './ChatImageActions'
 import { RetryStatus } from './RetryStatus'
 import { assistantBlocks, type MessagePart } from './transcript'
@@ -477,6 +478,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
           {item.attachments && item.attachments.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {item.attachments.map((att) => {
+                if (att.kind === 'markdown') return <MarkdownAttachment key={att.id} attachment={att} locale={locale} />
                 const isOffice = att.kind === 'office'
                 const imgSrc = isOffice
                   ? att.officeInfo?.previewPath

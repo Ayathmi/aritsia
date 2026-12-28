@@ -6,7 +6,7 @@ import path from 'path'
 import type { GeneratedImageItem, AttachmentItem, ImageGenEvent, ImageInspectResult, TraceEvent } from '@shared/types'
 import type { GenerateImageRequest } from '@shared/bridge-types'
 import { runImageGenerationWithRetry } from '../openai-service'
-import { isAbortError, isLocalOnlyAttachment } from '../../core/pure-engine'
+import { isAbortError, isImageAttachment } from '../../core/pure-engine'
 import type { IpcServices } from './services'
 import { sendToRenderer } from './windows'
 
@@ -75,7 +75,7 @@ export function registerImageHandlers(services: ImageServices): void {
         for (const att of payload.params.attachments || []) {
           controller.signal.throwIfAborted()
           // Item #4: Raw PSD attachments only apply locally and are NEVER sent to remote models
-          if (isLocalOnlyAttachment(att)) continue
+          if (!isImageAttachment(att)) continue
           const targetPath =
             att.selection?.submissionMode === 'inpaint_mask'
               ? att.path

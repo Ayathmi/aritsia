@@ -37,13 +37,15 @@ import type {
   Session,
   SubAgentSession
 } from '@shared/types'
-import { isSupportedArtFile, resolveModelProfile } from '@shared/models'
+import { isMarkdownFile, resolveModelProfile } from '@shared/models'
 import { compileWorkflowToPrompt } from '@shared/workflow-engine'
 import { t } from '@shared/i18n'
 import { useAppStore } from '../../store/useAppStore'
 import { selectedImageConfig } from '../../store/request-context'
 import { useAndroidBackHandler } from '../../utils/back-navigation'
 import { ChatDialog } from './ChatDialog'
+import { MarkdownAttachment } from './MarkdownAttachment'
+import { inspectAttachments } from './attachment-import'
 import { PsdLayerPopover } from './PsdLayerPopover'
 import { GifFrameModal } from './GifFrameModal'
 import { BatchArtModal } from './BatchArtModal'
@@ -192,17 +194,13 @@ export const Composer: React.FC<ComposerProps> = ({
   const reasoning = composerMode === 'text' ? resolveModelProfile(currentModel, settings.modelProfiles) : null
   const currentControlMode = (session ? session.controlMode : draftControlMode ?? workspaceMode) || settings.controlMode || 'read_only'
 
-  const importFilePaths = async (paths: string[]) => {
-    const valid = paths.filter((p) => p && isSupportedArtFile(p))
-    if (valid.length === 0) return
+  const importAttachments = async (sources: (string | File)[]) => {
+    if (!sources.length) return
     setImporting(true)
     try {
-      const inspected: AttachmentItem[] = []
-      for (const p of valid) {
-        const item = await window.aritsia.art.inspectFile(p)
-        inspected.push(item)
-      }
-      addAttachments(inspected)
+      const inspected = await inspectAttachments(sources, locale)
+      if (inspected.length) addAttachments(inspected)
+      else showToast(t(locale, 'unsupportedAttachment'))
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -213,14 +211,14 @@ export const Composer: React.FC<ComposerProps> = ({
   const handlePickLocalFiles = async () => {
     const files = await window.aritsia.dialog.pickArtFiles(primaryFolder)
     if (files.length > 0) {
-      await importFilePaths(files)
+      await importAttachments(files)
     }
   }
 
   const handlePickPhotos = async () => {
     try {
       const paths = await window.aritsia.dialog.pickImages?.()
-      if (paths?.length) await importFilePaths(paths)
+      if (paths?.length) await importAttachments(paths)
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err))
     }
@@ -229,11 +227,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault()
     setDragOver(false)
-    const dropped = Array.from(e.dataTransfer.files || [])
-    const paths = dropped.map((f) => window.aritsia.getPathForFile(f)).filter(Boolean)
-    if (paths.length > 0) {
-      await importFilePaths(paths)
-    }
+    await importAttachments(Array.from(e.dataTransfer.files))
   }
 
   const handleModelSelect = async (model: string, providerId: string) => {
@@ -252,7 +246,7 @@ export const Composer: React.FC<ComposerProps> = ({
   }
 
   const handleSubmit = async () => {
-    if (isInstantSubAgent) return
+    if (isInstantSubAgent || importing) return
     if (composerMode === 'text') {
       await sendTextMessage()
     } else {
@@ -465,6 +459,9 @@ export const Composer: React.FC<ComposerProps> = ({
               {(composerAttachments.length > 0 || importing) && (
                 <div className="px-3.5 pt-3 pb-1 flex flex-wrap gap-2">
                   {composerAttachments.map((att) => {
+                    if (att.kind === 'markdown') return (
+                      <MarkdownAttachment key={att.id} attachment={att} locale={locale} onRemove={() => removeAttachment(att.id)} />
+                    )
                     const isPsd = att.kind === 'psd'
                     const isOffice = att.kind === 'office'
                     const isAnimatedGif = att.kind === 'image' && att.isAnimatedGif
@@ -692,6 +689,12 @@ export const Composer: React.FC<ComposerProps> = ({
               <div className="ag-prompts min-w-0 flex-1">
                 <PromptField
                   value={composerPrompt}
+                  onPaste={(event) => {
+                    const files = Array.from(event.clipboardData.files)
+                    if (!files.some(file => isMarkdownFile(file.name))) return
+                    event.preventDefault()
+                    void importAttachments(files)
+                  }}
                   aria-label={t(locale, composerMode === 'text' ? 'composerPlaceholderText' : 'composerPlaceholderImage')}
                   onChange={(e) => setComposerPrompt(e.target.value)}
                   onKeyDown={(e) => {
@@ -728,7 +731,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 <button
                   type="button"
                   onClick={handleSubmit}
-                  disabled={!composerPrompt.trim() && composerAttachments.length === 0}
+                  disabled={importing || (!composerPrompt.trim() && composerAttachments.length === 0)}
                   aria-label={t(locale, composerMode === 'image' ? 'generateBtn' : 'sendBtn')}
                   title={t(locale, composerMode === 'image' ? 'generateBtn' : 'sendBtn')}
                   className="ag-primary-button md-icon-button md-filled"
@@ -920,7 +923,7 @@ export const Composer: React.FC<ComposerProps> = ({
         open={wsFilePickerOpen}
         workspaceId={workspaceId}
         onClose={() => setWsFilePickerOpen(false)}
-        onSelectPaths={importFilePaths}
+        onSelectPaths={importAttachments}
       />
 
       <GifFrameModal
@@ -960,7 +963,7 @@ export const Composer: React.FC<ComposerProps> = ({
         sessionId={session?.id || 'draft'}
         onClose={() => setOfficeAttachment(null)}
         onAttachScreenshot={async (imgPath) => {
-          await importFilePaths([imgPath])
+          await importAttachments([imgPath])
           setOfficeAttachment(null)
         }}
       />

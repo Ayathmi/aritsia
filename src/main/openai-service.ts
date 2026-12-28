@@ -40,7 +40,7 @@ import {
 } from '@shared/security'
 import {
   HttpRequestError,
-  isLocalOnlyAttachment,
+  isImageAttachment,
   resolveEffectiveImageConfig,
   resolveEffectiveTextConfig,
   retryEvent,
@@ -478,7 +478,7 @@ async function executeImagesApiGeneration(
 ): Promise<GeneratedImageItem[]> {
   const { params, signal } = req
   const validAttachments = (params.attachments || []).filter((att) => {
-    if (isLocalOnlyAttachment(att)) return false
+    if (!isImageAttachment(att)) return false
     const p =
       att.selection?.submissionMode === 'inpaint_mask'
         ? att.path
@@ -597,7 +597,7 @@ async function executeResponsesImageGeneration(
   ]
 
   for (const att of params.attachments || []) {
-    if (isLocalOnlyAttachment(att)) continue
+    if (!isImageAttachment(att)) continue
     const imgPath = att.selection?.extractedPath || att.path
     if (imgPath && fs.existsSync(imgPath)) {
       content.push({
@@ -619,7 +619,7 @@ async function executeResponsesImageGeneration(
 function collectValidAttachmentDataUris(attachments?: AttachmentItem[]): string[] {
   const uris: string[] = []
   for (const att of attachments || []) {
-    if (isLocalOnlyAttachment(att)) continue
+    if (!isImageAttachment(att)) continue
     const p =
       att.selection?.submissionMode === 'inpaint_mask'
         ? att.path
@@ -649,7 +649,7 @@ async function executeGeminiImageGeneration(
   const parts: Array<Record<string, unknown>> = []
 
   for (const att of params.attachments || []) {
-    if (isLocalOnlyAttachment(att)) continue
+    if (!isImageAttachment(att)) continue
     const imgPath =
       att.selection?.submissionMode === 'inpaint_mask'
         ? att.path

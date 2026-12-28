@@ -1,5 +1,6 @@
 import type { ImageRequestSlice, GetAppState, SetAppState } from './app-state'
 import { requestRelay } from '@shared/model-vendors'
+import { t } from '@shared/i18n'
 import { changeAnswer, lastSentMessage } from '@shared/answer-versions'
 import type { Session, TimelineItem, ImageGenerationParams, AttachmentItem } from '@shared/types'
 import {
@@ -30,6 +31,10 @@ export function createImageRequestSlice(set: SetAppState, get: GetAppState): Ima
 
       const promptText = (override?.prompt ?? st.composerPrompt).trim()
       const attachments = original?.imageParams?.attachments ?? override?.attachments ?? st.composerAttachments
+      if (attachments.some((att) => att.kind === 'markdown')) {
+        st.showToast(t(st.settings.locale, 'markdownTextOnly'))
+        return
+      }
       if (!promptText) {
         st.showToast(
           st.settings.locale === 'zh_CN' ? '请输入图像生成提示词' : 'Please enter an image prompt'

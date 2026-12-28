@@ -1,10 +1,11 @@
 import { ChevronsLeftRight } from 'lucide-react'
 import type { TimelineItem } from '@shared/types'
+import { isImageReference } from '../../store/request-context'
 
 export function comparisonSourcePath(item: Pick<TimelineItem, 'imageParams' | 'attachments'>): string | undefined {
   const references = item.imageParams?.attachments ?? item.attachments
   const selected = references?.find((att) => att.selection || att.kind === 'selection')
-  if (!selected) return references?.[0]?.path
+  if (!selected) return references?.find(isImageReference)?.path
 
   // The desktop agent may replace path with a converted crop. For GIF frames
   // and PSD layers, path is the editable image, not the enclosing document.

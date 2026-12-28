@@ -5,6 +5,8 @@ import { executeSafeAgentTool, type AgentToolContext } from '../src/main/agent-e
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runTextStreamNativeWithRetry } from '../src/core/android-openai'
 import { createDefaultSettings } from '../src/core/pure-engine'
+import { makeMarkdownAttachment } from '../src/core/markdown-file'
+import { auditBody } from '../src/shared/request-audit'
 import { activeContextTokens, contextTotal } from '../src/core/token-usage'
 import { canFailoverTextTurn, type TextProtocol } from '../src/core/text-turn'
 import { runTextStreamWithRetry, type StreamTextParams } from '../src/main/openai-service'
@@ -119,6 +121,55 @@ const protocols: TextProtocol[] = ['responses', 'chat_completions']
 const combinations = hosts.flatMap((host) => protocols.map((protocol) => ({ host, protocol })))
 
 afterEach(() => vi.unstubAllGlobals())
+
+describe.each(hosts)('%s Markdown uploads', host => {
+  const source = '# 星图\r\n\r\n|键|值|\n|--|--|\n|名|Orion|\n\n```ts\n  const n = 42\n```\n'
+  const file = makeMarkdownAttachment('md', '星图.md', '/private-not-uploaded/星图.md', new TextEncoder().encode(source), 'zh_CN')
+  const success = (protocol: TextProtocol): Reply => protocol === 'gemini'
+    ? { frames: [{ candidates: [{ content: { parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] }] }
+    : answer(protocol)
+
+  it.each(['responses', 'chat_completions', 'gemini'] as const)('sends the selected contents on %s without a local path', async protocol => {
+    const system = createHarness(host, protocol, () => success(protocol))
+    Object.assign(system.params.history[0], { content: '', attachments: [file] })
+    await system.run()
+    expect(system.requests).toHaveLength(1)
+    const body = system.requests[0]
+    const message = ((body.input ?? body.messages ?? body.contents) as Data[]).at(-1)!
+    const parts = (message.content ?? message.parts) as Data[]
+    expect(message.role).toBe('user')
+    expect(JSON.stringify(body)).not.toContain('private-not-uploaded')
+    expect(JSON.stringify(parts)).toContain('星图.md')
+    const encoded = Buffer.from(source).toString('base64')
+    if (protocol === 'responses') {
+      expect(parts).toEqual([{ type: 'input_file', filename: file.name, file_data: 'data:text/markdown;base64,' + encoded }])
+    } else if (protocol === 'gemini') {
+      expect(parts.at(-1)).toEqual({ inlineData: { mimeType: 'text/plain', data: encoded } })
+    } else {
+      expect(parts[0]).toMatchObject({ type: 'text', text: expect.stringContaining(source) })
+      expect(parts[0].text).toContain('source="markdown_document"')
+    }
+    const audited = auditBody(JSON.stringify(message))
+    expect(audited).not.toContain('Orion')
+    expect(audited).not.toContain(encoded)
+  })
+
+  it.each(['responses', 'gemini'] as const)('sends text once when a %s gateway explicitly rejects document parts', async protocol => {
+    const system = createHarness(host, protocol, (_, index) => index === 0
+      ? { status: 400, json: { error: { message: 'Unsupported ' + (protocol === 'gemini' ? 'text/plain' : 'input_file') } } }
+      : success(protocol))
+    system.params.history[0].attachments = [file]
+    await system.run()
+    expect(system.requests).toHaveLength(2)
+    const retry = system.requests[1]
+    const message = ((retry.input ?? retry.contents) as Data[]).at(-1)!
+    const parts = (message.content ?? message.parts) as Data[]
+    expect(parts.filter(part => String(part.text).includes(source))).toHaveLength(1)
+    expect(parts[0].text).toBe(system.params.history[0].content)
+    expect(JSON.stringify(message)).not.toContain(Buffer.from(source).toString('base64'))
+    expect(file.markdownText).toBe(source)
+  })
+})
 
 it.each(hosts)('waits for valid chat usage after a zero-filled finish frame on %s', async host => {
   const system = createHarness(host, 'chat_completions', () => ({ frames: [

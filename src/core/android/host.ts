@@ -1,6 +1,6 @@
 import type { AritsiaBridge } from '@shared/bridge-types'
 import type { PythonRuntimeStatus } from '@shared/types'
-import { guessOfficeMimeType, isOfficeDocFile } from '@shared/models'
+import { guessOfficeMimeType, isMarkdownFile, isOfficeDocFile } from '@shared/models'
 import { guessImageMimeType } from '../path-utils'
 import { invokeNative, onNativeEvent } from '../native-protocol'
 
@@ -15,6 +15,12 @@ export function createHost(): AndroidHost {
   onNativeEvent<Parameters<Navigate>[0]>('native:navigate', (target) => {
     if (!navigationListeners.size) pendingNavigation = target
     else for (const listener of navigationListeners) listener(target)
+  })
+  const sharedFileListeners = new Set<(paths: string[]) => void>()
+  const pendingSharedFiles: string[] = []
+  onNativeEvent<string[]>('native:sharedFiles', paths => {
+    if (!sharedFileListeners.size) pendingSharedFiles.push(...paths)
+    else for (const listener of sharedFileListeners) listener(paths)
   })
   const openedJsonListeners = new Set<(paths: string[]) => void>()
   let pendingOpenedJson: string[] = []
@@ -55,7 +61,11 @@ export function createHost(): AndroidHost {
         }
         return () => navigationListeners.delete(cb)
       },
-      onSharedFiles: (cb) => onNativeEvent<string[]>('native:sharedFiles', cb),
+      onSharedFiles: (cb) => {
+        sharedFileListeners.add(cb)
+        if (pendingSharedFiles.length) cb(pendingSharedFiles.splice(0))
+        return () => sharedFileListeners.delete(cb)
+      },
       onOpenJson: (cb) => {
         openedJsonListeners.add(cb)
         void receiveOpenedJson()
@@ -88,6 +98,11 @@ export function createHost(): AndroidHost {
           multi: true,
           mimeTypes: [
             'image/*',
+            'text/markdown',
+            'text/x-markdown',
+            'application/markdown',
+            'application/x-markdown',
+            'text/plain',
             'application/octet-stream',
             'image/vnd.adobe.photoshop',
             'application/msword',
@@ -130,7 +145,7 @@ export function createHost(): AndroidHost {
         if (!targetPath) return
         await invokeNative('shell.shareFile', {
           filePath: targetPath,
-          mimeType: isOfficeDocFile(targetPath)
+          mimeType: isMarkdownFile(targetPath) ? 'text/markdown' : isOfficeDocFile(targetPath)
             ? guessOfficeMimeType(targetPath)
             : guessImageMimeType(targetPath)
         })

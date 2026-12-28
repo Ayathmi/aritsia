@@ -3,6 +3,7 @@ import type { AritsiaBridge } from '@shared/bridge-types'
 import { nativeTransfer, invokeNative, type NativeHttpResponse } from '../native-protocol'
 import type { GeneratedImageContext } from '../generated-image-tools'
 import { confirmOperation } from '../review-gate'
+import { hasMarkdownInput } from '../markdown-input'
 import { taskFor, hasLateDecision } from '../task-run'
 import { evaluateToolAuthorization } from '@shared/capability-policy'
 import { taskLimits } from '@shared/task-limits'
@@ -29,12 +30,13 @@ export async function authorizeTool(
   const usesWorkspaceImage = toolName === 'generate_image'
   if (!officeTool && !savesGeneratedImage && !usesWorkspaceImage) return
 
+  const externalInput = ctx.officeContentRead || hasMarkdownInput(ctx.history)
   const decision = evaluateToolAuthorization({
     toolName,
     controlMode: ctx.controlMode,
     allowedBuiltInTools: allowed,
     isMcpTool: false,
-    taintedByUntrustedData: ctx.officeContentRead || (ctx.officeAttachmentHistory || ctx.history).some(
+    taintedByUntrustedData: externalInput || (ctx.officeAttachmentHistory || ctx.history).some(
       (item) => item.attachments?.some((attachment) => attachment.kind === 'office')
     ),
     dryRunHighRiskTools: ctx.settings.dryRunHighRiskTools,
@@ -51,7 +53,7 @@ export async function authorizeTool(
   if (decision.requiresConfirmation || hasLateDecision(ctx.signal, callId)) {
     const approved = await confirmOperation({
       ctx, callId, rawCommand, files, audit, emit: emitText,
-      reason: decision.reason, target: { name: toolName, args, externalInput: ctx.officeContentRead },
+      reason: decision.reason, target: { name: toolName, args, externalInput },
       network: ctx.audit, usage: ctx.recordUsage,
       resourceState: async () => {
         const current = (await loadWorkspaces()).find((workspace) => workspace.id === ctx.workspaceId)

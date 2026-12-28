@@ -37,7 +37,7 @@ import {
 } from '@shared/image-response'
 import {
   HttpRequestError,
-  isLocalOnlyAttachment,
+  isImageAttachment,
   resolveEffectiveImageConfig,
   resolveEffectiveTextConfig,
   retryEvent,
@@ -113,7 +113,7 @@ async function collectValidAttachmentDataUrisNative(
 ): Promise<string[]> {
   const uris: string[] = []
   for (const att of attachments || []) {
-    if (isLocalOnlyAttachment(att)) continue
+    if (!isImageAttachment(att)) continue
     const p =
       att.selection?.submissionMode === 'inpaint_mask'
         ? att.path
@@ -498,7 +498,7 @@ async function executeImagesApiNative(
   const { params } = req
   const validAttachments: AttachmentItem[] = []
   for (const att of params.attachments || []) {
-    if (isLocalOnlyAttachment(att)) continue
+    if (!isImageAttachment(att)) continue
     const p =
       att.selection?.submissionMode === 'inpaint_mask'
         ? att.path
@@ -802,7 +802,7 @@ async function executeGeminiImageNative(
   const parts: Array<Record<string, unknown>> = []
 
   for (const att of params.attachments || []) {
-    if (isLocalOnlyAttachment(att)) continue
+    if (!isImageAttachment(att)) continue
     const imgPath =
       att.selection?.submissionMode === 'inpaint_mask'
         ? att.path

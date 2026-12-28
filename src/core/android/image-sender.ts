@@ -3,7 +3,7 @@ import { notifyImage } from '../task-notices'
 import type { AritsiaBridge } from '@shared/bridge-types'
 import type { GeneratedImageItem, AttachmentItem } from '@shared/types'
 import { extname, joinPath, sanitizeFsName } from '../path-utils'
-import { isAbortError, isLocalOnlyAttachment } from '../pure-engine'
+import { isAbortError, isImageAttachment } from '../pure-engine'
 import { callPython, readImageDimensions } from './environment'
 import type { GenerationServices } from './generation-services'
 import type { ModelRequests } from './model-requests'
@@ -38,7 +38,7 @@ export function createImageSender(
 
       const normalizedAttachments: AttachmentItem[] = []
       for (const att of payload.params.attachments || []) {
-        if (isLocalOnlyAttachment(att)) continue
+        if (!isImageAttachment(att)) continue
         const targetPath =
           att.selection?.submissionMode === 'inpaint_mask'
             ? att.path

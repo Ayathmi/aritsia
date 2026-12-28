@@ -1,5 +1,6 @@
 import { buildGeneratedImageContext } from './generated-image-tools'
 import { assistantText, assistantTools } from './conversation-memory'
+import { markdownContext } from './markdown-input'
 /**
  * Platform-agnostic pure TypeScript engine shared between Electron Desktop and Android WebView.
  * Contains zero Node.js or Electron imports.
@@ -24,6 +25,7 @@ import {
   getDefaultImageBaseUrl,
   getDefaultTextBaseUrl,
   isImageModelId,
+  isMarkdownFile,
   isOfficeDocFile,
   normalizeBaseUrl
 } from '@shared/models'
@@ -126,6 +128,10 @@ export function isLocalOnlyAttachment(att: AttachmentItem): boolean {
   return ext === '.psd' || ext === '.psb' || isOfficeDocFile(target)
 }
 
+export function isImageAttachment(att: AttachmentItem): boolean {
+  return att.kind !== 'markdown' && !isLocalOnlyAttachment(att) && !isMarkdownFile(att.path)
+}
+
 export function buildOfficeAttachmentContextText(attachments?: AttachmentItem[]): string {
   if (!attachments || attachments.length === 0) return ''
   const blocks: string[] = []
@@ -184,16 +190,14 @@ export function pruneHistoryForPrompt(
     if (preservePinned && item.pinned) return item
 
     // Offload old binary images unless strategy explicitly preserves images
-    const prunedAttachments =
-      !preserveImages && item.attachments && item.attachments.length > 0
-        ? undefined
-        : item.attachments
+    const offloaded = preserveImages ? [] : item.attachments?.filter(a => a.kind !== 'markdown') ?? []
+    const kept = offloaded.length ? item.attachments?.filter(a => a.kind === 'markdown') : item.attachments
     const offloadNotes: string[] = []
     const keepReceipts = !preserveImages && item.images?.some((image) => image.receipt)
     if (keepReceipts) offloadNotes.push(buildGeneratedImageContext(item))
-    if (!preserveImages && item.attachments && item.attachments.length > 0) {
+    if (offloaded.length) {
       offloadNotes.push(
-        `[Offloaded earlier attachments: ${item.attachments.map((a) => `${a.name}${a.width ? ` (${a.width}x${a.height})` : ''}`).join(', ')}]`
+        `[Offloaded earlier attachments: ${offloaded.map((a) => `${a.name}${a.width ? ` (${a.width}x${a.height})` : ''}`).join(', ')}]`
       )
     }
 
@@ -210,7 +214,7 @@ export function pruneHistoryForPrompt(
           ? `${item.content ?? ''}${item.content ? '\n' : ''}${offloadNotes.join('\n')}`
           : item.content,
       ...(keepReceipts && item.role === 'image_result' && { role: 'assistant' as const }),
-      attachments: prunedAttachments,
+      attachments: kept?.length ? kept : undefined,
       images: preserveImages ? item.images : undefined,
       toolCalls: prunedTools
     }
@@ -235,6 +239,11 @@ export function buildTranscriptForCompaction(items: TimelineItem[]): string {
     if (it.attachments && it.attachments.length > 0) {
       parts.push(`Attachments: ${it.attachments
         .map((a) => `[${a.kind} attachment id=${a.id}] ${a.name}`).join(', ')}`)
+      for (const file of it.attachments) {
+        if (it.role === 'user' && file.kind === 'markdown' && file.markdownText) {
+          parts.push(markdownContext({ name: file.name, text: file.markdownText }))
+        }
+      }
     }
     const tools = assistantTools(it)
     if (tools.length > 0) {

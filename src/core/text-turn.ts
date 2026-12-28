@@ -3,6 +3,7 @@ import { taskCount } from '@shared/task-limits'
 import { scheduleTools } from './tool-scheduler'
 import { taskAllows } from '@shared/agent-task'
 import { InlineImages } from './inline-images'
+import { sendMarkdownAsText } from './markdown-input'
 import type { NetworkTrace } from './network-trace'
 import { redactSensitiveText } from '@shared/security'
 import type { ContextBreakdown, GeneratedImageItem, TextApiType, TextStreamEvent, TokenUsageInfo, TraceEvent } from '@shared/types'
@@ -612,6 +613,9 @@ export async function runTextTurn(options: TextTurnOptions): Promise<TextTurnOut
               rejected = { error, bytes: body.previous_response_id ? wireBytes(body) : fitted.bytes }
               usePreviousResponseId = false
             } else if (!round.visible && priorId && isPreviousResponseRejection(error)) {
+              usePreviousResponseId = false
+            } else if (!round.visible && !priorId && isUnsupportedParameter(error,
+              /input_file|file_data|text\/markdown|text\/plain|inline_?data/i) && sendMarkdownAsText(input)) {
               usePreviousResponseId = false
             } else if (!round.visible && options.protocol === 'chat_completions' && useChatReasoning && isUnsupportedParameter(error, /reasoning_content/i)) {
               useChatReasoning = false

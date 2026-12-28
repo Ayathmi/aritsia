@@ -1,4 +1,5 @@
 import { dialog, ipcMain, shell } from 'electron'
+import { SUPPORTED_MARKDOWN_EXTENSIONS } from '@shared/models'
 import fs from 'fs'
 import { getMainWindow } from './windows'
 
@@ -33,12 +34,13 @@ export function registerDesktopHandlers(): void {
 
   ipcMain.handle('dialog:pickArtFiles', async (_ev, defaultPath?: string) => {
     const win = getMainWindow()
+    const markdown = SUPPORTED_MARKDOWN_EXTENSIONS.map(ext => ext.slice(1))
     const res = await dialog.showOpenDialog(win ?? undefined!, {
       defaultPath,
       properties: ['openFile', 'multiSelections'],
       filters: [
         {
-          name: 'Supported Art & Office Files',
+          name: 'Supported Art, Office & Markdown Files',
           extensions: [
             'psd',
             'psb',
@@ -54,12 +56,14 @@ export function registerDesktopHandlers(): void {
             'xlsx',
             'ppt',
             'pptx',
-            'pdf'
+            'pdf',
+            ...markdown
           ]
         },
         { name: 'Photoshop Document (*.psd, *.psb)', extensions: ['psd', 'psb'] },
         { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'webp', 'gif'] },
-        { name: 'Office & PDF Documents', extensions: ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pdf'] }
+        { name: 'Office & PDF Documents', extensions: ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pdf'] },
+        { name: 'Markdown', extensions: markdown }
       ]
     })
     return res.canceled ? [] : res.filePaths
